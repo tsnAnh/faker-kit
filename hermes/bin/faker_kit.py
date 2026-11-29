@@ -33,9 +33,9 @@ if (HERE.parent / "vendor").is_dir() and str(HERE.parent / "vendor") not in sys.
 import yaml
 from faker_kit_andon import LABEL, MACHINE, Andon, AndonError, Cord, clean_reason, issue_body
 from faker_kit_backfill import backfill, backfill_refs
+from faker_kit_card_watch import PENDING_RUN, claimable, extendable, hold_live_units, session_of
 from faker_kit_card_watch import align as align_parts
 from faker_kit_card_watch import check as check_cards
-from faker_kit_card_watch import claimable, hold_live_units, session_of
 from faker_kit_cards import (
     CLOSE_KINDS,
     CardLoop,
@@ -479,7 +479,11 @@ class Kit:
     def launch_claim(self, target: Bot, kanban: Kanban, card: Card, session: str) -> dict:
         try:
             with Loop(self.home, target.name).locked():
-                claimed = hold(kanban, card, session)
+                try:
+                    claimed = hold(kanban, card, session)
+                except KanbanError:
+                    self.mark_unclaimed(kanban, card, session, str(target.repo))
+                    raise
                 fresh = kanban.find_card(card.key or "")
                 if fresh is not None and fresh.header is not None:
                     kanban.edit_body_if_changed(fresh.id, refresh_text(fresh.header.with_fields({"Run": f"{claimed['run_id']} session {session}"}), fresh.title, str(target.repo)), fresh.header)
@@ -488,6 +492,13 @@ class Kit:
                 return claimed
         except KanbanError as err:
             return {"card": card.id, "claim": "refused", "detail": scrub(str(err))[:160], "fix": "faker-kit loop check, then faker-kit loop reconcile"}
+
+    @staticmethod
+    def mark_unclaimed(kanban: Kanban, card: Card, session: str, repo: str) -> None:
+        with contextlib.suppress(KanbanError):
+            fresh = kanban.find_card(card.key or "")
+            if fresh is not None and fresh.header is not None:
+                kanban.edit_body_if_changed(fresh.id, refresh_text(fresh.header.with_fields({"Run": f"{PENDING_RUN} session {session}"}), fresh.title, repo), fresh.header)
 
     @staticmethod
     def refresh_parent_work(kanban: Kanban, unit: Card, repo: str) -> None:
@@ -1195,7 +1206,7 @@ class Kit:
         is_chief = caller.role == "chief"
         checkpoint = Checkpoint(self.home, caller.name, "reconcile")
         open_units = self.open_units(caller) if writes and not is_chief else {}
-        claims_waiting = any(claimable(c, str(caller.project), caller.name, open_units) for c in cards)
+        claims_waiting = any(claimable(c, str(caller.project), caller.name, open_units) or extendable(c, str(caller.project), caller.name) for c in cards)
         source = (CardPass(kanban, cards, "part", repos, budget, checkpoint) if is_chief
                   else CardPass(kanban, cards, "unit", repos, budget.share(CLAIMS_SHARE) if claims_waiting else budget, checkpoint, str(caller.project), caller.name))
         settler = CardSettler(kanban, CardLoop(kanban, self.home, caller.name, repos), cards, self.now()) if writes else None
@@ -1204,7 +1215,7 @@ class Kit:
         out = render(found, "apply" if writes else "report")
         if writes and caller.role == "project":
             with Loop(self.home, caller.name).locked():
-                out["claims"], skipped = hold_live_units(kanban, str(caller.project), caller.name, open_units, budget)
+                out["claims"], skipped = hold_live_units(kanban, str(caller.project), caller.name, open_units, self.now(), str(caller.repo), budget)
                 if skipped:
                     out.update(partial=True, claims_unreached=skipped)
                 if budget.spent():

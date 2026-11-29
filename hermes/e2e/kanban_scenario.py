@@ -88,6 +88,8 @@ def kanban_main():
         found = task(rest[0])
         if found is None:
             die("no such task")
+        if found["id"] in st.get("show_fail", []):
+            die("database is locked")
         print(json.dumps({"task": view(found), "parents": parents_of(found["id"]), "children": [c for p, c in st["links"] if p == found["id"]], "comments": [],
                           "events": [e for e in st.get("events", []) if e["task_id"] == found["id"]],
                           "runs": [r for r in st["runs"] if r["task_id"] == found["id"]], "latest_summary": None}))

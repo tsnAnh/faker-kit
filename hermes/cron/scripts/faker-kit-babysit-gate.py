@@ -95,6 +95,9 @@ def settle_cards() -> tuple[dict[str, str], dict[str, str], bool]:
     for row in entries.get("unreadable") or []:
         if isinstance(row, dict):
             found[f"unreadable:{row.get('id')}:{row.get('reason', '')}"] = f"faker-kit loop reconcile: could not read GitHub for unit {row.get('id')} ({row.get('reason', '')}); the next tick retries"
+    for row in report.get("unread") or []:
+        if isinstance(row, dict):
+            found[f"unread:{row.get('id')}:{row.get('reason', '')}"] = f"faker-kit loop reconcile: could not read card {row.get('id')} ({row.get('reason', '')}); the next pass retries"
     return found, notices, report.get("partial") is True
 
 

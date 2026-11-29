@@ -937,7 +937,8 @@ class Gates:
 
         (self.fake / "calls.log").unlink(missing_ok=True)
         quiet = serve_loop([])
-        step("the loop gate runs one faker-kit loop --all and stays quiet when the chief holds no part", self.silent(quiet) and self.calls() == ["loop --all"], self.say(quiet))
+        step("the loop gate settles the parts with faker-kit loop reconcile, then runs one faker-kit loop --all and stays quiet when the chief holds no part",
+             self.silent(quiet) and self.calls() == ["loop reconcile", "loop --all"], self.say(quiet))
         idle = serve_loop([part(4, "in-progress"), part(5, "handed-out", prs=[9]), part(6, "ready-to-merge", reported="ready-to-merge")])
         step("parts that are only in progress, handed out, or already reported keep it quiet", self.silent(idle), self.say(idle))
         pending = serve_loop([waiting, part(1, "in-progress", prs=[7])])

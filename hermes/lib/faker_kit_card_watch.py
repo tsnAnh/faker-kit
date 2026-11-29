@@ -10,6 +10,7 @@ from faker_kit_kanban import EXTERNAL, Card, EvidenceRow, Header, Kanban, Kanban
 from faker_kit_loop import CLOSED, Loop
 from faker_kit_passes import Budget, Checkpoint, Reach
 from faker_kit_pickup import needs_brief
+from faker_kit_text import refresh
 
 EXPIRY_WINDOW = 30 * 60
 EXTEND_BELOW = 2 * 3600
@@ -17,6 +18,7 @@ DRAFT_AFTER_SESSION_MINUTES = 30
 READY = "faker-kit loop ready"
 LIVE_PARTS = ("in-progress", "ready-to-merge")
 RECONCILE = "faker-kit loop reconcile"
+PENDING_RUN = "pending"
 
 
 def open_card(card: Card) -> bool:
@@ -143,7 +145,7 @@ def check(kanban: Kanban, role: str, project: str | None, open_units: dict[tuple
             return
         if not open_card(card):
             return
-        payload = last_acceptance(kanban, card)
+        payload = last_acceptance(kanban, card) if fields.get("PRs") else None
         if payload is not None and payload.get("classification") != "success":
             report("merged_not_done", card, subject, f"merged pull request not done: acceptance {payload.get('classification')}: {scrub(str(payload.get('detail') or ''))[:120]}",
                    as_bot(card, RECONCILE, role))
@@ -188,8 +190,13 @@ def check(kanban: Kanban, role: str, project: str | None, open_units: dict[tuple
         if budget is not None and budget.spent():
             reach.unreached = tuple(c.id for c in todo[index:])
             break
-        examine(card)
-        reach.reached += 1
+        try:
+            examine(card)
+        except KanbanError as err:
+            reach.unread[card.id] = scrub(str(err))[:160]
+            report("unread", card, f"card {card.slug}", f"could not be read ({reach.unread[card.id]})", "none to run: the next pass reads it again", False)
+        else:
+            reach.reached += 1
         if checkpoint is not None:
             checkpoint.mark(card)
     archived_keys: set[str | None] | None = None
@@ -200,25 +207,53 @@ def check(kanban: Kanban, role: str, project: str | None, open_units: dict[tuple
                 continue
             report("live_not_running", None, f"unit {unit} in {proj}", f"PR #{pull['number']} open, no unit card", f"faker-kit loop unit {unit} --pr {pull['number']}")
     action = [f for f in findings if f["needs_action"]]
-    return {"findings": findings, "lines": [f["line"] for f in findings], "ok": not action and not reach.partial, "needs_action": bool(action), **reach.view()}
+    return {"findings": findings, "lines": [f["line"] for f in findings], "ok": not action and reach.complete, "needs_action": bool(action), **reach.view()}
 
 
 def claimable(card: Card, project: str, bot: str, open_units: dict[tuple[str, str], dict]) -> bool:
     return unit_card(card, project) and card.assignee == bot and open_card(card) and card.status == "ready" and bool(live_unit(card, open_units))
 
 
-def hold_live_units(kanban: Kanban, project: str, bot: str, open_units: dict[tuple[str, str], dict], budget: Budget | None = None) -> tuple[list[dict], list[str]]:
+def extendable(card: Card, project: str, bot: str) -> bool:
+    return unit_card(card, project) and card.assignee == bot and open_card(card) and card.status == "running"
+
+
+def settle_run_line(kanban: Kanban, card: Card, run_id: object, label: str, repo: str | None) -> None:
+    if card.header is not None and card.header.fields.get("Run", "").startswith(f"{PENDING_RUN} "):
+        kanban.edit_body_if_changed(card.id, refresh(card.header.with_fields({"Run": f"{run_id} session {label}"}), card.title, repo), card.header)
+
+
+def extend(kanban: Kanban, card: Card, now: float) -> dict[str, str] | None:
+    before = (kanban.live_run(card.id) or {}).get("claim_expires")
+    swept = sweep(kanban, card, now)
+    after = (kanban.live_run(card.id) or {}).get("claim_expires")
+    if swept is not None:
+        return {"claim": "extend_failed" if swept[1] else "extended", "detail": swept[0]}
+    return {"claim": "extended", "detail": "claim extended"} if after != before else None
+
+
+def hold_live_units(kanban: Kanban, project: str, bot: str, open_units: dict[tuple[str, str], dict], now: float, repo: str | None,
+                    budget: Budget | None = None) -> tuple[list[dict], list[str]]:
     done: list[dict] = []
     skipped: list[str] = []
     for card in kanban.cards(False):
-        if not claimable(card, project, bot, open_units):
+        claiming = claimable(card, project, bot, open_units)
+        if not claiming and not extendable(card, project, bot):
             continue
         if budget is not None and budget.spent():
             skipped.append(card.slug)
             continue
         label = (session_of(card.header) if card.header else None) or f"unit {card.slug} reconcile"
         try:
-            done.append({"unit": card.slug, **hold(kanban, card, label)})
+            if claiming:
+                held = hold(kanban, card, label)
+                done.append({"unit": card.slug, **held})
+                if held["claim"] == "claimed":
+                    settle_run_line(kanban, card, held["run_id"], label, repo)
+            else:
+                extended = extend(kanban, card, now)
+                if extended is not None:
+                    done.append({"unit": card.slug, "card": card.id, **extended})
         except KanbanError as err:
             done.append({"unit": card.slug, "card": card.id, "claim": "refused", "detail": scrub(str(err))[:160]})
     return done, skipped

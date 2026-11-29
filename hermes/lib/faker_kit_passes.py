@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from faker_kit_kanban import Card
@@ -75,10 +75,22 @@ class Reach:
     candidates: int = 0
     reached: int = 0
     unreached: tuple[str, ...] = ()
+    unread: dict[str, str] = field(default_factory=dict)
 
     @property
     def partial(self) -> bool:
         return bool(self.unreached)
 
+    @property
+    def complete(self) -> bool:
+        return not self.unreached and not self.unread
+
+    def passes_to_cover(self) -> int | None:
+        return -(-self.candidates // self.reached) if self.unreached and self.reached else None
+
     def view(self) -> dict[str, object]:
-        return {"partial": self.partial, "candidates": self.candidates, "reached": self.reached, "unreached": list(self.unreached)}
+        reason = (f"the pass budget ran out after {self.reached} of {self.candidates} cards; the next pass starts with the cards no pass has read, "
+                  f"and at this pass's pace {self.passes_to_cover()} passes cover the board at least once") if self.unreached and self.reached else (
+            f"the pass budget ran out before any card was read ({self.candidates} cards)" if self.unreached else None)
+        return {"partial": self.partial, "candidates": self.candidates, "reached": self.reached, "unreached": list(self.unreached), "unreached_reason": reason,
+                "passes_to_cover": self.passes_to_cover(), "unread": [{"id": ident, "reason": why} for ident, why in sorted(self.unread.items())]}
