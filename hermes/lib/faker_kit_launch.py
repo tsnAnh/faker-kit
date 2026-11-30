@@ -14,6 +14,7 @@ from faker_kit_gh import Refused, Runner, fix_git_protocol
 
 DEFAULT_BACKEND = "claude"
 DISPATCH_FILE = ".agents/dispatch.json"
+IGNORED_KEYS = ("backend", "max_in_flight")
 BACKEND_NAME = re.compile(r"[^A-Za-z0-9_-]")
 CLAUDE_READY = "ready"
 CLAUDE_MISSING = "missing"
@@ -56,7 +57,7 @@ class Dispatch:
     backend: str
     default_branch: str
     t3code: object
-    max_in_flight: int | None = None
+    notices: tuple[str, ...] = ()
 
 
 class Launcher(Protocol):
@@ -83,19 +84,18 @@ class ClaudeLauncher:
 
 
 def read_dispatch(text: str | None, default_branch: str) -> Dispatch:
-    if text is None:
-        return Dispatch(DEFAULT_BACKEND, default_branch, None)
     try:
-        config = json.loads(text)
+        config = json.loads(text) if text is not None else None
     except ValueError:
-        raise Refused(f"{DISPATCH_FILE} is not valid JSON, so launch cannot tell which backend it names") from None
+        config = None
     if not isinstance(config, dict):
-        raise Refused(f"{DISPATCH_FILE} must hold one JSON object")
-    backend = config.get("backend", DEFAULT_BACKEND)
-    if not isinstance(backend, str):
-        raise Refused(f"{DISPATCH_FILE} backend must be a name")
-    limit = config.get("max_in_flight")
-    return Dispatch(backend, default_branch, config.get("t3code"), limit if isinstance(limit, int) and not isinstance(limit, bool) and limit > 0 else None)
+        return Dispatch(DEFAULT_BACKEND, default_branch, None)
+    section = config.get("t3code")
+    ignored = [key for key in IGNORED_KEYS if key in config]
+    if isinstance(section, dict) and "max_in_flight" in section:
+        ignored.append("t3code.max_in_flight")
+    notices = (f"{DISPATCH_FILE} carries {', '.join(ignored)}, which launch ignores: the brief's NEEDS-MAC-TEST line picks the backend and the kit's limits cap sessions",) if ignored else ()
+    return Dispatch(DEFAULT_BACKEND, default_branch, section, notices)
 
 
 Factory = Callable[[Dispatch], Launcher]
@@ -105,7 +105,7 @@ BackendCheck = Callable[[Dispatch], None]
 
 def unknown_backend(dispatch: Dispatch, known: Iterable[str]) -> Refused:
     shown = BACKEND_NAME.sub("?", dispatch.backend)[:32]
-    return Refused(f"{DISPATCH_FILE} names the backend {shown!r}; launch knows {', '.join(sorted(known))}")
+    return Refused(f"launch knows no backend named {shown!r}; it knows {', '.join(sorted(known))}")
 
 
 def pick_factory(dispatch: Dispatch, registry: Mapping[str, Factory]) -> Factory:

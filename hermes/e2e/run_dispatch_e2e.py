@@ -49,6 +49,7 @@ import pickup_scenario
 import prompt_size_scenario
 import ready_scenario
 import refresh_scenario
+import routing_scenario
 import session_conflicts_scenario
 import session_summary_scenario
 import t3code_scenario
@@ -67,6 +68,7 @@ from faker_kit_machine import ROUTE_JOBS, cloudflared_config, routes, secret_env
 ci_rule = importlib.import_module("faker_kit_ci_rule")
 coding_rule = importlib.import_module("faker_kit_coding_rule")
 prompt_rule = importlib.import_module("faker_kit_prompt")
+routing_rule = importlib.import_module("faker_kit_routing")
 yaml = faker_kit.yaml
 sys.modules["faker_kit_refs"].PREFIXES.update({"shop": "SHOP"})
 Coded = faker_kit.Coded
@@ -75,6 +77,7 @@ REPO = "acme/shop"
 BOT = "meo-beo"
 DECISIONS_LINE = "OWNER DECISIONS: none: e2e fixture"
 CHANGES_FIXTURE_LINE = "CHANGES: repository: e2e fixture"
+MAC_TEST_FIXTURE_LINE = "NEEDS-MAC-TEST: no e2e fixture"
 NONE_DECISIONS = "none: bug fix, expected behaviour obvious from the report"
 OWNER_ANSWERS = "Pal shows it as one catalog row like the other connectors, with an Allow button"
 BOOTSTRAP = "ong-xay"
@@ -695,10 +698,10 @@ class Run:
             self.clock += seconds
             self.on_sleep.pop(0)()
 
-    def brief(self, name: str, text: str, decided: bool = True, changes: bool = True) -> Path:
-        return self.brief_for(BOT, name, text, decided, changes)
+    def brief(self, name: str, text: str, decided: bool = True, changes: bool = True, routed: bool = True) -> Path:
+        return self.brief_for(BOT, name, text, decided, changes, routed)
 
-    def brief_for(self, bot: str, name: str, text: str, decided: bool = True, changes: bool = True) -> Path:
+    def brief_for(self, bot: str, name: str, text: str, decided: bool = True, changes: bool = True, routed: bool = True) -> Path:
         folder = self.team / "briefs" / bot
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / name
@@ -708,6 +711,9 @@ class Run:
         if decided and changes and not re.search(r"^CHANGES:", text, re.M):
             first, _, rest = text.partition("\n")
             text = f"{first}\n{CHANGES_FIXTURE_LINE}\n{rest}"
+        if decided and routed and not re.search(r"^NEEDS-MAC-TEST:", text, re.M):
+            first, _, rest = text.partition("\n")
+            text = f"{first}\n{MAC_TEST_FIXTURE_LINE}\n{rest}"
         path.write_text(text)
         return path
 
@@ -1088,7 +1094,7 @@ def launch_scenario(run: Run) -> None:
              seen_boot.count("Label rule:") == 1 and "add the label `faker-kit` (create it if missing)" in seen_boot and "check it is there" in seen_boot
              and "put `Label: faker-kit` in the body" in seen_boot and "label no other" in seen_boot and not faker_kit.SECRET_SHAPES.search(prompt_rule.ANDON_FOOTER + prompt_rule.FAKER_FOOTER),
              seen_boot[-700:].replace("\n", " "))
-    edge_head = f"/faker-mode\n{DECISIONS_LINE}\n{CHANGES_FIXTURE_LINE}\n"
+    edge_head = f"/faker-mode\n{DECISIONS_LINE}\n{CHANGES_FIXTURE_LINE}\n{MAC_TEST_FIXTURE_LINE}\n"
     code, _, err = run.kit("launch", "--brief-file", str(run.brief("long.md", edge_head + "x" * faker_kit.MAX_BRIEF_CHARS)))
     run.step("the length limit applies to the brief before the footers and is unchanged", code == 1 and "longer than 60000" in err
              and not run.kit("launch", "--brief-file", str(run.brief("edge.md", edge_head + "x" * (faker_kit.MAX_BRIEF_CHARS - len(edge_head)))))[0], err.strip())
@@ -1101,7 +1107,8 @@ def launch_scenario(run: Run) -> None:
              all(code == 1 and err.strip().endswith(reason) for code, _, err in (missing, empty, inline)) and len(run.claude_log.read_text().splitlines()) == sessions_decided,
              " | ".join(err.strip() for _, _, err in (missing, empty, inline)))
     answered = run.kit("launch", "--brief-file", str(run.brief(
-        "with-decisions.md", "/faker-mode\n\nGOAL: add a toggle.\nOWNER DECISIONS: the Pal app shows it as a catalog row with an Allow button.\n" + CHANGES_FIXTURE_LINE + "\n", decided=False)))
+        "with-decisions.md", "/faker-mode\n\nGOAL: add a toggle.\nOWNER DECISIONS: the Pal app shows it as a catalog row with an Allow button.\n"
+        + CHANGES_FIXTURE_LINE + "\n" + MAC_TEST_FIXTURE_LINE + "\n", decided=False)))
     run.step("launch starts a brief that lists the owner's decisions", answered[0] == 0 and len(run.claude_log.read_text().splitlines()) == sessions_decided + 1, answered[2].strip())
     seen_rule = json.loads(run.claude_log.read_text().splitlines()[-1])["argv"][1]
     sentence = "Never guess an open requirement: copy the existing pattern or leave it out"
@@ -1124,7 +1131,7 @@ def launch_scenario(run: Run) -> None:
     templates = [(HERMES / "templates" / name).read_text() for name in ("fix-issue-brief.md", "triage-incident-brief.md")]
     run.step("the dispatch skill puts an open requirement to the owner with clarify or back to the chief, and has the OWNER DECISIONS brief field before VERIFY",
              "Never decide an open requirement or UI choice yourself: put it to the owner with `clarify` (real options, recommended first) or return it to the chief." in dispatch
-             and "ACCEPTANCE, OWNER DECISIONS, CHANGES, VERIFY," in dispatch
+             and "ACCEPTANCE, OWNER DECISIONS, CHANGES, NEEDS-MAC-TEST, VERIFY," in dispatch
              and all(re.search(r"^OWNER DECISIONS: none: \S", t, re.M) for t in templates), "")
     chief_handoff = "Owner decisions: <the owner's answers, or none: <why>>"
     bootstrap = (HERMES / "skills" / "bootstrap" / "SKILL.md").read_text()
@@ -1220,6 +1227,10 @@ def sessions_only_for_changes(run: Run) -> None:
                         if re.search(r"^OWNER DECISIONS:", text, re.M) and path.name != "triage-incident-brief.md" and not re.search(r"^CHANGES: repository: \S", text, re.M))
     run.step("every brief text shipped in hermes/templates and hermes/skills that has an OWNER DECISIONS line, except the triage brief, has a CHANGES: repository line",
              len(briefs) >= 5 and not undeclared and sum(1 for text in briefs.values() if re.search(r"^OWNER DECISIONS:", text, re.M)) >= 3, ", ".join(undeclared))
+    unrouted = sorted(str(path.relative_to(HERMES)) for path, text in briefs.items()
+                      if re.search(r"^OWNER DECISIONS:", text, re.M) and path.name != "triage-incident-brief.md" and not re.search(r"^NEEDS-MAC-TEST: no \S", text, re.M))
+    run.step("every brief text shipped in hermes/templates and hermes/skills with an OWNER DECISIONS line, except the triage brief, carries NEEDS-MAC-TEST: no <reason>",
+             not unrouted, ", ".join(unrouted))
     marker = "Cloud sessions are for repository changes only"
     dispatch_skill = (HERMES / "skills" / "dispatch" / "SKILL.md").read_text()
     chief_skill = (HERMES / "skills" / "chief" / "SKILL.md").read_text()
@@ -1233,7 +1244,8 @@ def sessions_only_for_changes(run: Run) -> None:
              dispatch_skill.count(marker) == 1 and chief_skill.count(marker) == 1 and not elsewhere and not others_with
              and "a session may still research what it needs to implement it" in dispatch_skill and faker_kit.NOT_A_CHANGE.count(marker) == 0, ", ".join(elsewhere + others_with))
     operating = (HERMES / "profiles" / "OPERATING.md").read_text()
-    run.step("the guide lists the CHANGES line as a brief field and does not repeat the sentence", "a `CHANGES: repository: <the change>` line" in operating and marker not in operating, "")
+    run.step("the guide lists the CHANGES and NEEDS-MAC-TEST lines as brief fields and does not repeat the sentence",
+             "a `CHANGES: repository: <the change>` line" in operating and "a `NEEDS-MAC-TEST: yes|no <reason>` line" in operating and marker not in operating, "")
 
 
 def webhook_scenario(run: Run) -> None:
@@ -2758,7 +2770,7 @@ def install_wrapper_scenario(run: Run, work: Path) -> None:
     run.step("the installed wrapper runs the command and sees the machine cord",
              launched.returncode == 0 and json.loads(launched.stdout)["reason"] == "cloud bill spike", launched.stdout.strip() or launched.stderr.strip())
     setup_brief = new / "briefs" / "default" / "setup-shop.md"
-    setup_brief.write_text("/faker-mode\n\nGOAL: set the repository up.\n" + DECISIONS_LINE + "\n" + CHANGES_FIXTURE_LINE + "\n")
+    setup_brief.write_text("/faker-mode\n\nGOAL: set the repository up.\n" + DECISIONS_LINE + "\n" + CHANGES_FIXTURE_LINE + "\n" + MAC_TEST_FIXTURE_LINE + "\n")
     subprocess.run([str(hermes / "bin" / "faker-kit"), "andon", "clear"], env={key: value for key, value in env.items() if key != "HERMES_HOME"}, capture_output=True, text=True, check=True)
     wrapper_env = {key: value for key, value in env.items() if key != "HERMES_HOME"}
     launches = len(run.claude_log.read_text().splitlines())
@@ -4627,6 +4639,7 @@ SCENARIOS: dict[str, Callable[[Ctx], None]] = {
     "environment-setup": lambda c: tooling_scenario.environment_scenario(c.root / "environment-setup", c.recorder().step),
     "ratchet": lambda c: tooling_scenario.ratchet_scenario(c.root / "ratchet", c.recorder().step),
     "prompt-size": lambda c: prompt_size_scenario.prompt_size_scenario(c.run()),
+    "routing": lambda c: routing_scenario.routing_scenario(c.run(), routing_rule),
     "playbook-paths": lambda c: tooling_scenario.playbook_paths_scenario(c.root / "playbook-paths", c.recorder().step),
     "guard": lambda c: guard_scenario.guard_scenario(c.root / "guard", c.recorder().step, c.verdicts.append),
     "t3code": lambda c: t3code_scenario.t3code_scenario(c.run(), BOT),

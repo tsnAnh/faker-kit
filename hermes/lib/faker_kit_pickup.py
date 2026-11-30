@@ -122,16 +122,14 @@ class Slots:
                 "a card whose pull request already merged frees its slot on the next faker-kit loop reconcile")
 
 
-def per_project_limit(machine: int | None, repository: int | None) -> tuple[int, str]:
+def per_project_limit(machine: int | None) -> tuple[int, str]:
     if machine is not None:
         return machine, "machine"
-    if repository is not None:
-        return repository, "repository"
     return DEFAULT_PER_PROJECT, "default"
 
 
-def slots(cards: list[Card], project: str, repository: int | None, total: int, machine: int | None = None) -> Slots:
-    per_project, source = per_project_limit(machine, repository)
+def slots(cards: list[Card], project: str, total: int, machine: int | None = None) -> Slots:
+    per_project, source = per_project_limit(machine)
     return Slots(project, running_units(cards, project), running_units(cards), per_project, total, source)
 
 

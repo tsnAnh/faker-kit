@@ -47,6 +47,7 @@
   "ready": 8.0,
   "refresh": 28.0,
   "refresh-claude": 22.0,
+  "routing": 12.0,
   "runner": 10.0,
   "session-conflicts": 10.0,
   "session-summary": 8.0,

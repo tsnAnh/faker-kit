@@ -18,7 +18,7 @@ If the shell does not find `faker-kit`, run it as `~/.hermes/bin/faker-kit`. Eve
 | `faker-kit import prepare --project P --source <absolute path on the owner's Mac> --repo-id N` | Only for a registered project whose repository is empty. Rechecks the signed-in login, the repository's name, numeric id, private visibility, push permission, and that it has no branch, tag, or commit, then prints the descriptor and the one `mac_command` that imports the source. Writes nothing on GitHub or the Mac |
 | `faker-kit import verify --project P --receipt <receipt>` | Checks the receipt the Mac command printed against the remote: one root commit of the receipt's tree on the only branch, no tags. Run it before you resume the project's setup |
 | `faker-kit refresh` | Moves the installed kit to the newest main of the recorded kit source and installs it without touching the gateway. Prints one line. Run it when the owner asks you to update the kit |
-| `faker-kit launch --project P --brief-file <path>` | Starts one cloud session from a brief in your briefs folder, on the backend the repository's `.agents/dispatch.json` names. Used for the repository's setup session below |
+| `faker-kit launch --project P --brief-file <path>` | Starts one cloud session from a brief in your briefs folder, on the backend the brief's `NEEDS-MAC-TEST:` line picks (`no` for this setup brief). Used for the repository's setup session below |
 | `faker-kit andon raise <reason>` / `andon clear` / `andon` | Pulls, clears, or shows the machine's andon cord. Only when the owner asks |
 
 Creating the bootstrap bot, the chief of staff, and the machine's guard settings is the owner's job, done from the owner's own shell with `faker-kit install`. You never run it. `faker-kit install`, `runner` and `projects` are the owner's alone.
@@ -78,12 +78,12 @@ Write the setup brief with `write_file` to `~/.hermes/faker-kit/briefs/<your bot
 
 Set up <OWNER/REPO> for faker-kit dispatch, as project <project>.
 Then run /setup-hermes-project and follow its section "The repository side" for this repository, with:
-- backend: claude (t3code only when the owner says this repository dispatches to T3 Code on their Mac; then also ask for the T3 project, an id or an absolute path on the Mac, and put it in the brief as `t3code.project`)
 - trusted_dispatchers: <the logins>
 - project: <project>
 The repository must have GitHub Actions CI in a workflow other than faker-kit-checks.yml that builds and tests every pull request, triggered by push or pull_request; if it filters by path, it filters at job level and keeps a job that always runs, because a workflow-level path filter leaves a docs-only pull request with no CI and the merge gate refuses it. The bot merges only when that CI passes on the exact head.
 OWNER DECISIONS: none: repository setup for the dispatch files
 CHANGES: repository: the dispatch and agent setup files
+NEEDS-MAC-TEST: no dispatch and agent setup files
 Open exactly one pull request. Never merge it.
 ```
 
@@ -93,7 +93,7 @@ Then:
 faker-kit launch --project <project> --brief-file ~/.hermes/faker-kit/briefs/<your bot>/setup-<project>.md
 ```
 
-It prints the cloud `session`. If it prints `backend: t3code` instead, the repository already dispatches to T3 Code: make the one printed `call` unchanged and tell the owner the `threadId` it returns, or, when the `mcp__t3code__*` tools are missing, tell the owner to connect T3 Code in the Pal app on their Mac. Tell the owner the session link, that the pull request it opens is theirs to review and merge. If the owner wants required checks on the default branch, they set them in the repository's GitHub settings (the kit cannot, on a plan without branch protection; `faker-kit merge` enforces its gate in code either way).
+It prints the cloud `session`. Tell the owner the session link, that the pull request it opens is theirs to review and merge. If the owner wants required checks on the default branch, they set them in the repository's GitHub settings (the kit cannot, on a plan without branch protection; `faker-kit merge` enforces its gate in code either way).
 
 ## 5. The bot's GitHub login
 

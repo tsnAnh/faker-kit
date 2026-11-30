@@ -15,6 +15,7 @@ ACCEPTANCE:
 OWNER DECISIONS: none: bug fix reported by a collaborator
 
 CHANGES: repository: the fix and its test
+NEEDS-MAC-TEST: no bug fix proven by the repository's own tests
 
 VERIFY: Re-run your reproduction on your head and on the default branch.
 

@@ -29,7 +29,7 @@ Designers, marketers, and founders install nothing. Give each one a seat on the 
 
 - **After every correction**: `/correct`, so the fix lands in a check, not a chat.
 - **Weekly**: `/weekly-review`; a look at new rows in the AGENTS.md rule table.
-- **Monthly**: `/check-agent-compatibility` and `/style-guide-from-reviews`. Decide whether to raise `max_in_flight` in `.agents/dispatch.json`.
+- **Monthly**: `/check-agent-compatibility` and `/style-guide-from-reviews`. Decide whether to raise `max_in_flight_per_project` in the machine's `guard.yaml`.
 
 ## Numbers to watch
 
