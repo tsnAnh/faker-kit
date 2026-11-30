@@ -64,9 +64,12 @@ def pickup_limit_scenario(run: Run) -> None:
              json.dumps({k: status.get(k) for k in ("per_project", "per_project_source", "total", "free_slots")}))
     results = [launch(name) for name in names[:UNITS]]
     started = [claimed(result) for result in results]
-    noticed = [index + 1 for index, result in enumerate(results) if json_of(result).get("notice")]
+    noticed = [index + 1 for index, result in enumerate(results) if "are running" in str(json_of(result).get("notice"))]
     run.step("pickup per-project limit: launch prints a soft notice naming the running count from the 26th running unit of a project on, and none before", noticed == list(range(26, UNITS + 1))
              and "26 unit cards of shop are running" in json_of(results[25])["notice"], json.dumps(noticed[:3]))
+    run.step("ignored repository limit: a dispatch.json that still says max_in_flight 1 limits nothing and each launch prints one notice saying it is ignored and needs no edit",
+             all("still sets max_in_flight; it is ignored and needs no edit" in str(json_of(result).get("notice")) for result in results)
+             and all(str(json_of(result).get("notice")).count("still sets") == 1 for result in results), str(json_of(results[0]).get("notice"))[:200])
     run.step("pickup per-project limit: with the repository at 1, units 1 to 50 each launch and claim their card under the machine's 50",
              all(started) and len(started) == UNITS, f"{sum(started)} of {UNITS} launched")
     full = json_of(project("pickup", "status"))
@@ -92,13 +95,14 @@ def pickup_limit_scenario(run: Run) -> None:
 
     machine(None, 500)
     repository(3)
-    from_repo = json_of(project("pickup", "status"))
+    from_default = json_of(project("pickup", "status"))
     third = launch(names[UNITS])
-    run.step("pickup per-project limit: a guard.yaml with no per-project line falls back to the repository's 3 (source repository), and the third running unit launches",
-             from_repo.get("per_project") == 3 and from_repo.get("per_project_source") == "repository" and claimed(third), third[2].strip()[:200])
     add("w-extra")
     fourth = launch("w-extra")
-    run.step("pickup per-project limit: the repository's 3 is enforced once reached, naming 3 of 3 unit cards", fourth[0] != 0 and "3 of 3 unit cards" in fourth[2], fourth[2].strip()[:200])
+    run.step("pickup per-project limit: a guard.yaml with no per-project line uses the default 50 (source default) and ignores the repository's 3, so a third and a fourth running unit launch",
+             from_default.get("per_project") == 50 and from_default.get("per_project_source") == "default" and claimed(third) and claimed(fourth)
+             and "still sets max_in_flight" in json_of(fourth).get("notice", ""),
+             f"{third[2].strip()[:100]} {fourth[2].strip()[:100]}")
 
     repository(None)
     fallback = json_of(project("pickup", "status"))

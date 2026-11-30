@@ -94,30 +94,50 @@ from faker_kit_incident_sources import FetchJson, fetch_json
 from faker_kit_incidents import FetchStatus, IncidentStore, Watch, fetch_status
 from faker_kit_issues import LABELS, IssueStore, Reports
 from faker_kit_kanban import EXTERNAL, Card, Kanban, KanbanError, KanbanRunner, cutover, hermes_runner
-from faker_kit_launch import DISPATCH_FILE, BackendCheck, Checks, ClaudeLauncher, ClaudeState, Dispatch, Factory, check_claude_backend, claude_cli_state, pick_factory, preflight, read_dispatch
+from faker_kit_launch import (
+    DISPATCH_FILE,
+    IGNORED_LIMIT_NOTICE,
+    BackendCheck,
+    Checks,
+    ClaudeLauncher,
+    ClaudeState,
+    Dispatch,
+    Factory,
+    check_claude_backend,
+    claude_cli_state,
+    pick_factory,
+    preflight,
+    read_dispatch,
+)
 from faker_kit_loop import CLOSED, DEFAULT_OUTCOME, OUTCOMES, Loop, LoopError, part_row
 from faker_kit_machine import WEBHOOK_HOST, WEBHOOK_PORT, Machine, MachineError, Project, check_model_choice, edit_guard, load_machine, route_url, routes, secret_env, stale_hook, stale_route
 from faker_kit_merge import (
+    CI_STUCK_KINDS,
     MERGE_METHOD,
     PR_LABEL,
     PR_LABEL_COLOR,
     PR_LABEL_DESCRIPTION,
     UNIT_LINE,
+    CiState,
     Evidence,
     MergeLock,
     card_refusal,
+    classify_ci,
     decide,
     from_fork,
+    gated_checks,
     instant,
     label_refusal,
     label_state,
+    startup_candidates,
+    startup_quote,
     token,
     unit_of,
     unlabeled_text,
 )
 from faker_kit_migrate import chief_parts, migrate_chief, migrate_project, read_units
 from faker_kit_passes import CLAIMS_SHARE, Budget, Checkpoint
-from faker_kit_pickup import Slots, abandoned_after_steer, pickup_candidates, read_pickup, running_units, slots, write_pickup
+from faker_kit_pickup import BACKEND_FIELD, DEFAULT_T3CODE, T3CODE_BACKEND, Slots, abandoned_after_steer, pickup_candidates, read_pickup, running_units, slots, t3code_slots, write_pickup
 from faker_kit_profiles import Profiles
 from faker_kit_prompt import brief_notice, describe, prompt_of
 from faker_kit_public_path import Redirected, diagnose
@@ -130,10 +150,10 @@ from faker_kit_runner import RunnerError, Services, Slot, build_image, check_slo
 from faker_kit_session_card import conflict_followups, steered, with_conflict_followup, with_steer, with_summary
 from faker_kit_session_summary import STEER_MESSAGE, closing_comments, read_summary
 from faker_kit_subscriptions import SubscriptionsError, sync_subscriptions
-from faker_kit_t3code import BACKEND as T3CODE_BACKEND
 from faker_kit_t3code import READ_BACK_BYTES, T3CodeLauncher, check_t3code_backend, parse_settings, unit_id, verify_thread, with_mapped_project
 from faker_kit_text import pull_numbers
 from faker_kit_text import refresh as refresh_text
+from faker_kit_touches import TOUCHES_FIELD, overlap_refusal, parse_touches
 from faker_kit_units import SESSION_URL
 from install_config import InstallError, config_set, hermes, mapping, value_at
 
@@ -168,7 +188,7 @@ EXIT_PARTIAL = 5
 MATCH_MAX_CHARS = 100
 SHA = re.compile(r"\A[0-9a-f]{40}\Z")
 UPDATED_AT = re.compile(r"\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z")
-LOOP_ACTIONS = {"chief": ("show", "set", "digest", "migrate", "reconcile", "backfill", "close", "check", "align", "title"),
+LOOP_ACTIONS = {"chief": ("show", "set", "digest", "migrate", "reconcile", "backfill", "close", "check", "align", "title", "ci"),
                 "project": ("show", "set", "migrate", "unit", "reconcile", "ready", "backfill", "close", "check", "title")}
 ROLE_COMMANDS = {
     "project": {"launch", "merge", "status", "andon", "incidents", "issues", "loop", "news", "session", "pickup", "host"},
@@ -368,6 +388,7 @@ class Kit:
             for problem in self.brief_problems(text, brief_file):
                 checks.run(partial(self.refuse, problem))
             checks.notice = brief_notice(text)
+        touches = checks.run(lambda: parse_touches(text)) if text is not None else None
         repo = str(target.repo)
         checks.run(lambda: self.refuse_cord(target.name))
         ready = checks.run(lambda: self.launch_credentials(target))
@@ -375,7 +396,9 @@ class Kit:
         if dispatch is not None:
             checks.run(lambda: preflight(dispatch, self.backend_checks(brief_file, model, effort)))
             checks.run(lambda: pick_factory(dispatch, self.backends(caller.name if caller else "default", brief_file)))
-        unit_card_found = self.launch_card(caller, target, brief_file, dispatch, checks)
+        if dispatch is not None and dispatch.ignored_limits:
+            checks.notice = self.joined(checks.notice, IGNORED_LIMIT_NOTICE.format(keys=" and ".join(dispatch.ignored_limits)))
+        unit_card_found = self.launch_card(caller, target, brief_file, dispatch, checks, touches or ())
         if check or show_prompt or text is None or dispatch is None:
             report = checks.report()
             if show_prompt and text is not None:
@@ -393,12 +416,17 @@ class Kit:
         if checks.notice:
             out["notice"] = checks.notice
         if unit_card_found is not None:
-            out["card"] = self.launch_claim(target, *unit_card_found, str(result.fields.get("session") or f"{dispatch.backend} launch {digest}"))
+            out["card"] = self.launch_claim(target, *unit_card_found, str(result.fields.get("session") or f"{dispatch.backend} launch {digest}"),
+                                            {BACKEND_FIELD: dispatch.backend if dispatch.backend == T3CODE_BACKEND else None, TOUCHES_FIELD: ", ".join(touches) if touches else None})
             running = len(running_units(unit_card_found[0].cards(False), str(target.project)))
             if running > BUSY_NOTICE_UNITS:
-                out["notice"] = (f"{running} unit cards of {target.project} are running; each babysit tick reads GitHub about ten times per open pull request, "
-                                 f"so above {BUSY_NOTICE_UNITS} running units the hourly GitHub request limit can run out")
+                out["notice"] = self.joined(out.get("notice"), f"{running} unit cards of {target.project} are running; each babysit tick reads GitHub about ten times per open pull request, "
+                                            f"so above {BUSY_NOTICE_UNITS} running units the hourly GitHub request limit can run out")
         return out
+
+    @staticmethod
+    def joined(first: object, second: str) -> str:
+        return f"{first}; {second}" if first else second
 
     @staticmethod
     def refuse(problem: str) -> None:
@@ -456,15 +484,21 @@ class Kit:
         self.require_credential()
         return True
 
-    def launch_card(self, caller: Bot | None, target: Bot, brief_file: str, dispatch: Dispatch | None, checks: Checks) -> tuple[Kanban, Card] | None:
+    def launch_card(self, caller: Bot | None, target: Bot, brief_file: str, dispatch: Dispatch | None, checks: Checks, touches: tuple[str, ...] = ()) -> tuple[Kanban, Card] | None:
         if caller is None or caller.role != "project" or not cutover(self.home):
             return None
         unit = unit_id(Path(brief_file).name)
         kanban = self.kanban(target)
         card = kanban.find_card(unit_key(str(target.project), unit))
         checks.run(lambda: self.require_ready_card(target, unit, card))
-        if dispatch is not None and read_pickup(self.home).enabled:
-            refusal = self.slots_for(kanban.cards(False), str(target.project), dispatch.max_in_flight).refusal(unit)
+        project = str(target.project)
+        on_t3code = dispatch is not None and dispatch.backend == T3CODE_BACKEND
+        limited = on_t3code or (dispatch is not None and read_pickup(self.home).enabled)
+        cards = kanban.cards(False) if limited or touches else []
+        refusals = [t3code_slots(cards, project, self.policy().max_in_flight_t3code).refusal(unit) if on_t3code else self.slots_for(cards, project).refusal(unit)] if limited else []
+        if touches:
+            refusals.append(overlap_refusal(unit, project, touches, cards))
+        for refusal in refusals:
             if refusal:
                 checks.run(partial(self.refuse, refusal))
         return (kanban, card) if card is not None else None
@@ -482,7 +516,7 @@ class Kit:
         if card.status != "ready":
             raise Refused(f"the unit card {card.id} for {unit} is {card.status}, not ready, so nothing was launched; faker-kit loop check names the fix")
 
-    def launch_claim(self, target: Bot, kanban: Kanban, card: Card, session: str) -> dict:
+    def launch_claim(self, target: Bot, kanban: Kanban, card: Card, session: str, extra: dict[str, str | None]) -> dict:
         try:
             with Loop(self.home, target.name).locked():
                 try:
@@ -492,7 +526,8 @@ class Kit:
                     raise
                 fresh = kanban.find_card(card.key or "")
                 if fresh is not None and fresh.header is not None:
-                    kanban.edit_body_if_changed(fresh.id, refresh_text(fresh.header.with_fields({"Run": f"{claimed['run_id']} session {session}"}), fresh.title, str(target.repo)), fresh.header)
+                    changes = {"Run": f"{claimed['run_id']} session {session}", **extra}
+                    kanban.edit_body_if_changed(fresh.id, refresh_text(fresh.header.with_fields(changes), fresh.title, str(target.repo)), fresh.header)
                     with contextlib.suppress(KanbanError):
                         self.refresh_parent_work(kanban, fresh, str(target.repo))
                 return claimed
@@ -579,10 +614,49 @@ class Kit:
         ref = str(head_info.get("ref") or "")
         owner = str(((head_info.get("repo") or {}).get("owner") or {}).get("login") or str(head_info.get("label") or "").partition(":")[0])
         head_tree = gh.workflows_tree(head)
-        return Evidence(gh.check_runs(head), gh.statuses(head), gh.reviews(pr),
-                        gh.head_pulls(head), gh.head_runs(head),
+        runs, statuses, head_runs = gh.check_runs(head), gh.statuses(head), gh.head_runs(head)
+        return Evidence(runs, statuses, gh.reviews(pr),
+                        gh.head_pulls(head), head_runs,
                         ref, gh.branch_pulls(owner, ref) if owner and ref else None, gh.timeline(pr), str(pull.get("created_at") or ""),
-                        head_tree is not None and head_tree == gh.workflows_tree(default))
+                        head_tree is not None and head_tree == gh.workflows_tree(default), self.ci_state(gh, head, runs, statuses, head_runs))
+
+    def ci_state(self, gh: Gh, head: str, runs: list[dict], statuses: list[dict], head_runs: list[dict]) -> CiState:
+        counted, counted_statuses = gated_checks(runs, statuses, head_runs, gh.repo)
+        quotes: dict[int, str] = {}
+        for run in startup_candidates(counted):
+            try:
+                quote = startup_quote(gh.annotations(int(run["id"])))
+            except Refused:
+                quote = None
+            if quote:
+                quotes[int(run["id"])] = quote
+        pushed = None
+        if not runs and not statuses:
+            try:
+                pushed = ((gh.commit(head).get("commit") or {}).get("committer") or {}).get("date")
+            except Refused:
+                pushed = None
+        return classify_ci(counted, counted_statuses, quotes, pushed, self.now())
+
+    def ci_causes(self, caller: Bot) -> dict:
+        causes: dict[tuple[str, str], dict] = {}
+        unread = []
+        for bot in sorted(self.policy().projects().values(), key=lambda b: b.project or ""):
+            try:
+                gh = Gh(self.home, caller.name, str(bot.repo), self.run)
+                for pull in gh.open_pulls():
+                    head = str((pull.get("head") or {}).get("sha") or "")
+                    if from_fork(pull, gh.repo) or not SHA.match(head):
+                        continue
+                    state = self.ci_state(gh, head, gh.check_runs(head), gh.statuses(head), gh.head_runs(head))
+                    if state.kind in CI_STUCK_KINDS:
+                        cause = state.detail if state.kind == "billing_blocked" else state.kind
+                        row = causes.setdefault((gh.repo.split("/")[0], cause), {"org": gh.repo.split("/")[0], "kind": state.kind, "cause": cause, "repos": []})
+                        if gh.repo not in row["repos"]:
+                            row["repos"].append(gh.repo)
+            except Refused as err:
+                unread.append({"repo": str(bot.repo), "reason": str(err)[:120]})
+        return {"causes": [row for row in causes.values() if len(row["repos"]) > 1], "unread": unread}
 
     def mergeable_pull(self, gh: Gh, repo: str, pr: int, owner_approved: bool = False, may_ready: bool = False) -> tuple[dict, str, str]:
         for read in range(MERGEABLE_READS):
@@ -1040,6 +1114,8 @@ class Kit:
              reason: str | None = None, close_as: str | None = None, title: str | None = None, text: str | None = None, refs: bool = False) -> dict:
         if action not in LOOP_ACTIONS[caller.role]:
             raise Refused(f"loop {action} is not one of {caller.name}'s actions ({', '.join(LOOP_ACTIONS[caller.role])})")
+        if action == "ci":
+            return self.ci_causes(caller)
         if (reason is not None or close_as is not None) and action != "close":
             raise Refused("--reason and --as belong to loop close")
         if title is not None and action != "unit":
@@ -1272,16 +1348,9 @@ class Kit:
             write_pickup(self.home, action == "on", caller.name if caller else "owner", self.now())
         return self.pickup_status(caller, with_job)
 
-    def pickup_slots(self, bot: Bot, cards: list[Card]) -> Slots:
-        try:
-            per = self.dispatch(bot.name, str(bot.repo)).max_in_flight
-        except Refused:
-            per = None
-        return self.slots_for(cards, str(bot.project), per)
-
-    def slots_for(self, cards: list[Card], project: str, repository: int | None) -> Slots:
+    def slots_for(self, cards: list[Card], project: str) -> Slots:
         policy = self.policy()
-        return slots(cards, project, repository, policy.max_in_flight_total, policy.max_in_flight_per_project)
+        return slots(cards, project, policy.max_in_flight_total, policy.max_in_flight_per_project)
 
     def babysit_job(self, bot: Bot) -> dict:
         code, text = self.tool(["hermes", "-p", bot.name, "cron", "list", "--all"], 60)
@@ -1298,15 +1367,21 @@ class Kit:
             out["jobs"] = {str(b.project): self.babysit_job(b) for b in bots}
         ready = cutover(self.home) and bool(bots)
         cards = self.kanban(caller or bots[0]).cards(False) if ready else []
-        limits = {str(b.project): self.pickup_slots(b, cards) for b in bots}
+        limits = {str(b.project): self.slots_for(cards, str(b.project)) for b in bots}
+        t3 = {str(b.project): t3code_slots(cards, str(b.project), self.policy().max_in_flight_t3code) for b in bots}
         if caller is not None and caller.role == "project":
             mine = limits[str(caller.project)]
             out["per_project"], out["per_project_source"], out["total"] = mine.per_project, mine.source, mine.total
             out["running"], out["running_total"] = len(mine.in_project), len(mine.everywhere)
+            mine_t3 = t3[str(caller.project)]
+            out["t3code_cap"], out["t3code_cap_source"] = mine_t3.per_project, mine_t3.source
+            out["running_t3code"], out["running_t3code_total"], out["free_slots_t3code"] = len(mine_t3.in_project), len(mine_t3.everywhere), mine_t3.free
         else:
             out["per_project"], out["total"] = {name: row.per_project for name, row in limits.items()}, self.policy().max_in_flight_total
             out["per_project_source"] = {name: row.source for name, row in limits.items()}
             out["running"], out["running_total"] = {name: len(row.in_project) for name, row in limits.items()}, len(running_units(cards))
+            out["t3code_cap"] = self.policy().max_in_flight_t3code or DEFAULT_T3CODE
+            out["running_t3code"], out["running_t3code_total"] = {name: len(row.in_project) for name, row in t3.items()}, len(running_units(cards, None, True))
         if not ready:
             return {**out, "candidates": {}, "pickup": []}
         found = {str(b.project): pickup_candidates(cards, b.name, str(b.project)) for b in bots}
@@ -2275,7 +2350,7 @@ def parser() -> argparse.ArgumentParser:
     cmd.add_argument("--title", help="a short phrase for what changes for the user or the owner, at most 70 characters with the reference; the card title is the reference and this phrase")
     cmd.add_argument("--outcome", choices=OUTCOMES, default=DEFAULT_OUTCOME, help="what done means: a merged pull request (default), or a built, installed, or verified result with evidence")
     cmd = sub.add_parser("loop")
-    cmd.add_argument("action", nargs="?", choices=["show", "set", "digest", "migrate", "unit", "reconcile", "ready", "backfill", "close", "check", "align", "title"], default="show")
+    cmd.add_argument("action", nargs="?", choices=["show", "set", "digest", "migrate", "unit", "reconcile", "ready", "backfill", "close", "check", "align", "title", "ci"], default="show")
     cmd.add_argument("id", nargs="?", type=part_or_unit)
     cmd.add_argument("--dry-run", action="store_true", help="loop migrate, backfill, close: print what would change; writes nothing")
     cmd.add_argument("--apply", action="store_true", help="loop migrate: create the cards, then the cutover marker; loop backfill: rewrite the card bodies")

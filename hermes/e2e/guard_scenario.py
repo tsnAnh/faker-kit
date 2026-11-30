@@ -195,6 +195,8 @@ def policy_failures(host: Host) -> None:
         "no max_in_flight_total": ("version: 2\n", "max_in_flight_total"),
         "zero max_in_flight_total": ("version: 2\nmax_in_flight_total: 0\n", "max_in_flight_total"),
         "boolean max_in_flight_total": ("version: 2\nmax_in_flight_total: true\n", "max_in_flight_total"),
+        "zero max_in_flight_t3code": ("version: 2\nmax_in_flight_total: 2\nmax_in_flight_t3code: 0\n", "max_in_flight_t3code"),
+        "boolean max_in_flight_t3code": ("version: 2\nmax_in_flight_total: 2\nmax_in_flight_t3code: true\n", "max_in_flight_t3code"),
         "bad deny rule": ("version: 2\nmax_in_flight_total: 2\ndeny:\n  - oops: 1\n", "deny"),
         "ask_owner as text": ("version: 2\nmax_in_flight_total: 2\nask_owner: 'false'\n", "ask_owner must be true or false"),
         "ask_owner as zero": ("version: 2\nmax_in_flight_total: 2\nask_owner: 0\n", "ask_owner must be true or false"),
