@@ -166,8 +166,7 @@ def merged_gates_scenario(run: Run, open_gates: Callable[[Run, int, str], None])
 
     owner("pickup", "on")
     guard = run.team / "guard.yaml"
-    guard.write_text(re.sub(r"^max_in_flight_per_project:.*\n", "", guard.read_text().replace("max_in_flight_total: 500", "max_in_flight_total: 10"), flags=re.M))
-    run.update_gh(lambda state: state["files"].__setitem__(".agents/dispatch.json", json.dumps({"max_in_flight": 1})))
+    guard.write_text(re.sub(r"^max_in_flight_per_project:.*\n", "", guard.read_text().replace("max_in_flight_total: 500", "max_in_flight_total: 10"), flags=re.M) + "max_in_flight_per_project: 1\n")
     board.set(tasks=[{**t, "status": "done" if t["status"] == "running" else t["status"]} for t in board.state()["tasks"]])
     slot = [f"slot-{i}" for i in range(10)]
     for index, unit in enumerate(slot):
@@ -265,7 +264,7 @@ def merged_gates_scenario(run: Run, open_gates: Callable[[Run, int, str], None])
     owner("pickup", "on")
     running_with_pr("check-busy", 330, False)
     marks, calls, mutations = sessions(), len(board.calls()), board.mutations()
-    bad = project("launch", "--brief-file", str(run.brief("check-bad.md", "/faker-mode\nbuild it\n", decided=False)), "--check")
+    bad = project("launch", "--brief-file", str(run.brief("check-bad.md", "/faker-mode\nNEEDS-MAC-TEST: no e2e fixture\nbuild it\n", decided=False)), "--check")
     report = json_of(bad)
     problems = " | ".join(report.get("problems", []))
     run.step("merged gates 4: launch --check on a brief with no OWNER DECISIONS and no CHANGES line, with every slot taken, prints all three refusals at once, exits 0 and writes nothing",
@@ -276,7 +275,8 @@ def merged_gates_scenario(run: Run, open_gates: Callable[[Run, int, str], None])
     good = project("launch", "--brief-file", str(run.brief("check-good.md", "/faker-mode\nbuild it\n")), "--check")
     good_report = json_of(good)
     run.step("merged gates 4: launch --check on a good brief prints ok with no problems, and nothing started or claimed",
-             good[0] == 0 and good_report == {"check": True, "ok": True, "problems": [], "started": False} and sessions() == marks and card("check-good")["status"] == "ready"
+             good[0] == 0 and good_report == {"check": True, "ok": True, "problems": [], "started": False, "backend": "claude",
+                            "routing": "backend: claude (NEEDS-MAC-TEST: no, e2e fixture)"} and sessions() == marks and card("check-good")["status"] == "ready"
              and board.mutations() == mutations, good[1].strip()[:240])
     real = project("launch", "--brief-file", str(run.brief("check-good.md", "/faker-mode\nbuild it\n")))
     run.step("merged gates 4: the same brief then launches for real through the same code and claims its card, so the check consumed nothing",

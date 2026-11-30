@@ -136,11 +136,12 @@ def pickup_scenario(run: Run) -> None:
 
     status_now = json_of(project("pickup", "status"))
     chief_now = json_of(chief("pickup", "status"))
-    run.step("pickup limits: a machine with no per-project key and a repository that says 5 print 5 per project (source repository) and the machine's 20 in total in pickup status",
-             status_now.get("total") == 20 and status_now.get("per_project") == 5 and status_now.get("per_project_source") == "repository" and chief_now.get("total") == 20
-             and chief_now.get("per_project") == {PROJECT: 5} and chief_now.get("per_project_source") == {PROJECT: "repository"},
+    run.step("pickup limits: a machine with no per-project key prints 50 per project (source default) whatever the repository's dispatch.json says, and the machine's 20 in total in pickup status",
+             status_now.get("total") == 20 and status_now.get("per_project") == 50 and status_now.get("per_project_source") == "default" and chief_now.get("total") == 20
+             and chief_now.get("per_project") == {PROJECT: 50} and chief_now.get("per_project_source") == {PROJECT: "default"},
              json.dumps({"project": [status_now.get("per_project"), status_now.get("per_project_source"), status_now.get("total")], "chief": [chief_now.get("per_project"), chief_now.get("total")]}))
 
+    guard.write_text(guard.read_text() + "max_in_flight_per_project: 5\n")
     [add(f"busy-{i}", card_body(f"busy-{i}", goal, decisions, 3.0), status="running") for i in range(4)]
     owner("pickup", "off")
     launched = project("launch", "--brief-file", str(run.brief("w-new.md", "/faker-mode\nbuild it\n")))
@@ -197,8 +198,9 @@ def pickup_scenario(run: Run) -> None:
     run.update_gh(lambda st: st["files"].__setitem__(".agents/dispatch.json", json.dumps({"max_in_flight": 1})))
     board.edit_card(key("busy-0"), status="running")
     capped = json_of(project("pickup", "status"))
-    run.step("pickup limits: max_in_flight from the repository's dispatch.json replaces the default of 5 (1 running of 1 leaves no slot) and is the number printed",
-             listed() == [] and capped.get("per_project") == 1 and capped.get("total") == 3, json.dumps([capped.get("per_project"), capped.get("total")]))
+    run.step("pickup limits: max_in_flight in the repository's dispatch.json is ignored: the machine's 5 stays the number printed and 1 running of 5 leaves slots",
+             listed() != [] and capped.get("per_project") == 5 and capped.get("per_project_source") == "machine" and capped.get("total") == 3,
+             json.dumps([capped.get("per_project"), capped.get("per_project_source"), capped.get("total")]))
     board.edit_card(key("busy-0"), status="done")
     guard.write_text(guard.read_text().replace("max_in_flight_total: 3", "max_in_flight_total: 20"))
     run.update_gh(lambda st: st["files"].__setitem__(".agents/dispatch.json", json.dumps({"max_in_flight": 5, "forbidden_paths": ["infra/"]})))
