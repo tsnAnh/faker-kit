@@ -4697,7 +4697,7 @@ def scenario_owner_merge(c: Ctx) -> None:
 
 def scenario_pickup(c: Ctx) -> None:
     run = c.run()
-    pickup_scenario.pickup_scenario(run)
+    pickup_scenario.pickup_scenario(run, shop_and_crm, ready_head, check_run)
     pickup_limits_step(run)
 
 
