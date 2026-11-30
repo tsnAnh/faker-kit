@@ -7,6 +7,7 @@ import copy
 import fcntl
 import hashlib
 import hmac
+import http.server
 import importlib
 import inspect
 import io
@@ -22,6 +23,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -475,6 +477,11 @@ elif args[:2] == ["config", "set"]:
         sys.stderr.write("Error: config.yaml is read-only\n")
         sys.exit(1)
     key, value = args[2:4]
+    skills_enabled = os.environ.get("E2E_HERMES_SKILLS_ENABLED") if key == "skills.enabled" else None
+    if skills_enabled:
+        print(f"Warning: '{key}' is not a recognized config key")
+    if skills_enabled == "reject":
+        sys.exit(0)
     if key == "approvals.mode":
         print(f"Warning: '{key}' is not a recognized config key - Did you mean approvals.cron_mode?")
         value = yaml.safe_load(value)
@@ -2073,6 +2080,7 @@ bootstrap_bot: {BOOTSTRAP}
 claude_subscription: false
 skills:
   - pstack
+  - trust-ladder
 guard:
   trusted_authors:
     - {OWNER}
@@ -2567,8 +2575,25 @@ def install_scenario(run: Run, work: Path) -> None:
              and (hermes / "profiles" / BOT / "SOUL.md.bak").read_text() == previous[BOT], (again.stdout + again.stderr).strip()[-300:])
     dirs = __import__("yaml").safe_load((hermes / "config.yaml").read_text())["skills"]["external_dirs"]
     skill = hermes / "profiles" / BOT / "skills" / "dispatch"
-    run.step("skill folders and links point at the faker-kit kit", dirs == ["/elsewhere/skills", str(new / "kit" / "plugins" / "pstack" / "skills")]
+    kit_dirs = [str(new / "kit" / "plugins" / name / "skills") for name in ("pstack", "trust-ladder")]
+    run.step("skill folders and links point at the faker-kit kit", dirs == ["/elsewhere/skills", *kit_dirs]
              and skill.is_symlink() and str(new / "kit") in str(skill.readlink()), json.dumps(dirs))
+    bots_listed = [bot for bot, entry in yaml.safe_load((state / "bots.yaml").read_text())["bots"].items() if entry["role"] in ("project", "bootstrap")]
+    own_dirs = {bot: str(hermes / "profiles" / bot / "kit-skills") for bot in bots_listed}
+
+    def external_dirs(bot: str) -> list[str]:
+        return yaml.safe_load((hermes / "profiles" / bot / "config.yaml").read_text())["skills"]["external_dirs"]
+
+    run.step("install gives every project and bootstrap bot in bots.yaml its own role skill folder and then the machine config's kit folders",
+             sorted(bots_listed) == sorted([BOOTSTRAP, BOT]) and all(external_dirs(bot) == [own_dirs[bot], *kit_dirs] for bot in bots_listed),
+             json.dumps({b: external_dirs(b) for b in bots_listed}))
+    stale = external_dirs(BOT)
+    (hermes / "profiles" / BOT / "config.yaml").write_text(yaml.safe_dump({"skills": {"external_dirs": ["/mine/skills", own_dirs[BOT]], "enabled": ["kept_skill", "dispatch"]}}))
+    healed = install()
+    run.step("a bot that lacks the kit folders gets them on the next refresh after its own entries, the owner's own folder is kept, and a bot that has them is left as it was",
+             healed.returncode == 0 and external_dirs(BOT) == ["/mine/skills", own_dirs[BOT], *kit_dirs] and external_dirs(BOOTSTRAP) == [own_dirs[BOOTSTRAP], *kit_dirs]
+             and stale == [own_dirs[BOT], *kit_dirs],
+             json.dumps(external_dirs(BOT)))
     enabled = {bot: __import__("yaml").safe_load((hermes / "profiles" / bot / "config.yaml").read_text())["skills"]["enabled"] for bot in (BOOTSTRAP, BOT)}
     run.step("install.sh turns on each bot's role skill and keeps the skills the profile already enabled",
              enabled == {BOOTSTRAP: ["kept_skill", "bootstrap"], BOT: ["kept_skill", "dispatch"]}, json.dumps(enabled))
@@ -3063,7 +3088,10 @@ def profile_approval_scenario(run: Run, work: Path) -> None:
     other.steps, other.verdicts = run.steps, run.verdicts
     other.build()
     crm = ("add-project", "acme/crm", "--bot", "crm-bot", "--project", "crm")
-    (other.team / "machine.yaml").write_text(PROFILE_MACHINE_YAML)
+    (other.team / "machine.yaml").write_text(PROFILE_MACHINE_YAML.replace("claude_subscription: false\n", "claude_subscription: false\nskills:\n  - pstack\n  - trust-ladder\n"))
+    kit_dirs = [str(other.team / "kit" / "plugins" / name / "skills") for name in ("pstack", "trust-ladder")]
+    for folder in kit_dirs:
+        Path(folder).mkdir(parents=True)
 
     def snapshot() -> str:
         return json.dumps([tree(other.hermes), other.gh_now()], sort_keys=True)
@@ -3081,8 +3109,9 @@ def profile_approval_scenario(run: Run, work: Path) -> None:
     guard_file = other.team / "guard.yaml"
     guard_file.write_text(re.sub(r"(?m)^(\s*ask_owner:).*$", r"\1 false", guard_file.read_text()))
     created = subprocess.run(["hermes", "profile", "create", "crm-bot"], env={**other.env(), **APPROVED_TURN}, capture_output=True, text=True)
-    code, out, err = other.kit(*crm, bot=BOOTSTRAP, env=AGENT_TURN)
+    code, out, err = other.kit(*crm, bot=BOOTSTRAP, env={**AGENT_TURN, "E2E_HERMES_SKILLS_ENABLED": "warn"})
     added = json.loads(out) if code == 0 else {}
+    first_config = yaml.safe_load((other.hermes / "profiles" / "crm-bot" / "config.yaml").read_text())
     bots = yaml.safe_load((other.team / "bots.yaml").read_text())["bots"]
     run.step("after the approved profile create, add-project in the same bot's turn completes: profile, entry, labels, jobs, checkout",
              created.returncode == 0 and code == 0 and bots["crm-bot"] == {"role": "project", "project": "crm", "repo": "acme/crm"}
@@ -3090,6 +3119,22 @@ def profile_approval_scenario(run: Run, work: Path) -> None:
              and Path(added["launch_checkout"]).is_dir(), err.strip() or out[:200])
     crm_jobs = [job["name"] for job in json.loads((other.hermes / "profiles" / "crm-bot" / "jobs.json").read_text())]
     crm_config = yaml.safe_load((other.hermes / "profiles" / "crm-bot" / "config.yaml").read_text())
+    run.step("add-project for a new bot passes on the first try when Hermes warns that skills.enabled is not a recognized key but stores it, with one notice naming the key and no refusal",
+             code == 0 and err.count("does not recognize skills.enabled") == 1 and "not a config key this Hermes knows" not in err
+             and first_config["skills"]["enabled"] == ["dispatch"], err.strip()[-300:])
+    crm_config_file = other.hermes / "profiles" / "crm-bot" / "config.yaml"
+    rejecting = yaml.safe_load(crm_config_file.read_text())
+    rejecting["skills"].pop("enabled")
+    crm_config_file.write_text(yaml.safe_dump(rejecting, sort_keys=True))
+    code, out, err = other.kit(*crm, bot=BOOTSTRAP, env={**AGENT_TURN, "E2E_HERMES_SKILLS_ENABLED": "reject"})
+    skipped = yaml.safe_load(crm_config_file.read_text())
+    run.step("add-project skips skills.enabled with one notice when Hermes rejects it and stores nothing, keeping the skill exposed through skills.external_dirs, and still exits 0",
+             code == 0 and err.count("does not recognize skills.enabled") == 1 and "enabled" not in skipped["skills"]
+             and skipped["skills"]["external_dirs"] == [str(crm_config_file.parent / "kit-skills"), *kit_dirs], err.strip()[-300:])
+    code, out, err = other.kit(*crm, bot=BOOTSTRAP, env=AGENT_TURN)
+    run.step("a real Hermes that accepts skills.enabled stores it again with no notice",
+             code == 0 and "does not recognize" not in err
+             and yaml.safe_load(crm_config_file.read_text())["skills"]["enabled"] == ["dispatch"], err.strip()[-300:])
     run.step("add-project for a new bot with ask_owner false never calls config set approvals.mode and stores no such key",
              "mode" not in crm_config["approvals"] and not re.search(r"config.{0,6}set.{0,12}approvals\.mode", (other.hermes / "hermes-calls.log").read_text()), json.dumps(crm_config["approvals"]))
     run.step("on a machine with no chief bot add-project creates no faker-kit-chief-news job and says so in one line",
@@ -3101,10 +3146,15 @@ def profile_approval_scenario(run: Run, work: Path) -> None:
     listed = yaml.safe_load((crm_home / "config.yaml").read_text()).get("skills", {}).get("external_dirs")
     run.step("a new project bot gets its role skill, and only that one, through a folder Hermes reads even when a shared skill catalog is active",
              exposed.is_dir() and sorted(p.name for p in exposed.iterdir()) == ["dispatch"] and (exposed / "dispatch").readlink() == other.team / "kit" / "hermes" / "skills" / "dispatch"
-             and listed == [str(exposed)], json.dumps(listed))
+             and listed == [str(exposed), *kit_dirs], json.dumps(listed))
+    listed_bots = yaml.safe_load((other.team / "bots.yaml").read_text())["bots"]
+    own_bots = [bot for bot, entry in listed_bots.items() if entry["role"] in ("project", "bootstrap") and (other.hermes / "profiles" / bot / "config.yaml").exists()]
+    every = {bot: (yaml.safe_load((other.hermes / "profiles" / bot / "config.yaml").read_text()).get("skills", {}).get("external_dirs") or [])[-2:] for bot in own_bots}
+    run.step("add-project gives the new project bot the kit skill folders after its own, and every project and bootstrap bot with a profile has them",
+             "crm-bot" in own_bots and added.get("skills") == ["crm-bot"] and all(dirs == kit_dirs for dirs in every.values()), json.dumps(every))
     refreshed = other.kit(*crm, bot=BOOTSTRAP, env=AGENT_TURN)
     run.step("running add-project again leaves the skill folder and its config entry as they were",
-             refreshed[0] == 0 and yaml.safe_load((crm_home / "config.yaml").read_text()).get("skills", {}).get("external_dirs") == [str(exposed)], refreshed[2].strip())
+             refreshed[0] == 0 and yaml.safe_load((crm_home / "config.yaml").read_text()).get("skills", {}).get("external_dirs") == [str(exposed), *kit_dirs], refreshed[2].strip())
 
     hooks = sorted(h["config"]["url"] for h in other.gh_now()["hooks"])
     run.step("add-project refreshes the new project's own webhook routes when the machine keeps a webhook url",
@@ -3136,7 +3186,8 @@ def profile_approval_scenario(run: Run, work: Path) -> None:
     code, out, err = other.kit(*crm, bot=BOOTSTRAP, env=AGENT_TURN)
     ok_all = json.loads(out)
     run.step("when the local and the public ping both answer, add-project reports public_ping ok per hook, public_path_live true, and no next step",
-             code == 0 and [h["public_ping"] for h in ok_all["webhooks"]] == ["ok", "ok"] and ok_all["public_path_live"] is True and ok_all["next"] == [], out[:300])
+             code == 0 and [h["public_ping"] for h in ok_all["webhooks"]] == ["ok", "ok"] and ok_all["public_path_live"] is True and ok_all["next"] == []
+             and [h["result"] for h in ok_all["webhooks"]] == ["local ok / public ok"] * 2, out[:300])
 
     other.pings.clear()
 
@@ -3149,8 +3200,80 @@ def profile_approval_scenario(run: Run, work: Path) -> None:
     public_hits = [(p, h, b) for p, h, b in other.pings if p.startswith(WEBHOOK_BASE)]
     run.step("a public 502 with a local 202 leaves webhooks_live true, public_path_live false, public_ping 502 per hook, one owner next line, and no secret printed",
              code == 0 and cut["webhooks_live"] is True and cut["public_path_live"] is False and [h["public_ping"] for h in cut["webhooks"]] == ["502", "502"]
-             and len(cut["next"]) == 1 and "public webhook path is not live" in cut["next"][0] and "hermes/setup-machine.sh --config" in cut["next"][0]
+             and len(cut["next"]) == 1 and "public webhook path is not live" in cut["next"][0] and "faker-kit host update" in cut["next"][0] and "setup-machine" not in cut["next"][0]
+             and [h["result"] for h in cut["webhooks"]] == ["local ok / public answered_502"] * 2
              and all(h["X-Hub-Signature-256"] == signed(b) for _, h, b in public_hits) and len(public_hits) >= 2 and secret not in out + err, out[:400])
+
+    login = "https://team.cloudflareaccess.com/cdn-cgi/access/login/hermes.example.com?kid=ACCESSKID&redirect_url=%2Fp%2Fcrm-bot"
+    seen_urls: list[str] = []
+
+    def public_answers(answer: int | str) -> Callable[[str, dict[str, str], bytes], int | str]:
+        def post(url: str, headers: dict[str, str], body: bytes) -> int | str:
+            seen_urls.append(url)
+            if url.startswith(WEBHOOK_BASE):
+                return answer
+            return other.listener(headers, body, url)
+        return post
+
+    causes: dict[str, tuple[int, dict]] = {}
+    for label, answer in (("access", faker_kit.Redirected(302, login)), ("other_host", faker_kit.Redirected(301, "https://elsewhere.example.net/landing?x=1")),
+                          ("same_host_redirect", faker_kit.Redirected(302, f"{WEBHOOK_BASE}/moved")), ("no_tunnel_rule", 404),
+                          ("no_answer", "unreachable (ConnectionRefusedError)"), ("access_relative", faker_kit.Redirected(302, "/cdn-cgi/access/login/x"))):
+        seen_urls.clear()
+        code, out, err = other.kit(*crm, bot=BOOTSTRAP, env=AGENT_TURN, post=public_answers(answer))
+        causes[label] = (code, json.loads(out))
+    texts = {label: value[1]["next"][0] if len(value[1]["next"]) == 1 else "" for label, value in causes.items()}
+    run.step("a public 302 to an Access login host names Cloudflare Access, the host it fronts and the Zero Trust bypass as an owner step, keeps the query out, and add-project exits 0",
+             causes["access"][0] == 0 and [h["public_cause"] for h in causes["access"][1]["webhooks"]] == ["access", "access"] and causes["access"][1]["public_path_live"] is False
+             and "Cloudflare Access is in front of hermes.example.com" in texts["access"] and "add a bypass for /p/*/webhooks/* in the Zero Trust dashboard (owner step)" in texts["access"]
+             and "ACCESSKID" not in texts["access"] and [h["result"] for h in causes["access"][1]["webhooks"]] == ["local ok / public access"] * 2, texts["access"])
+    run.step("a relative Location under the Access path is Access too, a redirect to another host is named as that host with no Access claim, and a same-host redirect names the tunnel repair",
+             "Cloudflare Access is in front of" in texts["access_relative"] and "the redirect goes to elsewhere.example.net/landing" in texts["other_host"] and "x=1" not in texts["other_host"]
+             and "Cloudflare Access" not in texts["other_host"].replace("not to Cloudflare Access", "") and "redirects the route to /moved on its own host" in texts["same_host_redirect"]
+             and "faker-kit host update" in texts["same_host_redirect"], json.dumps(texts)[:600])
+    run.step("each public failure names its own cause: a 404 is a missing tunnel rule, a refused connection is no answer, and none of them points at setup-machine.sh",
+             "the tunnel has no rule for this path" in texts["no_tunnel_rule"] and "did not answer (unreachable (ConnectionRefusedError))" in texts["no_answer"]
+             and len({value[1]["webhooks"][0]["public_cause"] for label, value in causes.items() if label != "access_relative"}) == 5
+             and not any("setup-machine" in text for text in texts.values()), json.dumps(texts)[:600])
+
+    followed: list[str] = []
+
+    class Bystander(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            followed.append(self.path)
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *_: object) -> None:
+            return
+
+    class Front(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            self.send_response(302)
+            self.send_header("Location", f"http://localhost:{bystander.server_port}/login")
+            self.end_headers()
+
+        def log_message(self, *_: object) -> None:
+            return
+
+    bystander, front = http.server.HTTPServer(("127.0.0.1", 0), Bystander), http.server.HTTPServer(("127.0.0.1", 0), Front)
+    threads = [threading.Thread(target=server.serve_forever, daemon=True) for server in (bystander, front)]
+    for thread in threads:
+        thread.start()
+
+    def over_http(url: str, headers: dict[str, str], body: bytes) -> int | str:
+        if not url.startswith(WEBHOOK_BASE):
+            return other.listener(headers, body, url)
+        return faker_kit.post_ping(url.replace(WEBHOOK_BASE, f"http://127.0.0.1:{front.server_port}"), headers, body)
+
+    code, out, err = other.kit(*crm, bot=BOOTSTRAP, env=AGENT_TURN, post=over_http)
+    for server in (bystander, front):
+        server.shutdown()
+        server.server_close()
+    real = json.loads(out)
+    run.step("the real ping transport reports a 302 and its Location host and path without following it: the signed request never reaches the Location server",
+             code == 0 and followed == [] and [h["public_ping"] for h in real["webhooks"]] == ["302", "302"] and [h["public_cause"] for h in real["webhooks"]] == ["other_host"] * 2
+             and "the redirect goes to localhost/login" in real["next"][0], f"{followed} {out[:300]}")
 
     ingress = yaml.safe_load(cloudflared_config("tid", Path("/creds.json"), "hermes.example.com"))["ingress"]
     pattern = ingress[0]["path"]
@@ -3192,6 +3315,8 @@ def profile_approval_scenario(run: Run, work: Path) -> None:
     kept_machine.write_text(held)
     run.step("with no webhook url on the machine add-project sends no ping and reports no webhooks field or webhooks_live, as before",
              code == 0 and "webhooks" not in quiet and "webhooks_live" not in quiet and quiet["next"] == [] and other.pings == [], out[:300])
+    run.step("with no machine config kept add-project prints one notice naming the bot left without the kit's skill folders, and still exits 0",
+             code == 0 and err.count("no machine config is kept") == 1 and "not set for crm-bot" in err and quiet["skills"] == [], err.strip()[-300:])
 
     code, status, err = other.kit("status", bot=BOOTSTRAP)
     crm_line = [line for line in status.splitlines() if line.startswith("crm (crm-bot, acme/crm)")]
@@ -3269,6 +3394,7 @@ def profile_validation_scenario(run: Run, other: Run) -> None:
     run.step("add-project refuses a profile whose skills.external_dirs is not a folder or a list before it writes a label or an entry",
              code == 1 and "external_dirs must be a folder or a list of folders" in err and state() == before_dirs, err.strip())
 
+    kit_dirs = [str(other.team / "kit" / "plugins" / name / "skills") for name in ("pstack", "trust-ladder")]
     merged = {}
     for bot, existing in (("list-bot", ["/opt/shared-skills", "/opt/other"]), ("text-bot", "/opt/shared-skills")):
         subprocess.run(["hermes", "profile", "create", bot], env=other.env(), capture_output=True, text=True)
@@ -3277,9 +3403,13 @@ def profile_validation_scenario(run: Run, other: Run) -> None:
         code, out, err = other.kit("add-project", f"acme/{bot}", "--bot", bot, "--project", bot, bot=None)
         merged[bot] = (code, yaml.safe_load((other.hermes / "profiles" / bot / "config.yaml").read_text())["skills"]["external_dirs"])
     kit_skills = str(other.hermes / "profiles" / "list-bot" / "kit-skills")
-    run.step("add-project keeps the folders a profile already lists in skills.external_dirs, as a list or as one folder, and adds the kit's",
-             merged["list-bot"] == (0, ["/opt/shared-skills", "/opt/other", kit_skills])
-             and merged["text-bot"] == (0, ["/opt/shared-skills", str(other.hermes / "profiles" / "text-bot" / "kit-skills")]), json.dumps(merged))
+    repo("acme/list-bot")
+    code, out, err = other.kit("add-project", "acme/list-bot", "--bot", "list-bot", "--project", "list-bot", bot=None)
+    rerun = yaml.safe_load((other.hermes / "profiles" / "list-bot" / "config.yaml").read_text())["skills"]["external_dirs"]
+    run.step("add-project keeps the folders a profile already lists in skills.external_dirs, adds its own and the kit's folders after them, and a rerun changes nothing",
+             merged["list-bot"] == (0, ["/opt/shared-skills", "/opt/other", kit_skills, *kit_dirs])
+             and merged["text-bot"] == (0, ["/opt/shared-skills", str(other.hermes / "profiles" / "text-bot" / "kit-skills"), *kit_dirs])
+             and code == 0 and rerun == merged["list-bot"][1], json.dumps(merged))
 
     repo("acme/chk")
     before = state()

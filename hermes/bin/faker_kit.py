@@ -120,9 +120,10 @@ from faker_kit_passes import CLAIMS_SHARE, Budget, Checkpoint
 from faker_kit_pickup import Slots, abandoned_after_steer, pickup_candidates, read_pickup, running_units, slots, write_pickup
 from faker_kit_profiles import Profiles
 from faker_kit_prompt import brief_notice, describe, prompt_of
+from faker_kit_public_path import Redirected, diagnose
 from faker_kit_ready import BULK_DRAFT_HOLD, DRAFT_HOLD, mark_ready, ready_pass
 from faker_kit_reconcile import CardPass, CardSettler, LoopSettler, Tracked, Unreadable, counts, ledger_items, mark_unit, reconcile, render, seen_pull, tsv_items
-from faker_kit_refresh import clean_source, exclusive, installed_commit, latest_main, recorded_source, refresh
+from faker_kit_refresh import CURRENT_PREFIX, clean_source, exclusive, installed_commit, latest_main, recorded_source, refresh
 from faker_kit_refs import belongs_elsewhere, ensure_prefix, find_ref, foreign, known_ref
 from faker_kit_refusals import Refusals
 from faker_kit_runner import RunnerError, Services, Slot, build_image, check_slot, up
@@ -184,7 +185,6 @@ PING_PAUSE_ENV = "FAKER_KIT_PING_PAUSE_SECONDS"
 PING_PAUSE_SECONDS = float(os.environ.get(PING_PAUSE_ENV) or 1.0)
 PING_TIMEOUT_SECONDS = 5
 GATEWAY_RESTART = "hermes -p default gateway restart"
-PUBLIC_PATH_REPAIR = "bash hermes/setup-machine.sh --config ~/.hermes/faker-kit/machine.yaml"
 Poster = Callable[[str, dict[str, str], bytes], "int | str"]
 Refresher = Callable[[Path], str]
 
@@ -195,7 +195,8 @@ def post_ping(url: str, headers: dict[str, str], body: bytes) -> int | str:
     conn = connect(parts.hostname or WEBHOOK_HOST, parts.port, timeout=PING_TIMEOUT_SECONDS)
     try:
         conn.request("POST", parts.path or "/", body=body, headers=headers)
-        return conn.getresponse().status
+        answer = conn.getresponse()
+        return Redirected(answer.status, answer.getheader("Location") or "") if 300 <= answer.status < 400 else answer.status
     except (OSError, http.client.HTTPException) as err:
         return f"unreachable ({err.__class__.__name__})"
     finally:
@@ -1673,8 +1674,10 @@ class Kit:
             checkout = self.cloud.checkout(repo, self.home / "checkouts" / f"{owner}__{repo_name}" / CHECKOUT)
         except CloudError as err:
             raise CheckoutFailed(f"cannot prepare the launch checkout: {err}") from err
-        kept = self.home / "machine.yaml"
-        webhook_url = load_machine(kept).webhook_url if refresh_webhooks and kept.exists() else None
+        machine = self.kept_machine() if refresh_webhooks else None
+        webhook_url = machine.webhook_url if machine else None
+        if refresh_webhooks:
+            out["skills"] = self.expose_kit_skills([name], machine)
         failed: list[str] = []
         unreachable: list[str] = []
         if webhook_url:
@@ -1686,9 +1689,9 @@ class Kit:
             out["webhooks_live"] = not failed
             out["public_path_live"] = not failed and not unreachable
             if unreachable:
-                owner_step = f"`{PUBLIC_PATH_REPAIR}`"
+                causes = list(dict.fromkeys(h["public_why"] for h in out["webhooks"] if "public_why" in h))
                 steps.append(f"The public webhook path is not live: {'; '.join(unreachable)} while the local listener answered. "
-                             f"The owner runs {owner_step} in the kit checkout to rewrite the tunnel config and restart faker-kit-tunnel, then faker-kit add-project {repo} again to prove it")
+                             f"{'; '.join(causes)}. Then faker-kit add-project {repo} again proves it")
             if failed:
                 steps.append(f"The webhook routes are not live: {'; '.join(failed)}. The gateway did not load them without a restart, "
                              f"so the owner runs `{GATEWAY_RESTART}` in their own shell, then faker-kit add-project {repo} again to prove them")
@@ -1730,13 +1733,19 @@ class Kit:
                 hook["ping"] = "ok" if ok else str(answer)
                 if not ok:
                     failed.append(f"{route} answered {answer}" + (f" and {problem}" if problem else ""))
+                    hook["result"] = f"local {answer}"
                     continue
             if not public:
                 continue
             answer = self.signed_ping(hook["url"], secret)
+            hook.pop("public_cause", None)
+            hook.pop("public_why", None)
             hook["public_ping"] = "ok" if isinstance(answer, int) and 200 <= answer < 300 else str(answer)
             if hook["public_ping"] != "ok":
+                found = diagnose(answer, hook["url"])
+                hook["public_cause"], hook["public_why"] = found.cause, found.why
                 unreachable.append(f"{route} answered {answer}")
+            hook["result"] = f"local {hook.get('ping', 'ok')} / public {hook['public_ping'] if hook['public_ping'] == 'ok' else hook['public_cause']}"
         return failed, unreachable
 
     @staticmethod
@@ -2008,6 +2017,32 @@ class Kit:
         if not isinstance(permissions, dict) or permissions.get("push") is not True:
             raise Refused(f"this machine's gh login cannot push to {repo}, so the project's labels and pull requests could not be made; sign gh in as an account with write access")
 
+    def reapply_profiles(self) -> list[str]:
+        policy = self.policy()
+        names = ["default", *policy.bots]
+
+        def snapshot() -> dict[str, list[bytes | None]]:
+            return {n: [(self.profiles.home(n) / f).read_bytes() if (self.profiles.home(n) / f).is_file() else None for f in ("config.yaml", "SOUL.md")] for n in names}
+
+        before = snapshot()
+        for bot in sorted(policy.bots.values(), key=lambda b: b.name):
+            if self.profiles.home(bot.name).is_dir():
+                self.profiles.reapply(bot.name, bot.role)
+        self.expose_kit_skills(names, self.kept_machine())
+        after = snapshot()
+        return [f"profile {n} brought up to date" for n in names if before[n] != after[n]]
+
+    def kept_machine(self) -> Machine | None:
+        kept = self.home / "machine.yaml"
+        return load_machine(kept) if kept.exists() else None
+
+    def expose_kit_skills(self, bots: list[str], machine: Machine | None) -> list[str]:
+        if machine is None:
+            print(f"faker-kit: no machine config is kept, so the kit's skill folders were not set for {', '.join(bots)}; "
+                  "they are set the next time the machine config is installed", file=sys.stderr)
+            return []
+        return self.profiles.kit_skills(bots, self.kit / "plugins", self.kit_skill_dirs(machine))
+
     def kit_skill_dirs(self, machine: Machine) -> list[str]:
         wanted = []
         for name in machine.skills:
@@ -2040,7 +2075,8 @@ class Kit:
     def install(self, config: Path | None, bootstrap: str | None, model: str | None, subscription: bool, provider: str | None = None) -> dict:
         self.mint_host_secret()
         machine = load_machine(config) if config else None
-        wanted = self.kit_skill_dirs(machine) if machine else []
+        if machine:
+            self.kit_skill_dirs(machine)
         use_subscription = subscription or bool(machine and machine.claude_subscription)
         bootstrap = bootstrap or (machine.bootstrap_bot if machine else None)
         if provider and not bootstrap:
@@ -2088,7 +2124,7 @@ class Kit:
                 if bot.role == "project":
                     synced["labels"] = self.sync_labels(bot)
                 refreshed.append(synced)
-        skills = self.profiles.kit_skills(["default", *policy.bots], self.kit / "plugins", wanted) if machine else []
+        skills = self.expose_kit_skills(["default", *policy.bots], machine)
         hooks = self.webhooks(machine.webhook_url, [(p.bot, p.repo) for p in machine.projects]) if machine and machine.webhook_url else []
         if config:
             self.keep_machine(config)
@@ -2285,7 +2321,8 @@ def run_command(args: argparse.Namespace, kit: Kit, who: str, stdin: IO[bytes]) 
     if args.command == "install":
         return kit.install(args.config, args.bootstrap_bot, args.model, args.claude_subscription, args.provider)
     if args.command == "refresh":
-        return [refresh(kit.home)]
+        line = refresh(kit.home)
+        return [line, *(kit.reapply_profiles() if line.startswith(CURRENT_PREFIX) else [])]
     if args.command == "projects":
         return kit.project_names()
     if args.command == "host":
