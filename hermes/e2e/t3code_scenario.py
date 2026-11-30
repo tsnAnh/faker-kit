@@ -328,29 +328,49 @@ def flag_cases(run: Run, host: Host, bot: str) -> None:
     args = {**chosen.get("call", {}).get("args", {}), "projectId": "proj-resolved-from-list"}
     run.step("t3code: --model with a full claude- name is carried verbatim in modelSelection and printed, with nothing reported as not applied",
              code == 0 and args.get("modelSelection") == opus and chosen.get("model") == "claudeAgent/claude-opus-5-5"
-             and "flags_not_applied" not in chosen and "model_defaulted" not in chosen, err or json.dumps(chosen)[:300])
+             and "flags_not_applied" not in chosen and "model_defaulted" not in chosen
+             and chosen.get("read_back", {}).get("read") == "mcp__t3code__t3_thread_read" and chosen["read_back"].get("expect") == "claudeAgent/claude-opus-5-5"
+             and "faker-kit session verify named-model" in chosen["read_back"].get("then", ""), err or json.dumps(chosen)[:300])
+    thread = {"id": "t-1", "providerInstanceId": "claudeAgent", "model": "claude-opus-5-5", "executedModel": "claude-opus-5-5", "messages": []}
+
+    def verify(body: object, unit: str = "named-model") -> tuple[int, dict, str]:
+        code, out, err = run.kit("session", "verify", unit, bot=bot, stdin=body if isinstance(body, bytes) else json.dumps(body).encode())
+        return code, json.loads(out) if code == 0 else {}, err.strip()
+
+    same, wrapped = verify(thread), verify({"thread": thread})
+    pending = verify({k: v for k, v in thread.items() if k != "executedModel"})
+    run.step("t3code verify: a thread read that shows the requested model and executedModel is verified, a thread not yet executed is pending",
+             same[0] == 0 and same[1].get("status") == "verified" and wrapped[1].get("status") == "verified"
+             and pending[0] == 0 and pending[1].get("status") == "pending", json.dumps([same, pending])[:300])
+    wrong = {"executed": verify({**thread, "executedModel": "claude-sonnet-5-5"}), "model": verify({**thread, "model": "claude-sonnet-5-5"}),
+             "instance": verify({**thread, "providerInstanceId": "other"}), "no model": verify({"id": "t-1"}), "not json": verify(b"thread t-1 running"), "no launch": verify(thread, "never-launched")}
+    run.step("t3code verify: an executedModel, model, or provider that differs from the launch, a thread read with no model, and a unit never launched all fail and say what to do",
+             all(code == 1 for code, _, _ in wrong.values()) and "FAILED" in wrong["executed"][2] and "t3_thread_interrupt" in wrong["executed"][2] and "FAILED" in wrong["model"][2]
+             and "FAILED" in wrong["instance"][2] and "no model" in wrong["no model"][2] and "no prepared T3 launch" in wrong["no launch"][2], json.dumps({k: v[2][:80] for k, v in wrong.items()}))
     changed = host.tool(LAUNCH, {**args, "modelSelection": DEFAULT_SELECTION}, bot, host.sid(), "t1", "the chosen-model launch with the default model")
     exact = host.tool(LAUNCH, args, bot, host.sid(), "t1", "the chosen-model launch as printed")
     run.step("t3code guard: the call with the chosen model passes once as printed, and the same call with a changed model is refused",
              blocked(changed, "modelSelection") and exact is None, f"{action(changed)}, {action(exact)}")
     code, alias, err = prepare(run, "alias-model.md", "/faker-mode\n\nGOAL: unit alias model.\n", bot, "--model", "sonnet")
-    run.step("t3code: --model sonnet resolves through the table to claude-sonnet-5-5",
-             code == 0 and alias.get("call", {}).get("args", {}).get("modelSelection") == DEFAULT_SELECTION and alias.get("model") == "claudeAgent/claude-sonnet-5-5", err)
+    code2, opus_alias, err2 = prepare(run, "alias-opus.md", "/faker-mode\n\nGOAL: unit alias opus.\n", bot, "--model", "opus")
+    run.step("t3code: --model sonnet and --model opus resolve through the table to claude-sonnet-5-5 and claude-opus-5-5 and print them",
+             code == 0 and alias.get("call", {}).get("args", {}).get("modelSelection") == DEFAULT_SELECTION and alias.get("model") == "claudeAgent/claude-sonnet-5-5"
+             and code2 == 0 and opus_alias.get("call", {}).get("args", {}).get("modelSelection") == opus and opus_alias.get("model") == "claudeAgent/claude-opus-5-5",
+             err or err2 or json.dumps(opus_alias)[:300])
     kept = len(records(run, bot))
     refused = {}
-    for name, flags in (("opus", ["--model", "opus"]), ("haiku", ["--model", "haiku"]), ("xhigh", ["--effort", "xhigh"]), ("max", ["--effort", "max"]),
+    for name, flags in (("haiku", ["--model", "haiku"]), ("xhigh", ["--effort", "xhigh"]), ("max", ["--effort", "max"]),
                         ("high", ["--effort", "high"]), ("opus high", ["--model", "claude-opus-5-5", "--effort", "high"])):
         refused[name] = prepare(run, "refused-flags.md", "/faker-mode\n\nGOAL: unit refused flags.\n", bot, *flags)
     texts = {name: out[2] for name, out in refused.items()}
-    run.step("t3code: an alias with no table entry, an effort above high, and any effort the T3 call has no field for are refused with the reason and start nothing",
+    run.step("t3code: an alias with no table entry, an effort above high, and any effort whose option key is not verified are refused with the reason and start nothing",
              all(out[0] == 1 for out in refused.values()) and len(records(run, bot)) == kept
-             and "no verified T3 slug for opus: pass the full model name from T3's model list, or add the slug to the table" in texts["opus"]
-             and "no verified T3 slug for haiku" in texts["haiku"]
+             and "no verified T3 slug for haiku: pass the full model name from T3's model list, or add the slug to the table" in texts["haiku"]
              and all("cap of high" in texts[name] for name in ("xhigh", "max"))
-             and all("T3 launch has no effort field known to the kit" in texts[name] for name in ("high", "opus high")), json.dumps(texts)[:400])
-    code, shown, err = prepare(run, "refused-flags.md", "/faker-mode\n\nGOAL: unit refused flags.\n", bot, "--check", "--model", "opus")
+             and all("T3 launch: the option key for effort is not verified; read it from orchestrator_capabilities" in texts[name] for name in ("high", "opus high")), json.dumps(texts)[:400])
+    code, shown, err = prepare(run, "refused-flags.md", "/faker-mode\n\nGOAL: unit refused flags.\n", bot, "--check", "--model", "haiku")
     run.step("t3code: launch --check reports the model refusal and writes no prepared launch",
-             len(records(run, bot)) == kept and "no verified T3 slug for opus" in (err + json.dumps(shown)), err or json.dumps(shown)[:300])
+             len(records(run, bot)) == kept and "no verified T3 slug for haiku" in (err + json.dumps(shown)), err or json.dumps(shown)[:300])
 
 
 def override_cases(run: Run, host: Host, bot: str, real: float) -> None:

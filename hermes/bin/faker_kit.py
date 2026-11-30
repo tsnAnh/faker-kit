@@ -130,7 +130,7 @@ from faker_kit_session_card import conflict_followups, steered, with_conflict_fo
 from faker_kit_session_summary import STEER_MESSAGE, closing_comments, read_summary
 from faker_kit_subscriptions import SubscriptionsError, sync_subscriptions
 from faker_kit_t3code import BACKEND as T3CODE_BACKEND
-from faker_kit_t3code import T3CodeLauncher, check_t3code_backend, parse_settings, unit_id, with_mapped_project
+from faker_kit_t3code import READ_BACK_BYTES, T3CodeLauncher, check_t3code_backend, parse_settings, unit_id, verify_thread, with_mapped_project
 from faker_kit_text import pull_numbers
 from faker_kit_text import refresh as refresh_text
 from faker_kit_units import SESSION_URL
@@ -2237,7 +2237,7 @@ def parser() -> argparse.ArgumentParser:
     cmd.add_argument("--evidence", action="append", default=[], metavar="STAGE=REF", help="loop set: a one-line reference proving STAGE (built, installed, or verified); repeatable")
     cmd.add_argument("--all", action="store_true", help="loop show: closed entries too; loop check: also list duplicate evidence rows per card (read only)")
     cmd = sub.add_parser("session")
-    cmd.add_argument("action", choices=["summary", "steer", "conflicts"])
+    cmd.add_argument("action", choices=["summary", "steer", "conflicts", "verify"])
     cmd.add_argument("ref", nargs="?", metavar="UNIT-OR-PR", help="summary, steer: the unit id or pull request number; conflicts takes none")
     cmd.add_argument("--dry-run", action="store_true", help="summary: show what would be read and stored; conflicts: show which pull requests would get a follow-up; writes and sends nothing")
     cmd.add_argument("--session", help="steer: the session id or link to ask once for its closing summary")
@@ -2323,6 +2323,10 @@ def run_command(args: argparse.Namespace, kit: Kit, who: str, stdin: IO[bytes]) 
             return kit.session_conflicts(caller, args.dry_run)
         if not args.ref:
             raise Refused(f"session {args.action} takes a unit id or a pull request number")
+        if args.action == "verify":
+            if args.session or args.dry_run or not UNIT_ID.match(args.ref):
+                raise Refused("session verify takes a unit id and the t3_thread_read result on stdin, nothing else")
+            return verify_thread(kit.home, caller.name, args.ref, stdin.read(READ_BACK_BYTES + 1))
         if args.action == "steer":
             if not args.session or args.dry_run:
                 raise Refused("session steer takes --session <id> and no --dry-run")
