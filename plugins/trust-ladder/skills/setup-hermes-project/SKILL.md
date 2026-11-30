@@ -115,6 +115,7 @@ Keep it to what an agent needs to plan a change. Do not repeat the README.
 
 Copy `templates/dispatch/dispatch.json` and fill it:
 
+- No `max_in_flight`: how many units run at once is the machine's `guard.yaml` (`max_in_flight_per_project`, `max_in_flight_total`, `max_in_flight_t3code`), and a `max_in_flight` in this file is ignored.
 - `forbidden_paths`: paths no unit may touch. Keep the template's and add the repository's own, such as generated code or vendored files. The lockfile stays forbidden, because parallel agents that each change it conflict.
 - `trusted_dispatchers` from the values. Coding agents follow only issues these logins wrote.
 - `verification_skill`: the name of the repository's verification skill, a `verify-*` folder under `.agents/skills/` or `.claude/skills/`. The project bot names it in every brief, and the brief's VERIFY field has the author's own session run it, and any other `verify-*` skill the repository has, on its change. If there is none and the repository has a user-facing surface, delete the key and list `/create-verification-skill` under "Owner to do": without it, agents prove changes with tests only, never on screen. For logic where a missed case is costly, list `/create-formal-verification-skill` there too.

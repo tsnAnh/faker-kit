@@ -54,7 +54,7 @@ def routing_scenario(run: Run, routing: ModuleType) -> None:
              and len(records(run, "meo-beo")) == kept, err or json.dumps(printed)[:300])
     notice = str(printed.get("notice", ""))
     run.step("needs-mac-test routing: a dispatch.json that still has backend and max_in_flight draws one notice saying they are ignored, and is never edited",
-             "backend, max_in_flight" in notice and "ignores" in notice and notice.count("\n") == 0 and run.gh_now()["files"][".agents/dispatch.json"] == json.dumps(STALE_FILE), notice)
+             "backend and max_in_flight" in notice and "ignored" in notice and notice.count("\n") == 0 and run.gh_now()["files"][".agents/dispatch.json"] == json.dumps(STALE_FILE), notice)
 
     dispatch(run, CLAUDE_FILE)
     code, printed, err = launch(run, "claude-file-yes.md", "NEEDS-MAC-TEST: yes SwiftUI settings screen")

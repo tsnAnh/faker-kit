@@ -32,6 +32,7 @@ from urllib.parse import urlsplit
 import card_prefix_scenario
 import card_refs_scenario
 import checkout_lock_scenario
+import ci_classification_scenario
 import gate_scenario
 import guard_scenario
 import import_scenario
@@ -43,6 +44,7 @@ import kanban_text_scenario
 import kanban_visibility_scenario
 import merged_gates_scenario
 import merged_ready_scenario
+import parallel_units_scenario
 import part_follows_units_scenario
 import pickup_limit_scenario
 import pickup_scenario
@@ -175,6 +177,15 @@ if args[0] == "api":
     positional, fields, method = options(args[1:])
     split = urllib.parse.urlsplit(positional[0])
     route = split.path
+    limited = root_state.get("rate_limit")
+    if limited and (limited["route"] == route if limited.get("exact") else limited["route"] in route) and limited["failures"] != 0:
+        limited["failures"] -= 1 if limited["failures"] > 0 else 0
+        limited["served"] = limited.get("served", 0) + 1
+        save()
+        if "--include" in args:
+            after = f"Retry-After: {limited['retry_after']}\r\n" if "retry_after" in limited else ""
+            print(f"HTTP/2.0 {limited['status']} Limited\r\n{after}\r\n" + json.dumps({"message": limited["message"]}))
+        fail(f"gh: {limited['message']} (HTTP {limited['status']})")
     other_repo = "/".join(route.split("/")[1:3])
     if other_repo in root_state.get("alt", {}):
         state = root_state["alt"][other_repo]
@@ -2924,6 +2935,19 @@ def provider_scenario(run: Run, work: Path) -> None:
     inserted = kit("install", "--config", str(machine))
     run.step("install --config adds the per-project line to a guard.yaml written before the key existed, right after the total, without touching other lines",
              inserted.returncode == 0 and "max_in_flight_total: 500\nmax_in_flight_per_project: 33\n" in guard_before.read_text(), inserted.stderr.strip()[-200:] or "inserted")
+    for label, text, wanted in (("a machine file that sets max_in_flight_t3code: 6", PROVIDER_MACHINE.replace(total_line, total_line + "  max_in_flight_t3code: 6\n"), 6),
+                                ("a machine file with no T3 key keeps the guard.yaml line the owner set", PROVIDER_MACHINE, 9)):
+        guard_before.write_text(kept_guard.decode().replace("max_in_flight_t3code: 4", "max_in_flight_t3code: 9"))
+        machine.write_text(text)
+        refreshed = kit("install", "--config", str(machine))
+        written = re.search(r"^max_in_flight_t3code: (\d+)$", guard_before.read_text(), re.M)
+        run.step(f"install --config with {label}: guard.yaml says {wanted}",
+                 refreshed.returncode == 0 and written is not None and int(written.group(1)) == wanted, refreshed.stderr.strip()[-200:] or (written.group(0) if written else "no line"))
+    guard_before.write_text(re.sub(r"^max_in_flight_t3code:.*\n", "", kept_guard.decode(), flags=re.M))
+    machine.write_text(PROVIDER_MACHINE.replace(total_line, total_line + "  max_in_flight_t3code: 3\n"))
+    inserted_t3 = kit("install", "--config", str(machine))
+    run.step("install --config adds the T3 line to a guard.yaml written before the key existed, right after the total",
+             inserted_t3.returncode == 0 and "max_in_flight_total: 500\nmax_in_flight_t3code: 3\n" in guard_before.read_text(), inserted_t3.stderr.strip()[-200:] or "inserted")
     t3_map = total_line + '  t3code_projects:\n    Acme/Shop: "proj-from-machine"\n    acme/crm: proj-crm\n'
     guard_before.write_bytes(kept_guard)
     machine.write_text(PROVIDER_MACHINE.replace(total_line, t3_map))
@@ -2945,12 +2969,14 @@ def provider_scenario(run: Run, work: Path) -> None:
     bounds = []
     for label, line, ok in (("a total of 1000", "  max_in_flight_total: 1000\n", True), ("a total of 1001", "  max_in_flight_total: 1001\n", False),
                             ("a per-project value of 0", total_line + "  max_in_flight_per_project: 0\n", False),
-                            ("a per-project value of 1000", total_line + "  max_in_flight_per_project: 1000\n", True)):
+                            ("a per-project value of 1000", total_line + "  max_in_flight_per_project: 1000\n", True),
+                            ("a T3 value of 0", total_line + "  max_in_flight_t3code: 0\n", False), ("a T3 value of 1001", total_line + "  max_in_flight_t3code: 1001\n", False),
+                            ("a T3 value of 12", total_line + "  max_in_flight_t3code: 12\n", True)):
         guard_before.write_bytes(kept_guard)
         machine.write_text(PROVIDER_MACHINE.replace(total_line, line))
         outcome = kit("install", "--config", str(machine))
         bounds.append((label, (outcome.returncode == 0) == ok))
-    run.step("install --config accepts a total or per-project value up to 1000 and refuses 1001 and a per-project 0", all(good for _, good in bounds), json.dumps(bounds))
+    run.step("install --config accepts a total, per-project or T3 value up to 1000 and refuses 1001, a per-project 0 and a T3 0", all(good for _, good in bounds), json.dumps(bounds))
     guard_before.write_bytes(kept_guard)
     machine_before.write_bytes(kept_machine_bytes)
 
@@ -4564,9 +4590,9 @@ def host_secret_scenario(run: Run, work: Path) -> None:
 def pickup_limits_step(run: Run) -> None:
     defaults = importlib.import_module("faker_kit_pickup")
     shipped = {path: {m.group(1): int(m.group(2)) for m in re.finditer(r"^\s*(max_in_flight_\w+): (\d+)", (HERMES / "templates" / path).read_text(), re.M)} for path in ("guard.yaml", "machine.yaml")}
-    run.step("pickup limits: the shipped guard.yaml and machine.yaml templates carry the default total of faker_kit_pickup.py (500) and the one per-project value (50), the same as its default",
-             all(row == {"max_in_flight_total": defaults.DEFAULT_TOTAL, "max_in_flight_per_project": defaults.DEFAULT_PER_PROJECT} for row in shipped.values())
-             and (defaults.DEFAULT_TOTAL, defaults.DEFAULT_PER_PROJECT) == (500, 50), json.dumps([shipped, defaults.DEFAULT_TOTAL, defaults.DEFAULT_PER_PROJECT]))
+    wanted = {"max_in_flight_total": defaults.DEFAULT_TOTAL, "max_in_flight_per_project": defaults.DEFAULT_PER_PROJECT, "max_in_flight_t3code": defaults.DEFAULT_T3CODE}
+    run.step("pickup limits: the shipped guard.yaml and machine.yaml templates carry the defaults of faker_kit_pickup.py: a total of 500, 50 per project, 4 T3 Code threads",
+             all(row == wanted for row in shipped.values()) and tuple(wanted.values()) == (500, 50, 4), json.dumps([shipped, wanted]))
 
 
 class Ctx:
@@ -4654,6 +4680,7 @@ SCENARIOS: dict[str, Callable[[Ctx], None]] = {
     "loop-budget": lambda c: importlib.import_module("loop_budget_scenario").loop_budget_scenario(c.run()),
     "pickup": scenario_pickup,
     "pickup-limit": lambda c: pickup_limit_scenario.pickup_limit_scenario(c.run()),
+    "parallel-units": lambda c: parallel_units_scenario.parallel_units_scenario(c.run()),
     "session-summary": lambda c: session_summary_scenario.session_scenario(c.run()),
     "session-conflicts": lambda c: session_conflicts_scenario.conflicts_scenario(c.run()),
     "merged-gates": lambda c: merged_gates_scenario.merged_gates_scenario(c.run(), open_gates),
@@ -4666,6 +4693,7 @@ SCENARIOS: dict[str, Callable[[Ctx], None]] = {
     "card-refs-backfill": lambda c: card_refs_scenario.card_backfill_refs_scenario(c.run()),
     "card-prefixes": lambda c: card_prefix_scenario.card_prefix_scenario(c.run()),
     "hot-load": scenario_hot_load,
+    "ci-classification": lambda c: ci_classification_scenario.ci_classification_scenario(c.run(), shop_and_crm, ready_head, check_run, OwnerBed, BOT),
     "ready": lambda c: ready_scenario.ready_scenario(c.run(), check_run, workflow_run, CI_PATH),
     "checkout-lock": lambda c: checkout_lock_scenario.checkout_lock_scenario(c.run(), TWO_PROJECT_MACHINE_YAML, shop_and_crm, BOT),
 }

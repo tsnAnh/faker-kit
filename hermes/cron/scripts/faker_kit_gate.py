@@ -201,6 +201,31 @@ def state_path(job: str) -> Path:
     return Path(KIT_HOME) / "gates" / profile_name() / f"{job}.json"
 
 
+def told_path(job: str, kind: str) -> Path:
+    return Path(KIT_HOME) / "gates" / profile_name() / f"{job}-{kind}.json"
+
+
+def read_told(job: str, kind: str) -> set[str]:
+    try:
+        data = json.loads(told_path(job, kind).read_text())
+    except (OSError, ValueError):
+        return set()
+    return {key for key in data if isinstance(key, str)} if isinstance(data, list) else set()
+
+
+def write_told(job: str, keys: set[str], kind: str) -> None:
+    path = told_path(job, kind)
+    temp = path.with_name(f".{path.name}.{os.getpid()}")
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as out:
+            out.write(json.dumps(sorted(keys)))
+        temp.replace(path)
+    except OSError:
+        with suppress(OSError):
+            temp.unlink(missing_ok=True)
+
+
 def read_marks(raw: object) -> dict[str, Mark] | None:
     if not isinstance(raw, dict):
         return None

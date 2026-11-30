@@ -12,7 +12,8 @@ from faker_kit_guard.t3code import LAUNCH_TOOL, RECORD_KEEP_SECONDS, RECORD_VERS
 from faker_kit_launch import DISPATCH_FILE, Dispatch, LaunchResult
 
 SECTION = ".agents/dispatch.json t3code"
-SETTINGS = ("project", "base_ref", "provider", "model", "max_in_flight")
+SETTINGS = ("project", "base_ref", "provider", "model")
+IGNORED_SETTINGS = ("max_in_flight",)
 PROJECT_ID = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._:-]{0,199}\Z")
 PROJECT_PATH = re.compile(r"\A/[^\x00-\x1f\x7f]{1,4095}\Z")
 REF = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._/-]{0,199}\Z")
@@ -22,7 +23,6 @@ UNIT_MAX_CHARS = 64
 ORIGIN_PREFIX = "origin/"
 DEFAULT_PROVIDER = "claudeAgent"
 DEFAULT_MODEL = "claude-sonnet-5-5"
-BACKEND = "t3code"
 MODEL_ALIASES = {DEFAULT_PROVIDER: {"sonnet": DEFAULT_MODEL, "opus": "claude-opus-5-5"}}
 READ_TOOL = "mcp__t3code__t3_thread_read"
 READ_BACK_BYTES = 1_000_000
@@ -74,7 +74,7 @@ def text_setting(section: dict[str, object], key: str, shape: re.Pattern[str]) -
 def parse_settings(section: object, default_branch: str) -> T3Settings:
     if not isinstance(section, dict):
         raise Refused("no T3 project settings: add the repository under t3code_projects in machine.yaml")
-    unknown = sorted(str(key) for key in section if key not in SETTINGS)
+    unknown = sorted(str(key) for key in section if key not in SETTINGS and key not in IGNORED_SETTINGS)
     if unknown:
         raise Refused(f"{SECTION} may hold only {', '.join(SETTINGS)}, not {', '.join(unknown)}")
     project = section.get("project")

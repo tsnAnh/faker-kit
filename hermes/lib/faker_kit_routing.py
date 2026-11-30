@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from faker_kit_gh import Refused
 from faker_kit_launch import DEFAULT_BACKEND
-from faker_kit_t3code import BACKEND as T3CODE_BACKEND
+from faker_kit_pickup import T3CODE_BACKEND
 
 MAC_TEST_YES = "Swift, Xcode, macOS or iOS UI, device or screen behaviour, anything verified by running the app"
 MAC_TEST_NO = "Python, web, API, tests, docs, CI, scripts"

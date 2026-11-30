@@ -20,6 +20,7 @@ T3_PROJECT_ID = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._:-]{0,199}\Z")
 SERVICE_UNIT = re.compile(r"\A[A-Za-z0-9_.@-]+\.service\Z")
 PLACEHOLDER = "CHANGE-ME"
 MAX_IN_FLIGHT = 1000
+T3CODE_KEY = "max_in_flight_t3code"
 SUBSCRIPTION_PROVIDER = "claude-subscription-directsdk-experimental"
 
 WEBHOOK_HOST = "127.0.0.1"
@@ -93,6 +94,7 @@ class Machine:
     skills: tuple[str, ...] = ()
     ci_runners: tuple[CiRunner, ...] = ()
     max_in_flight_per_project: int | None = None
+    max_in_flight_t3code: int | None = None
     t3code_projects: dict[str, str] = field(default_factory=dict)
 
 
@@ -154,6 +156,9 @@ def parse_machine(data: object) -> Machine:
     per_project = guard.get("max_in_flight_per_project")
     if per_project is not None and (not isinstance(per_project, int) or isinstance(per_project, bool) or not 1 <= per_project <= MAX_IN_FLIGHT):
         raise MachineError(f"guard.max_in_flight_per_project must be a number from 1 to {MAX_IN_FLIGHT}")
+    t3_cap = guard.get(T3CODE_KEY)
+    if t3_cap is not None and (not isinstance(t3_cap, int) or isinstance(t3_cap, bool) or not 1 <= t3_cap <= MAX_IN_FLIGHT):
+        raise MachineError(f"guard.{T3CODE_KEY} must be a number from 1 to {MAX_IN_FLIGHT}")
     raw_t3 = {} if guard.get("t3code_projects") is None else _mapping(guard["t3code_projects"], "guard.t3code_projects")
     t3_projects = {}
     for repo, project in raw_t3.items():
@@ -226,7 +231,7 @@ def parse_machine(data: object) -> Machine:
                    claude_subscription=subscription, projects=tuple(projects), chief=chief_bot,
                    chief_model=chief_model, chief_provider=chief_provider, bootstrap_model=bootstrap_model,
                    bootstrap_provider=bootstrap_provider, webhook_url=url, tunnel=tunnel, tunnel_config=tunnel_config, tunnel_unit=tunnel_unit, slack=slack, kit_ref=kit_ref,
-                   skills=tuple(dict.fromkeys(skills)), ci_runners=tuple(runners), max_in_flight_per_project=per_project, t3code_projects=t3_projects)
+                   skills=tuple(dict.fromkeys(skills)), ci_runners=tuple(runners), max_in_flight_per_project=per_project, max_in_flight_t3code=t3_cap, t3code_projects=t3_projects)
 
 
 def load_machine(path: Path) -> Machine:
@@ -288,6 +293,12 @@ def edit_guard(text: str, machine: Machine) -> str:
         line = f"{PER_PROJECT_KEY}: {machine.max_in_flight_per_project}"
         if re.search(rf"^{PER_PROJECT_KEY}:", text, re.M):
             text = replace(rf"^{PER_PROJECT_KEY}:.*$", line, text, PER_PROJECT_KEY)
+        else:
+            text = replace(r"^max_in_flight_total:.*$", f"max_in_flight_total: {machine.max_in_flight_total}\n{line}", text, "max_in_flight_total")
+    if machine.max_in_flight_t3code is not None:
+        line = f"{T3CODE_KEY}: {machine.max_in_flight_t3code}"
+        if re.search(rf"^{T3CODE_KEY}:", text, re.M):
+            text = replace(rf"^{T3CODE_KEY}:.*$", line, text, T3CODE_KEY)
         else:
             text = replace(r"^max_in_flight_total:.*$", f"max_in_flight_total: {machine.max_in_flight_total}\n{line}", text, "max_in_flight_total")
     if machine.t3code_projects:

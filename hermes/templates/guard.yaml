@@ -11,9 +11,14 @@ version: 2
 # Keep it at or above max_in_flight_per_project times the number of projects, or it is the number that binds.
 max_in_flight_total: 500
 
-# Unit cards each project bot may run at once. A repository's own max_in_flight in
-# .agents/dispatch.json is ignored. Leave the line out and 50 applies.
+# Unit cards each project bot may run at once. Only the kit's numbers count: a max_in_flight in a
+# repository's .agents/dispatch.json is ignored (launch prints a notice when a file still carries one).
+# Leave the line out and the default of 50 applies.
 max_in_flight_per_project: 50
+
+# T3 Code threads the Mac may run at once, across every project, counted apart from the cloud units
+# above. Leave the line out and the default of 4 applies.
+max_in_flight_t3code: 4
 
 # T3 Code project ids for `faker-kit launch --backend t3code`, by repository (OWNER/REPO). The kit ships
 # a few; a line here wins. `faker-kit install --config` writes this from the machine file's guard section.

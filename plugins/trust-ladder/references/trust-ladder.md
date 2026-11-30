@@ -43,4 +43,4 @@ Agents copy the code around them. A codebase with one clean pattern per concern 
 
 ## Measuring the climb
 
-`/correct` (pstack) keeps a table in AGENTS.md that pairs each rule with what enforces it, and a rule that nothing enforces counts as a repeat. `/check-agent-compatibility` reports how ready the repository is for agents. Read both before raising `max_in_flight` in `.agents/dispatch.json`, which the owner sets: the share of rules a check enforces (layers 1 and 2) should grow, and no rule should be left to the doc alone.
+`/correct` (pstack) keeps a table in AGENTS.md that pairs each rule with what enforces it, and a rule that nothing enforces counts as a repeat. `/check-agent-compatibility` reports how ready the repository is for agents. Read both before raising `max_in_flight_per_project` in the machine's `guard.yaml`, which the owner sets: the share of rules a check enforces (layers 1 and 2) should grow, and no rule should be left to the doc alone.

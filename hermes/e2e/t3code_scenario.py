@@ -180,7 +180,7 @@ def launch_output(run: Run, bot: str, real: float) -> dict:
     message = printed.get("call", {}).get("args", {}).get("message", "")
     args = printed.get("call", {}).get("args", {})
     run.step("t3code: launch under the t3code backend prints the one MCP call to make and no session", code == 0 and printed.get("backend") == "t3code"
-             and "session" not in printed and printed["call"]["tool"] == LAUNCH and printed.get("unit") == "csv-export"
+             and "session" not in printed and printed["call"]["tool"] == LAUNCH and printed.get("unit") == "csv-export" and "max_in_flight" not in printed
              and printed.get("model") == f"{PROVIDER}/{MODEL}" and set(args) == {"projectId", "title", "message", "workspaceStrategy", "modelSelection"}, err or json.dumps(printed)[:300])
     run.step("t3code: the call carries the project, the unit title, a worktree from the fresh remote default branch, and the dispatch.json model",
              args.get("projectId") == SHOP_PROJECT and args.get("title") == "Unit: csv-export"

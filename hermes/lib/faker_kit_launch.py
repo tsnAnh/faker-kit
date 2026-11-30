@@ -13,8 +13,10 @@ from faker_kit_cloud import PERMISSION_MODE, Cloud, CloudError, session_effort, 
 from faker_kit_gh import Refused, Runner, fix_git_protocol
 
 DEFAULT_BACKEND = "claude"
+IGNORED_LIMIT_NOTICE = ("this repository's .agents/dispatch.json still sets {keys}; it is ignored and needs no edit: "
+                        "the brief's NEEDS-MAC-TEST line picks the backend, and only the machine's guard.yaml caps "
+                        "(max_in_flight_per_project, max_in_flight_total, max_in_flight_t3code) count")
 DISPATCH_FILE = ".agents/dispatch.json"
-IGNORED_KEYS = ("backend", "max_in_flight")
 BACKEND_NAME = re.compile(r"[^A-Za-z0-9_-]")
 CLAUDE_READY = "ready"
 CLAUDE_MISSING = "missing"
@@ -57,6 +59,7 @@ class Dispatch:
     backend: str
     default_branch: str
     t3code: object
+    ignored_limits: tuple[str, ...] = ()
     notices: tuple[str, ...] = ()
 
 
@@ -91,11 +94,8 @@ def read_dispatch(text: str | None, default_branch: str) -> Dispatch:
     if not isinstance(config, dict):
         return Dispatch(DEFAULT_BACKEND, default_branch, None)
     section = config.get("t3code")
-    ignored = [key for key in IGNORED_KEYS if key in config]
-    if isinstance(section, dict) and "max_in_flight" in section:
-        ignored.append("t3code.max_in_flight")
-    notices = (f"{DISPATCH_FILE} carries {', '.join(ignored)}, which launch ignores: the brief's NEEDS-MAC-TEST line picks the backend and the kit's limits cap sessions",) if ignored else ()
-    return Dispatch(DEFAULT_BACKEND, default_branch, section, notices)
+    ignored = tuple(name for name, found in (("backend", config), ("max_in_flight", config), ("t3code max_in_flight", section)) if isinstance(found, dict) and name.split()[-1] in found)
+    return Dispatch(DEFAULT_BACKEND, default_branch, section, ignored)
 
 
 Factory = Callable[[Dispatch], Launcher]
