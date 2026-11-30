@@ -5,8 +5,10 @@ import binascii
 import hashlib
 import json
 import os
+import random
 import re
 import subprocess
+import time
 import urllib.parse
 from collections.abc import Callable
 from pathlib import Path
@@ -31,15 +33,58 @@ class Coded(Refused):
         self.code, self.action, self.data = code, action, data or {}
 
 
-def run_gh(args: list[str], input: str | None = None) -> str:
-    done = subprocess.run(["gh", *args], capture_output=True, text=True, input=input)
-    if done.returncode != 0:
+RETRY_ATTEMPTS = 4
+RETRY_BASE_SECONDS = 2.0
+RETRY_FACTOR = 2
+RETRY_JITTER = 0.25
+RETRY_WALL_SECONDS = 90.0
+RETRY_SCALE_ENV = "FAKER_KIT_GH_RETRY_SCALE"
+HEAD_CHARS = 4000
+ERROR_STATUS = re.compile(r"\(HTTP ([0-9]{3})\)")
+RATE_LIMIT_TEXT = re.compile(r"rate limit|abuse detection|too many requests|x-ratelimit-remaining:\s*0\b", re.IGNORECASE)
+RETRY_AFTER = re.compile(r"^retry-after:\s*([0-9]+)\s*$", re.IGNORECASE | re.MULTILINE)
+
+
+def rate_limit_hint(stdout: str, stderr: str) -> float | None:
+    status = STATUS_LINE.match(stdout)
+    code = int(status.group(1)) if status else (int(found.group(1)) if (found := ERROR_STATUS.search(stderr)) else 0)
+    text = f"{stdout[:HEAD_CHARS]}\n{stderr[:HEAD_CHARS]}"
+    after = RETRY_AFTER.search(text)
+    if code == 429 or (code == 403 and (RATE_LIMIT_TEXT.search(text) or after)):
+        return float(after.group(1)) if after else 0.0
+    return None
+
+
+def retry_scale() -> float:
+    try:
+        scale = float(os.environ.get(RETRY_SCALE_ENV, "1"))
+    except ValueError:
+        return 1.0
+    return scale if 0 < scale <= 1 else 1.0
+
+
+def run_gh(args: list[str], input: str | None = None, *, sleep: Callable[[float], None] = time.sleep, monotonic: Callable[[], float] = time.monotonic,
+           jitter: Callable[[], float] = random.random) -> str:
+    scale, started = retry_scale(), monotonic()
+    for attempt in range(1, RETRY_ATTEMPTS + 1):
+        done = subprocess.run(["gh", *args], capture_output=True, text=True, input=input)
+        if done.returncode == 0:
+            return done.stdout
         if args[:1] == ["api"] and "--include" in args:
             status = STATUS_LINE.match(done.stdout)
             if status and status.group(1) == "304":
                 return done.stdout
-        raise Refused(f"gh {' '.join(args[:2])} failed: {done.stderr.strip()[:300]}")
-    return done.stdout
+        hint = rate_limit_hint(done.stdout, done.stderr) if args[:1] == ["api"] else None
+        message = f"gh {' '.join(args[:2])} failed: {done.stderr.strip()[:300]}"
+        if hint is None:
+            raise Refused(message)
+        delay = max(RETRY_BASE_SECONDS * RETRY_FACTOR ** (attempt - 1), hint) * scale
+        delay += delay * RETRY_JITTER * jitter()
+        waited = monotonic() - started
+        if attempt == RETRY_ATTEMPTS or waited + delay > RETRY_WALL_SECONDS * scale:
+            raise Refused(f"{message} (GitHub is rate limiting this login; gave up after {attempt} attempts over {waited:.0f} seconds, so wait for the limit to reset and run it again)")
+        sleep(delay)
+    raise AssertionError("unreachable")
 
 
 TOKEN_SHAPES = re.compile(r"gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|(?:bearer|token)\s+\S+", re.IGNORECASE)

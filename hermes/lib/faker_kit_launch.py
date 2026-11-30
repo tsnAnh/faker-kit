@@ -13,6 +13,8 @@ from faker_kit_cloud import PERMISSION_MODE, Cloud, CloudError, session_effort, 
 from faker_kit_gh import Refused, Runner, fix_git_protocol
 
 DEFAULT_BACKEND = "claude"
+IGNORED_LIMIT_NOTICE = ("this repository's .agents/dispatch.json still sets {keys}; it is ignored and needs no edit: only the machine's guard.yaml caps "
+                        "(max_in_flight_per_project, max_in_flight_total, max_in_flight_t3code) count")
 DISPATCH_FILE = ".agents/dispatch.json"
 BACKEND_NAME = re.compile(r"[^A-Za-z0-9_-]")
 CLAUDE_READY = "ready"
@@ -56,7 +58,7 @@ class Dispatch:
     backend: str
     default_branch: str
     t3code: object
-    max_in_flight: int | None = None
+    ignored_limits: tuple[str, ...] = ()
 
 
 class Launcher(Protocol):
@@ -94,8 +96,9 @@ def read_dispatch(text: str | None, default_branch: str) -> Dispatch:
     backend = config.get("backend", DEFAULT_BACKEND)
     if not isinstance(backend, str):
         raise Refused(f"{DISPATCH_FILE} backend must be a name")
-    limit = config.get("max_in_flight")
-    return Dispatch(backend, default_branch, config.get("t3code"), limit if isinstance(limit, int) and not isinstance(limit, bool) and limit > 0 else None)
+    t3code = config.get("t3code")
+    ignored = tuple(name for name, found in (("max_in_flight", config), ("t3code max_in_flight", t3code)) if isinstance(found, dict) and "max_in_flight" in found)
+    return Dispatch(backend, default_branch, t3code, ignored)
 
 
 Factory = Callable[[Dispatch], Launcher]

@@ -15,6 +15,7 @@ guard:
   ask_owner: false
   max_in_flight_total: 500
   max_in_flight_per_project: 50
+  max_in_flight_t3code: 4
 
 chief:
   bot: chief

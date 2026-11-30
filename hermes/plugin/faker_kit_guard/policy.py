@@ -185,6 +185,7 @@ class Policy:
     max_in_flight_total: int
     ask_owner: bool = True
     max_in_flight_per_project: int | None = None
+    max_in_flight_t3code: int | None = None
     alert_hosts: frozenset[str] = frozenset()
     t3code_projects: dict[str, str] = field(default_factory=dict)
     bots: dict[str, Bot] = field(default_factory=dict)
@@ -305,6 +306,9 @@ def parse_policy(data: object, bots: object = None, home: Path | None = None) ->
     per_project = data.get("max_in_flight_per_project")
     if per_project is not None and (not isinstance(per_project, int) or isinstance(per_project, bool) or per_project < 1):
         raise PolicyError("guard.yaml max_in_flight_per_project must be a whole number of 1 or more")
+    t3code = data.get("max_in_flight_t3code")
+    if t3code is not None and (not isinstance(t3code, int) or isinstance(t3code, bool) or t3code < 1):
+        raise PolicyError("guard.yaml max_in_flight_t3code must be a whole number of 1 or more")
     ask_owner = data.get("ask_owner", True)
     if not isinstance(ask_owner, bool):
         raise PolicyError("guard.yaml ask_owner must be true or false")
@@ -316,6 +320,7 @@ def parse_policy(data: object, bots: object = None, home: Path | None = None) ->
         trusted_authors=frozenset(str(a).lower() for a in data.get("trusted_authors") or []),
         max_in_flight_total=total,
         max_in_flight_per_project=per_project,
+        max_in_flight_t3code=t3code,
         ask_owner=ask_owner,
         alert_hosts=parse_alert_hosts(data.get("alert_hosts")),
         t3code_projects=parse_t3code_projects(data.get("t3code_projects")),
