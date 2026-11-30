@@ -14,12 +14,15 @@ FOLLOWUP_TITLE = "Conflict follow-up:"
 FOLLOWUP = re.compile(r"(?m)^" + re.escape(FOLLOWUP_TITLE) + r" head ([0-9a-f]{40}) (\S+)$")
 
 
+NOTE_LINE = re.compile(r"(?m)^Summary note \(([0-9a-f]{12})\): .*$")
+
+
 def appended(text: str, section: str) -> str:
     return (text.rstrip("\n") + "\n\n" if text.strip() else "") + section
 
 
 def carry_sections(old: str, new: str) -> str:
-    for found in (STORED.search(old), STEERED.search(old), *FOLLOWUP.finditer(old)):
+    for found in (STORED.search(old), STEERED.search(old), *FOLLOWUP.finditer(old), *NOTE_LINE.finditer(old)):
         if found and found.group(0) not in new:
             new = appended(new, found.group(0))
     return new
@@ -54,3 +57,14 @@ def conflict_followups(header: Header) -> tuple[tuple[str, str], ...]:
 
 def with_conflict_followup(header: Header, head: str, at: str) -> Header:
     return replace(header, text=appended(header.text, f"{FOLLOWUP_TITLE} head {head} {at}"))
+
+
+def with_notes(header: Header, notes: list[tuple[str, str]]) -> Header | None:
+    held = {found.group(1) for found in NOTE_LINE.finditer(header.text)}
+    fresh = [(ident, quote) for ident, quote in notes if ident not in held]
+    if not fresh:
+        return None
+    text = header.text
+    for ident, quote in fresh:
+        text = appended(text, f"Summary note ({ident}): {quote}")
+    return replace(header, text=text)

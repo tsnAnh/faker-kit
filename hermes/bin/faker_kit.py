@@ -95,7 +95,7 @@ from faker_kit_incident_sources import FetchJson, fetch_json
 from faker_kit_incidents import FetchStatus, IncidentStore, Watch, fetch_status
 from faker_kit_issues import LABELS, IssueStore, Reports
 from faker_kit_item_scan import Scan, find_item, item_listing, run_scan
-from faker_kit_items import chief_reason, is_item, open_item, with_close
+from faker_kit_items import OWNER_QUESTION, SOURCE_SUMMARY, blocking, chief_reason, is_item, open_item, owner_question_line, with_close
 from faker_kit_kanban import EXTERNAL, Card, Kanban, KanbanError, KanbanRunner, cutover, hermes_runner
 from faker_kit_launch import (
     DISPATCH_FILE,
@@ -154,6 +154,7 @@ from faker_kit_runner import RunnerError, Services, Slot, build_image, check_slo
 from faker_kit_session_card import conflict_followups, steered, with_conflict_followup, with_steer, with_summary
 from faker_kit_session_summary import STEER_MESSAGE, closing_comments, read_summary
 from faker_kit_subscriptions import SubscriptionsError, sync_subscriptions
+from faker_kit_summary_scan import Tally, settle_summary, summary_lines, summary_of
 from faker_kit_t3code import READ_BACK_BYTES, T3CodeLauncher, check_t3code_backend, held_t3code, parse_settings, unit_id, verify_thread
 from faker_kit_text import pull_numbers
 from faker_kit_text import refresh as refresh_text
@@ -946,6 +947,10 @@ class Kit:
             if card is None or card.status == "done" or card.assignee != bot.name or card.header is None:
                 return None
             unknown["id"] = card.id
+            held = blocking(kanban.cards(False), str(bot.project), str(unit))
+            if held:
+                return {"id": card.id, "completion": "waiting_on_items", "items": [c.id for c in held],
+                        "detail": "the closing summary left items open; the unit stays in progress until each is closed or waived (faker-kit loop check lists them)"}
             outcome = card.header.fields.get("Outcome", DEFAULT_OUTCOME)
             if outcome != DEFAULT_OUTCOME:
                 return {"id": card.id, "completion": "awaiting_stage_evidence", "outcome": outcome}
@@ -1065,7 +1070,8 @@ class Kit:
             head = str((detail.get("head") or {}).get("sha") or "")
             state = "merged" if detail.get("merged_at") else "closed" if detail.get("state") == "closed" else "open"
             tracked.append({"unit": unit, "number": number, "url": f"https://github.com/{gh.repo}/pull/{number}", "state": state,
-                            "draft": bool(detail.get("draft")), "head": head if SHA.match(head) else "", "items": self.review_news(bot, unit, cards)})
+                            "draft": bool(detail.get("draft")), "head": head if SHA.match(head) else "",
+                            "items": self.review_news(bot, unit, cards, f"https://github.com/{gh.repo}/pull/{number}")})
         return {"tracked": tracked}
 
     def review_cards(self, bot: Bot) -> list[Card]:
@@ -1074,11 +1080,16 @@ class Kit:
         except KanbanError:
             return []
 
-    def review_news(self, bot: Bot, unit: str, cards: list[Card]) -> list[dict]:
-        found = []
+    def review_news(self, bot: Bot, unit: str, cards: list[Card], url: str = "") -> list[dict]:
+        found: list[dict] = []
         for card in cards:
-            if is_item(card, str(bot.project)) and open_item(card) and card.header and card.header.fields.get("Unit") == unit and (why := chief_reason(card, self.now())):
-                fields = card.header.fields
+            if not (is_item(card, str(bot.project)) and open_item(card) and card.header and card.header.fields.get("Unit") == unit):
+                continue
+            fields = card.header.fields
+            if fields.get("Source") == SOURCE_SUMMARY:
+                if fields.get("Item") == OWNER_QUESTION:
+                    found.append({"key": str(card.key), "class": OWNER_QUESTION, "reviewer": "closing summary", "why": "", "line": owner_question_line(unit, fields.get("PRs", ""), url, card)})
+            elif why := chief_reason(card, self.now()):
                 found.append({"key": str(card.key), "class": fields.get("Item"), "reviewer": fields.get("Reviewer"), "why": why})
         return found
 
@@ -1542,6 +1553,9 @@ class Kit:
         unit, number = self.session_pr(caller, gh, ref)
         report = read_summary(gh, unit, number, lambda: self.acting_login(caller))
         text, head = report.pop("text"), str(report["head"] or "")
+        read = summary_of(report)
+        for name in ("whole", "body", "titles", "url"):
+            report.pop(name)
         card: dict[str, object] = {"action": "none", "reason": "no readable summary" if not text else "not stored"}
         if text and unit and cutover(self.home):
             kanban, found = self.unit_card(caller, unit)
@@ -1561,7 +1575,13 @@ class Kit:
                 card = {"action": "edited" if changed else "unchanged", "card": found.id}
         elif text and unit:
             card = {"action": "none", "reason": "the Kanban cutover is not done, so there is no unit card"}
-        return {**report, "dry_run": dry_run, "card": card}
+        out = {**report, "dry_run": dry_run, "card": card}
+        if text and unit and card.get("card") and cutover(self.home):
+            kanban = self.kanban(caller)
+            found_card = kanban.find_card(unit_key(str(caller.project), unit))
+            if found_card is not None:
+                out["items"] = settle_summary(self.summary_tally(caller, kanban), found_card, read, dry_run)["items"]
+        return out
 
     def session_steer(self, caller: Bot, unit: str, session: str) -> dict:
         unit = str(self.ref_target(caller, unit))
@@ -1664,7 +1684,7 @@ class Kit:
         return Scan(kanban, Gh(self.home, caller.name, str(caller.repo), self.run), caller.name, str(caller.project), self.acting_login(caller), self.now, self.stamp,
                     self.cloud.steer, lambda: Loop(self.home, caller.name).locked(), lambda card, pull: self.conflict_card(kanban, card, caller, pull))
 
-    def item_command(self, caller: Bot, action: str, ref: str | None, reason: str | None, dry_run: bool) -> dict:
+    def item_command(self, caller: Bot, action: str, ref: str | None, reason: str | None, dry_run: bool, resolution: str | None = None) -> dict:
         if not cutover(self.home):
             return {"dry_run": dry_run, "skipped": "the Kanban cutover is not done, so there is no unit card to link a review item to", "items": [], "skipped_pulls": [], "lines": []}
         kanban = self.kanban(caller)
@@ -1672,21 +1692,27 @@ class Kit:
             return {"items": item_listing(kanban.cards(True), None if caller.role == "chief" else str(caller.project))}
         if action == "waive":
             if caller.role != "chief" or not ref or not reason:
-                raise Refused("item waive runs in the chief of staff's chat with the owner's reason: faker-kit item waive <card> --reason TEXT")
+                raise Refused("item waive runs in the chief of staff's chat with the owner's own reason: faker-kit item waive <card> --reason TEXT; a project bot never waives an item")
             card = find_item(kanban.cards(True), ref, None)
             if card.archived or card.header is None or card.header.fields.get("State") != "open":
-                raise Refused(f"review item {ref} is already closed; nothing was changed")
+                raise Refused(f"item {ref} is already closed; nothing was changed")
             with Loop(self.home, caller.name).locked():
                 kanban.require_external()
                 kanban.edit_body(card.id, with_close(card.header, "waived", f"the owner waived it: {clean_item_reason(reason)}", self.now()))
                 kanban.archive(card.id)
             return {"card": card.id, "waived": True}
+        if action == "close" and ref and caller.role == "chief" and resolution:
+            return self.close_summary_item(caller, kanban, find_item(kanban.cards(True), ref, None), resolution)
         if caller.role != "project":
             raise Refused(f"item {action} runs in a project bot's chat or job")
+        if action == "summaries":
+            return self.item_summaries(caller, kanban, dry_run)
         if action == "close":
             if not ref:
-                raise Refused("item close takes a review item: faker-kit item close <card>")
+                raise Refused("item close takes an item: faker-kit item close <card>")
             card = find_item(kanban.cards(True), ref, str(caller.project))
+            if resolution or (card.header and card.header.fields.get("Source") == SOURCE_SUMMARY):
+                return self.close_summary_item(caller, kanban, card, resolution)
             number = int(card.header.fields.get("PRs", "0") or 0) if card.header else 0
             out = run_scan(self.item_scan_deps(caller, kanban), False, number)
             after = find_item(kanban.cards(True), card.id, str(caller.project))
@@ -1696,6 +1722,47 @@ class Kit:
         if ref:
             raise Refused("item scan takes no item; it walks every open pull request of this machine's login in this project")
         return run_scan(self.item_scan_deps(caller, kanban), dry_run)
+
+    def close_summary_item(self, caller: Bot, kanban: Kanban, card: Card, resolution: str | None) -> dict:
+        fields = card.header.fields if card.header else {}
+        if fields.get("Source") != SOURCE_SUMMARY:
+            raise Refused(f"item {card.id} is review feedback: GitHub closes it, not --resolution; faker-kit item close <card> re-reads it")
+        if not resolution:
+            raise Refused(f"item close takes --resolution TEXT for a summary item: faker-kit item close {card.id} --resolution \"what was done or decided\"")
+        if card.archived or card.header is None or fields.get("State") != "open":
+            raise Refused(f"item {card.id} is already closed; nothing was changed")
+        if fields.get("Item") == OWNER_QUESTION and caller.role != "chief":
+            raise Refused(f"item {card.id} is a question for the owner: the chief records the owner's answer with faker-kit item close {card.id} --resolution TEXT; never answer it yourself")
+        if fields.get("Project") != caller.project and caller.role != "chief":
+            raise Refused(f"item {card.id} belongs to another project's bot")
+        with Loop(self.home, caller.name).locked():
+            kanban.require_external()
+            kanban.edit_body(card.id, with_close(card.header, "closed", f"resolved by {caller.role}: {clean_item_reason(resolution)}", self.now()))
+            kanban.archive(card.id)
+        return {"card": card.id, "closed": True, "resolution": clean_item_reason(resolution)}
+
+    def summary_tally(self, caller: Bot, kanban: Kanban) -> Tally:
+        return Tally(kanban, str(caller.project), caller.name, str(caller.repo), self.now, lambda: Loop(self.home, caller.name).locked())
+
+    def item_summaries(self, caller: Bot, kanban: Kanban, dry_run: bool) -> dict:
+        gh = Gh(self.home, caller.name, str(caller.repo), self.run)
+        tally = self.summary_tally(caller, kanban)
+        rows: list[dict] = []
+        for card in kanban.cards(False):
+            fields = card.header.fields if card.header else {}
+            prs = [int(p) for p in fields.get("PRs", "").split(",") if p.isdigit()]
+            if (card.archived or card.status == "done" or card.assignee != caller.name or fields.get("Kind") != "unit" or fields.get("Project") != caller.project
+                    or fields.get("State") in CLOSED or not prs):
+                continue
+            try:
+                report = read_summary(gh, card.slug, max(prs), lambda: self.acting_login(caller))
+                if report["readable"]:
+                    rows.append(settle_summary(tally, card, summary_of(report), dry_run))
+                else:
+                    rows.append({"unit": card.slug, "pr": max(prs), "items": [], "reason": report.get("reason")})
+            except (Refused, KanbanError) as err:
+                rows.append({"unit": card.slug, "pr": max(prs), "items": [], "unreadable": scrub(str(err))[:160]})
+        return {"dry_run": dry_run, "units": rows, "lines": summary_lines(rows)}
 
     def andon_command(self, caller: Bot | None, action: str, words: list[str]) -> dict:
         project = caller is not None and caller.role == "project"
@@ -2468,9 +2535,10 @@ def parser() -> argparse.ArgumentParser:
     cmd.add_argument("--dry-run", action="store_true", help="summary: show what would be read and stored; conflicts: show which pull requests would get a follow-up; writes and sends nothing")
     cmd.add_argument("--session", help="steer: the session id or link to ask once for its closing summary")
     cmd = sub.add_parser("item")
-    cmd.add_argument("action", choices=["scan", "list", "close", "waive"])
-    cmd.add_argument("ref", nargs="?", metavar="ITEM", help="close, waive: the review item's card id or key")
+    cmd.add_argument("action", choices=["scan", "summaries", "list", "close", "waive"])
+    cmd.add_argument("ref", nargs="?", metavar="ITEM", help="close, waive: the item's card id or key")
     cmd.add_argument("--reason", help="waive: the owner's reason, from the chief of staff only")
+    cmd.add_argument("--resolution", help="close: what was done or decided, for an item a closing summary left open")
     cmd.add_argument("--dry-run", action="store_true", help="scan: show what would be created, closed or steered; writes and sends nothing")
     cmd = sub.add_parser("pickup")
     cmd.add_argument("action", nargs="?", choices=["status", "on", "off"], default="status")
@@ -2580,7 +2648,7 @@ def run_command(args: argparse.Namespace, kit: Kit, who: str, stdin: IO[bytes]) 
     if args.command == "item":
         if caller is None:
             raise Refused("item runs in a project bot's or the chief of staff's chat or job")
-        return kit.item_command(caller, args.action, args.ref, args.reason, args.dry_run)
+        return kit.item_command(caller, args.action, args.ref, args.reason, args.dry_run, args.resolution)
     if args.command == "pickup":
         return kit.pickup_command(caller, args.action, not args.no_job)
     if args.command == "andon":

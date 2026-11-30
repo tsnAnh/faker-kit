@@ -1,0 +1,98 @@
+from __future__ import annotations
+
+import contextlib
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from faker_kit_items import NOTE, OWNER_QUESTION, Item, new_item_card, summary_key
+from faker_kit_kanban import Card, Kanban
+from faker_kit_session_card import with_notes
+from faker_kit_summary_items import extract
+
+KIT_OWNED = True
+
+
+@dataclass(frozen=True)
+class Summary:
+    unit: str
+    pr: int
+    url: str
+    text: str
+    body: str
+    titles: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Tally:
+    kanban: Kanban
+    project: str
+    bot: str
+    repo: str
+    now: Callable[[], float]
+    locked: Callable[[], contextlib.AbstractContextManager[None]]
+
+
+def settle_summary(tally: Tally, unit_card: Card, read: Summary, dry_run: bool) -> dict:
+    items, covered = extract(read.unit, read.pr, read.url, read.text, read.body, list(read.titles), tally.now())
+    held = {c.key: c for c in tally.kanban.cards(True) if c.key}
+    rows: list[dict] = [{"action": "covered", **c} for c in covered]
+    notes = [(i.ident, i.quote) for i in items if i.cls == NOTE]
+    for item in (i for i in items if i.cls != NOTE):
+        rows.append(settle_item(tally, held, item, read, dry_run))
+    if notes:
+        rows.append(settle_notes(tally, unit_card, notes, dry_run))
+    return {"unit": read.unit, "pr": read.pr, "items": rows}
+
+
+def settle_item(tally: Tally, held: dict[str, Card], item: Item, read: Summary, dry_run: bool) -> dict:
+    key = summary_key(tally.project, item.ident)
+    row = {"class": item.cls, "ident": item.ident, "where": item.where, "quote": item.quote[:160], "key": key}
+    found = held.get(key)
+    if found is not None:
+        return {**row, "action": "exists", "card": found.id}
+    if dry_run:
+        return {**row, "action": "would create"}
+    with tally.locked():
+        tally.kanban.require_external()
+        card = tally.kanban.create(new_item_card(item, tally.project, tally.bot, tally.repo, read.unit, tally.now()))
+    return {**row, "action": "created", "card": card.id}
+
+
+def settle_notes(tally: Tally, unit_card: Card, notes: list[tuple[str, str]], dry_run: bool) -> dict:
+    row = {"class": NOTE, "idents": [ident for ident, _ in notes]}
+    fresh = tally.kanban.find_card(unit_card.key or "")
+    if fresh is None or fresh.header is None:
+        return {**row, "action": "none", "reason": "the unit card could not be read"}
+    changed = with_notes(fresh.header, notes)
+    if changed is None:
+        return {**row, "action": "exists", "card": fresh.id}
+    if dry_run:
+        return {**row, "action": "would list", "card": fresh.id}
+    with tally.locked():
+        tally.kanban.require_external()
+        tally.kanban.edit_body(fresh.id, changed)
+    return {**row, "action": "listed", "card": fresh.id}
+
+
+def summary_of(report: dict) -> Summary:
+    return Summary(str(report.get("unit") or ""), int(report.get("pr") or 0), str(report.get("url") or ""), str(report.get("whole") or ""),
+                   str(report.get("body") or ""), tuple(str(t) for t in report.get("titles") or []))
+
+
+def summary_lines(units: list[dict]) -> list[dict]:
+    lines = []
+    for row in units:
+        for item in row.get("items") or []:
+            if item.get("action") != "created":
+                continue
+            where = f"unit {row['unit']} PR #{row['pr']} card {item['card']}"
+            if item["class"] == OWNER_QUESTION:
+                text = (f"{where}: the closing summary left an owner question open ({item['quote']}). The chief hears of it from the kit when this unit came from the chief; "
+                        f"otherwise tell the chief in one message: Unit {row['unit']} PR #{row['pr']} card {item['card']} owner question: {item['quote']}. "
+                        f"Options: the owner answers (chief runs faker-kit item close {item['card']} --resolution TEXT) or waives (faker-kit item waive {item['card']} --reason TEXT). "
+                        "Recommended: answer it. The unit stays in progress until it is handled")
+            else:
+                text = (f"{where}: the closing summary left {item['class'].replace('_', ' ')} open ({item['quote']}). Handle it under your own rules, then run "
+                        f"faker-kit item close {item['card']} --resolution TEXT; the unit stays in progress until then and only the owner waives it")
+            lines.append({"key": f"created:{item['key']}", "line": text})
+    return lines

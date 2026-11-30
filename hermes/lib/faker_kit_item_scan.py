@@ -191,7 +191,7 @@ def item_listing(cards: list[Card], project: str | None) -> list[dict]:
             continue
         fields = card.header.fields
         rows.append({"card": card.id, "key": card.key, "state": "archived" if card.archived else fields.get("State"), "class": fields.get("Item"), "pr": fields.get("PRs"),
-                     "unit": fields.get("Unit"), "reviewer": fields.get("Reviewer"), "kind": fields.get("Reviewer-kind"), "where": fields.get("Where", ""),
+                     "unit": fields.get("Unit"), "source": fields.get("Source"), "reviewer": fields.get("Reviewer"), "kind": fields.get("Reviewer-kind"), "where": fields.get("Where", ""),
                      "steered": steer_record(card.header) is not None})
     return sorted(rows, key=lambda r: (str(r["pr"]), str(r["key"])))
 
@@ -199,5 +199,5 @@ def item_listing(cards: list[Card], project: str | None) -> list[dict]:
 def find_item(cards: list[Card], target: str, project: str | None) -> Card:
     found = [c for c in cards if is_item(c, project) and (c.id == target or c.key == target or c.slug == target)]
     if len(found) != 1:
-        raise Refused(f"no review item {target}; faker-kit item list shows them")
+        raise Refused(f"no item {target}; faker-kit item list shows them")
     return found[0]
