@@ -99,6 +99,7 @@
     "trust-ladder/triage-incident": {"layer": "scale", "audience": ["engineer", "lead"], "prompt": "/triage-incident Investigate OWNER/REPO: main is red: test. The head of main is <sha>; its last commit with passing checks is <sha>. Post the diagnosis on the head commit."},
     "pstack/swarm": {"layer": "scale", "audience": ["engineer"], "prompt": "take a trace of the status quo, make a targeted fix, and use /swarm to confirm the win"},
     "pstack/sharpen": {"layer": "front-door", "audience": ["everyone"], "prompt": "/sharpen add dark mode to the settings page"},
-    "pstack/in-your-own-words": {"layer": "front-door", "audience": ["everyone"], "prompt": "/in-your-own-words"}
+    "pstack/in-your-own-words": {"layer": "front-door", "audience": ["everyone"], "prompt": "/in-your-own-words"},
+    "pstack/reframe": {"layer": "front-door", "audience": ["everyone"], "prompt": "/reframe"}
   }
 }

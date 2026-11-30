@@ -2,7 +2,7 @@
 
 # Skills
 
-Every skill in the kit: 90 skills from 9 plugins, grouped by the layer of the trust ladder it strengthens. See [the trust ladder](../explanation/trust-ladder.md) for what the layers mean.
+Every skill in the kit: 91 skills from 9 plugins, grouped by the layer of the trust ladder it strengthens. See [the trust ladder](../explanation/trust-ladder.md) for what the layers mean.
 
 ## How to call a skill
 
@@ -54,7 +54,7 @@ You rarely need the name. Claude Code picks a skill on its own when your request
 | [maintain-verification-skill](../../plugins/pstack/skills/maintain-verification-skill/SKILL.md) | pstack | Engineers | `/maintain-verification-skill` | Periodic pass that keeps a project's verification skill and feature map honest: parallel source readers per feature, one live session driving every feature, at most one PR of proven corrections. |
 | [create-formal-verification-skill](../../plugins/pstack/skills/create-formal-verification-skill/SKILL.md) | pstack | Engineers | `/create-formal-verification-skill model-check the retry queue's race conditions` | Generate a project-local skill that formally verifies the code where a bug costs the most and tests reach the least, in any language, with whichever verification tool fits. |
 | [maintain-formal-verification-skill](../../plugins/pstack/skills/maintain-formal-verification-skill/SKILL.md) | pstack | Engineers | `/maintain-formal-verification-skill is the model still true to the code?` | Bring a project's formal verification back in line with the code after the code changes: find the commits that touched verified code, update the model, harness, or properties to describe the code as it is now, rerun,... |
-| [statechart](../../plugins/pstack/skills/statechart/SKILL.md) | pstack | Engineers, Everyone | `/statechart what the user sees when they edit a note offline` | Check a TLA+ model of a system that moves between states, such as a product flow, a protocol, or a service, and draw it as a Mermaid statechart. |
+| [statechart](../../plugins/pstack/skills/statechart/SKILL.md) | pstack | Engineers, Everyone | `/statechart what the user sees when they edit a note offline` | Check a TLA+ model or a Lean 4 proof and draw it as Mermaid. |
 | [control-mobile](../../plugins/trust-ladder/skills/control-mobile/SKILL.md) | trust-ladder | Engineers | `use control-mobile to reproduce the crash on the Android emulator and record it` | Build or adapt a local harness to drive and inspect an Android, iOS, Flutter, or Kotlin Multiplatform app on an emulator or simulator. |
 | [control-ui](../../plugins/team-workflows/skills/control-ui/SKILL.md) | team-workflows | Engineers | `use control-ui to take a trace of the settings page opening` | Build or adapt a local browser/CDP harness to drive and inspect a web, IDE, or Electron UI. |
 | [control-cli](../../plugins/team-workflows/skills/control-cli/SKILL.md) | team-workflows | Engineers | `use control-cli to drive the TUI and capture the transcript` | Build or adapt a local harness to drive, inspect, and profile an interactive CLI or TUI without external services. |
@@ -124,6 +124,7 @@ You rarely need the name. Claude Code picks a skill on its own when your request
 | [run-learning-retrospective](../../plugins/teaching/skills/run-learning-retrospective/SKILL.md) | teaching | Everyone | `/run-learning-retrospective` | Evaluate learning progress, identify blockers, and adjust the learning plan |
 | [sharpen](../../plugins/pstack/skills/sharpen/SKILL.md) | pstack | Everyone | `/sharpen add dark mode to the settings page` | Make a task deeper, not bigger, then rewrite the prompt. |
 | [in-your-own-words](../../plugins/pstack/skills/in-your-own-words/SKILL.md) | pstack | Everyone | `/in-your-own-words` | Restate in your own words what you think the user's goals are and what problem they're trying to solve. |
+| [reframe](../../plugins/pstack/skills/reframe/SKILL.md) | pstack | Everyone | `/reframe` | Teach the expert words for what the operator is building, borrow words from neighboring fields that solved the same problem, then rewrite their description with them. |
 
 ## The ladder: route corrections, set up, and measure
 
