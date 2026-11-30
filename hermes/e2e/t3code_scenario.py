@@ -78,9 +78,6 @@ def refusal_cases(run: Run, bot: str) -> None:
         "a project with a newline": ({"backend": "t3code", "t3code": {"project": "/a\n/b"}}, "project must be"),
         "a provider without a model": ({"backend": "t3code", "t3code": {"project": SHOP_PROJECT, "provider": PROVIDER}}, "go together"),
         "a model without a provider": ({"backend": "t3code", "t3code": {"project": SHOP_PROJECT, "model": MODEL}}, "go together"),
-        "max_in_flight of zero": ({"backend": "t3code", "t3code": {"project": SHOP_PROJECT, "max_in_flight": 0}}, "max_in_flight must be"),
-        "max_in_flight above the limit": ({"backend": "t3code", "t3code": {"project": SHOP_PROJECT, "max_in_flight": 21}}, "max_in_flight must be"),
-        "max_in_flight as a boolean": ({"backend": "t3code", "t3code": {"project": SHOP_PROJECT, "max_in_flight": True}}, "max_in_flight must be"),
         "a base_ref that climbs": ({"backend": "t3code", "t3code": {"project": SHOP_PROJECT, "base_ref": "../main"}}, "base_ref is not a valid"),
     }
     wrong = []
@@ -164,7 +161,7 @@ def launch_output(run: Run, bot: str, real: float) -> dict:
     message = printed.get("call", {}).get("args", {}).get("message", "")
     args = printed.get("call", {}).get("args", {})
     run.step("t3code: launch under the t3code backend prints the one MCP call to make and no session", code == 0 and printed.get("backend") == "t3code"
-             and "session" not in printed and printed["call"]["tool"] == LAUNCH and printed.get("unit") == "csv-export" and printed.get("max_in_flight") == 2
+             and "session" not in printed and printed["call"]["tool"] == LAUNCH and printed.get("unit") == "csv-export" and "max_in_flight" not in printed
              and printed.get("model") == f"{PROVIDER}/{MODEL}" and set(args) == {"projectId", "title", "message", "workspaceStrategy", "modelSelection"}, err or json.dumps(printed)[:300])
     run.step("t3code: the call carries the project, the unit title, a worktree from the fresh remote default branch, and the dispatch.json model",
              args.get("projectId") == SHOP_PROJECT and args.get("title") == "Unit: csv-export"
@@ -400,10 +397,10 @@ def override_cases(run: Run, host: Host, bot: str, real: float) -> None:
     guard_file.write_text(kept_guard.replace("trusted_authors:", f't3code_projects:\n  Acme/Shop: "{MAPPED_PROJECT}"\ntrusted_authors:', 1))
     code, printed, err = prepare(run, "override-unit.md", unit, bot, *flag)
     args = printed.get("call", {}).get("args", {})
-    run.step("t3code override: --backend t3code on a claude repository prints the T3 call with the mapped projectId, a fresh-branch worktree, the default model, and the T3 cap of 2",
+    run.step("t3code override: --backend t3code on a claude repository prints the T3 call with the mapped projectId, a fresh-branch worktree, and the default model",
              code == 0 and printed.get("backend") == "t3code" and printed["call"]["tool"] == LAUNCH and args.get("projectId") == MAPPED_PROJECT
              and args.get("workspaceStrategy") == {"type": "worktree", "baseRef": "origin/main", "startFromOrigin": True}
-             and args.get("modelSelection") == DEFAULT_SELECTION and printed.get("max_in_flight") == 2 and printed.get("model_defaulted") == "claudeAgent/claude-sonnet-5-5"
+             and args.get("modelSelection") == DEFAULT_SELECTION and "max_in_flight" not in printed and printed.get("model_defaulted") == "claudeAgent/claude-sonnet-5-5"
              and "session" not in printed, err or json.dumps(printed)[:300])
     run.step("t3code override: the repository's dispatch.json is read and never written, and no cloud session starts",
              run.gh_now()["files"] == {**kept_files, ".agents/dispatch.json": json.dumps(claude_repo)}
@@ -422,14 +419,12 @@ def override_cases(run: Run, host: Host, bot: str, real: float) -> None:
     code2, partial, err2 = prepare(run, "override-partial.md", unit, bot, *flag)
     partial_args = partial.get("call", {}).get("args", {})
     run.step("t3code override: what dispatch.json's t3code object sets wins field by field, and the map and defaults fill the rest",
-             code == 0 and named_args.get("projectId") == SHOP_PROJECT and named.get("max_in_flight") == 3 and named.get("model") == f"{PROVIDER}/{MODEL}"
+             code == 0 and named_args.get("projectId") == SHOP_PROJECT and named.get("model") == f"{PROVIDER}/{MODEL}"
              and code2 == 0 and partial_args.get("projectId") == MAPPED_PROJECT and partial_args.get("workspaceStrategy") == {"type": "worktree", "baseRef": "main"}
-             and partial.get("max_in_flight") == 5 and partial_args.get("modelSelection") == DEFAULT_SELECTION, err or err2 or json.dumps(partial)[:300])
+             and partial_args.get("modelSelection") == DEFAULT_SELECTION, err or err2 or json.dumps(partial)[:300])
     dispatch(run, {"backend": "claude", "t3code": {"project": SHOP_PROJECT, "model": MODEL}})
     cap = refused("a model without a provider", "override-bad-model.md", bot, *flag, needle="go together")
-    dispatch(run, {"backend": "claude", "t3code": {"max_in_flight": 21}})
-    over = refused("a T3 cap above the limit", "override-bad-cap.md", bot, *flag, needle="max_in_flight must be")
-    run.step("t3code override: the model pair and the T3 cap are validated as for a dispatch.json repository", cap[0] and over[0], f"{cap[1]} | {over[1]}")
+    run.step("t3code override: the model pair is validated as for a dispatch.json repository", cap[0], cap[1])
 
     dispatch(run, GOOD)
     code, with_flag, err = prepare(run, "pal-unit.md", unit, bot, *flag)

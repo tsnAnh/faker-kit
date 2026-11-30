@@ -73,4 +73,4 @@ Record the time from session start to passing tests. If it is over ten minutes, 
 
 ## Report
 
-The setup script, where it is wired in each agent, whether the owner added the snippet and `FAKER_KIT_READ_TOKEN` to the environment, whether the kit loads in a fresh session, the proof for each surface and where the rest is verified, the link to the test pull request, the time to passing tests, and the next steps: send non-engineers to claude.ai/code, and run `/check-agent-compatibility` to see how ready the repository is for agents. The owner sets how many agents run at once with `max_in_flight` in `.agents/dispatch.json`.
+The setup script, where it is wired in each agent, whether the owner added the snippet and `FAKER_KIT_READ_TOKEN` to the environment, whether the kit loads in a fresh session, the proof for each surface and where the rest is verified, the link to the test pull request, the time to passing tests, and the next steps: send non-engineers to claude.ai/code, and run `/check-agent-compatibility` to see how ready the repository is for agents. The owner sets how many agents run at once with `max_in_flight_per_project` in the machine's `guard.yaml`.

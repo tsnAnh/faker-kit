@@ -2,7 +2,7 @@
 
 You tell a Hermes project bot what you want in Hermes Desktop. The bot is the long-lived coordinator chat for that project. It splits the work into units, writes a brief for each, and starts a Claude Code cloud session on every brief, or, for a repository that names T3 Code as its backend, a thread in T3 Code on your Mac. Each unit ends as one pull request. The bot babysits the pull requests until they are green, has a separate cloud session verify them, and lands the ones that pass the merge gate. You answer the questions it cannot, and you keep every pull request the gate leaves to you.
 
-This is the Orchestrate, Autopilot, Babysit, and Shipping playbooks (see the pstack guide's [Run work while you sleep](../../plugins/pstack/docs/guide/07-overnight.md)) with a Hermes bot as the coordinator and Claude Code cloud (or T3 Code on your Mac) as the place sessions run. How many sessions run at once comes from `max_in_flight_per_project` in the machine's `guard.yaml` (one number for every project; without it the repository's `max_in_flight` in `.agents/dispatch.json` applies, then 50); T3 Code threads have their own `t3code.max_in_flight`.
+This is the Orchestrate, Autopilot, Babysit, and Shipping playbooks (see the pstack guide's [Run work while you sleep](../../plugins/pstack/docs/guide/07-overnight.md)) with a Hermes bot as the coordinator and Claude Code cloud (or T3 Code on your Mac) as the place sessions run. How many sessions run at once comes from `max_in_flight_per_project` in the machine's `guard.yaml` (one number for every project, 50 without it; a `max_in_flight` in `.agents/dispatch.json` is ignored); T3 Code threads have their own machine cap, `max_in_flight_t3code` (4 without it).
 
 The Hermes side is the kit's [`hermes/`](../../hermes/) module. Its [README](../../hermes/README.md) lists every file it installs.
 
@@ -66,8 +66,7 @@ A repository can hand its units to T3 Code running on your Mac instead of a Clau
     "project": "<T3 project id, or the absolute path of the project on your Mac>",
     "base_ref": "origin/main",
     "provider": "<T3 provider instance id>",
-    "model": "<model slug>",
-    "max_in_flight": 2
+    "model": "<model slug>"
   }
 }
 ```
@@ -87,7 +86,7 @@ If T3 Code is not connected, the bot starts nothing and tells you to connect it 
 
 ### How many run at once
 
-`max_in_flight_total` in `guard.yaml` (500 by default, at most 1000) is how many sessions the machine carries, because every project draws on the same Claude subscription. Keep it at or above `max_in_flight_per_project` times the number of projects. The bot counts the running unit cards and launches the next wave only when there is room. A T3 Code thread's card counts like any other; `t3code.max_in_flight` is only printed by `launch`, nothing enforces it.
+`max_in_flight_total` in `guard.yaml` (500 by default, at most 1000) is how many sessions the machine carries, because every project draws on the same Claude subscription. Keep it at or above `max_in_flight_per_project` times the number of projects. The bot counts the running unit cards and launches the next wave only when there is room. `max_in_flight_t3code` in `guard.yaml` (4 by default) is how many T3 Code threads the Mac runs at once, counted apart from cloud units, and `launch` refuses the next one past it. A unit may declare an optional `TOUCHES:` line of paths, and `launch` holds it while a running unit declares an overlapping path.
 
 ## Install
 

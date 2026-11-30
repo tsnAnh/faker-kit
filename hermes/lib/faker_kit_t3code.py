@@ -12,19 +12,17 @@ from faker_kit_guard.t3code import LAUNCH_TOOL, RECORD_KEEP_SECONDS, RECORD_VERS
 from faker_kit_launch import DISPATCH_FILE, Dispatch, LaunchResult
 
 SECTION = ".agents/dispatch.json t3code"
-SETTINGS = ("project", "base_ref", "provider", "model", "max_in_flight")
+SETTINGS = ("project", "base_ref", "provider", "model")
+IGNORED_SETTINGS = ("max_in_flight",)
 PROJECT_ID = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._:-]{0,199}\Z")
 PROJECT_PATH = re.compile(r"\A/[^\x00-\x1f\x7f]{1,4095}\Z")
 REF = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._/-]{0,199}\Z")
 SLUG = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}\Z")
 UNIT_CHARS = re.compile(r"[^a-z0-9-]+")
 UNIT_MAX_CHARS = 64
-DEFAULT_MAX_IN_FLIGHT = 2
-MAX_IN_FLIGHT_LIMIT = 20
 ORIGIN_PREFIX = "origin/"
 DEFAULT_PROVIDER = "claudeAgent"
 DEFAULT_MODEL = "claude-sonnet-5-5"
-BACKEND = "t3code"
 MODEL_ALIASES = {DEFAULT_PROVIDER: {"sonnet": DEFAULT_MODEL, "opus": "claude-opus-5-5"}}
 READ_TOOL = "mcp__t3code__t3_thread_read"
 READ_BACK_BYTES = 1_000_000
@@ -39,7 +37,6 @@ class T3Settings:
     base_ref: str
     provider: str | None
     model: str | None
-    max_in_flight: int
 
     @property
     def project_is_path(self) -> bool:
@@ -77,7 +74,7 @@ def text_setting(section: dict[str, object], key: str, shape: re.Pattern[str]) -
 def parse_settings(section: object, default_branch: str) -> T3Settings:
     if not isinstance(section, dict):
         raise Refused(f'{SECTION} is missing: set {{"project": "<T3 project id or absolute path on the Mac>"}} in .agents/dispatch.json to dispatch to T3 Code')
-    unknown = sorted(str(key) for key in section if key not in SETTINGS)
+    unknown = sorted(str(key) for key in section if key not in SETTINGS and key not in IGNORED_SETTINGS)
     if unknown:
         raise Refused(f"{SECTION} may hold only {', '.join(SETTINGS)}, not {', '.join(unknown)}")
     project = section.get("project")
@@ -87,11 +84,8 @@ def parse_settings(section: object, default_branch: str) -> T3Settings:
     model = text_setting(section, "model", SLUG)
     if (provider is None) != (model is None):
         raise Refused(f"{SECTION}.provider and {SECTION}.model go together")
-    limit = section.get("max_in_flight", DEFAULT_MAX_IN_FLIGHT)
-    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_IN_FLIGHT_LIMIT:
-        raise Refused(f"{SECTION}.max_in_flight must be a whole number from 1 to {MAX_IN_FLIGHT_LIMIT}")
     base = text_setting(section, "base_ref", REF) or f"{ORIGIN_PREFIX}{default_branch}"
-    return T3Settings(project, base, provider, model, limit)
+    return T3Settings(project, base, provider, model)
 
 
 def with_mapped_project(section: object, repo: str, machine_projects: Mapping[str, str]) -> object:
@@ -206,7 +200,7 @@ class T3CodeLauncher:
         selection = requested_selection(self.settings, model, effort)
         prepared = self.prepared_args(selection)
         self.record(repo, message_digest(prompt), prepared)
-        fields: dict[str, object] = {"unit": self.unit, "call": {"tool": LAUNCH_TOOL, "args": {**prepared, "message": prompt}}, "max_in_flight": self.settings.max_in_flight}
+        fields: dict[str, object] = {"unit": self.unit, "call": {"tool": LAUNCH_TOOL, "args": {**prepared, "message": prompt}}}
         if self.settings.project_is_path:
             fields["resolve_project"] = {
                 "tool": "mcp__t3code__t3_project_list", "workspaceRoot": self.settings.project,
