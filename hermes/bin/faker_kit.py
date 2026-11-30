@@ -167,11 +167,12 @@ from faker_kit_reconcile import CardPass, CardSettler, LoopSettler, Tracked, Unr
 from faker_kit_refresh import CURRENT_PREFIX, clean_source, exclusive, installed_commit, latest_main, recorded_source, refresh
 from faker_kit_refs import belongs_elsewhere, ensure_prefix, find_ref, foreign, known_ref
 from faker_kit_refusals import Refusals
+from faker_kit_routing import route_brief
 from faker_kit_runner import RunnerError, Services, Slot, build_image, check_slot, up
 from faker_kit_session_card import conflict_followups, steered, with_conflict_followup, with_steer, with_summary
 from faker_kit_session_summary import STEER_MESSAGE, closing_comments, read_summary
 from faker_kit_subscriptions import SubscriptionsError, sync_subscriptions
-from faker_kit_t3code import READ_BACK_BYTES, T3CodeLauncher, check_t3code_backend, parse_settings, unit_id, verify_thread, with_mapped_project
+from faker_kit_t3code import READ_BACK_BYTES, T3CodeLauncher, check_t3code_backend, held_t3code, parse_settings, unit_id, verify_thread
 from faker_kit_text import pull_numbers
 from faker_kit_text import refresh as refresh_text
 from faker_kit_touches import TOUCHES_FIELD, overlap_refusal, parse_touches
@@ -408,26 +409,32 @@ class Kit:
         if target is None:
             return checks.report()
         text = checks.run(lambda: self.brief_text(caller.name if caller else "default", brief_file))
+        route = None
         if text is not None:
             text = text.strip()
             for problem in self.brief_problems(text, brief_file):
                 checks.run(partial(self.refuse, problem))
             checks.notice = brief_notice(text)
+            route = checks.run(partial(route_brief, text, Path(brief_file).name.startswith(TRIAGE_BRIEF_PREFIX), backend))
         touches = checks.run(lambda: parse_touches(text)) if text is not None else None
         repo = str(target.repo)
         checks.run(lambda: self.refuse_cord(target.name))
         ready = checks.run(lambda: self.launch_credentials(target))
-        dispatch = checks.run(lambda: self.dispatch(target.name, repo, backend)) if ready is not None else None
+        dispatch = checks.run(lambda: self.dispatch(target.name, repo, route.backend)) if ready is not None and route is not None else None
         if dispatch is not None:
+            for note in dispatch.notices:
+                checks.notice = self.joined(checks.notice, note)
             checks.run(lambda: preflight(dispatch, self.backend_checks(brief_file, model, effort)))
             checks.run(lambda: pick_factory(dispatch, self.backends(caller.name if caller else "default", brief_file)))
         if dispatch is not None and dispatch.ignored_limits:
             checks.notice = self.joined(checks.notice, IGNORED_LIMIT_NOTICE.format(keys=" and ".join(dispatch.ignored_limits)))
         unit_card_found = self.launch_card(caller, target, brief_file, dispatch, checks, touches or ())
-        if check or show_prompt or text is None or dispatch is None:
+        if check or show_prompt or text is None or dispatch is None or route is None:
             report = checks.report()
+            if route is not None:
+                report.update(backend=route.backend, routing=route.line)
             if show_prompt and text is not None:
-                report["backend"] = dispatch.backend if dispatch is not None else None
+                report.setdefault("backend", None)
                 report.update(describe(text, repo))
             return report
         launcher = pick_factory(dispatch, self.backends(caller.name if caller else "default", brief_file))(dispatch)
@@ -437,7 +444,7 @@ class Kit:
         workdir = self.home / "checkouts" / f"{owner}__{name}" / f"launch-{int(self.now())}-{digest}"
         result = launcher.start(repo, prompt, workdir, model, effort)
         self.record_session(target, Path(brief_file).name.removesuffix(".md"), result.fields.get("session"))
-        out = {"repo": repo, "backend": dispatch.backend, "brief": digest, **result.fields}
+        out = {"repo": repo, "backend": dispatch.backend, "routing": route.line, "brief": digest, **result.fields}
         if checks.notice:
             out["notice"] = checks.notice
         if unit_card_found is not None:
@@ -460,7 +467,7 @@ class Kit:
     @staticmethod
     def launch_options(model: str | None, effort: str | None, backend: str | None = None) -> None:
         if backend is not None and backend != T3CODE_BACKEND:
-            raise Refused(f"--backend takes {T3CODE_BACKEND} only; the repository's .agents/dispatch.json names the default backend")
+            raise Refused(f"--backend takes {T3CODE_BACKEND} only, and only for a brief whose NEEDS-MAC-TEST line says yes; the line picks the backend")
         if model is not None and not SESSION_MODEL.match(model):
             raise Refused("--model takes opus, sonnet, haiku, fable, or a full claude- model name")
         if effort is not None and effort not in EFFORT_LEVELS:
@@ -612,15 +619,16 @@ class Kit:
         except ImportRefused as err:
             raise Refused(f"{err.code}: {err}") from None
 
-    def dispatch(self, bot: str, repo: str, backend: str | None = None) -> Dispatch:
+    def dispatch(self, bot: str, repo: str, backend: str) -> Dispatch:
         gh = Gh(self.home, bot, repo, self.run)
         default = gh.default_branch()
         if not default:
             raise Refused(f"cannot read the default branch of {repo}")
-        found = read_dispatch(gh.file_text(DISPATCH_FILE, default), default)
-        if backend is None:
+        found = replace(read_dispatch(gh.file_text(DISPATCH_FILE, default), default), backend=backend)
+        if backend != T3CODE_BACKEND:
             return found
-        return replace(found, backend=backend, t3code=with_mapped_project(found.t3code, repo, self.policy().t3code_projects))
+        section, note = held_t3code(found.t3code, repo, self.policy().t3code_projects)
+        return replace(found, t3code=section, notices=(*found.notices, *([note] if note else [])))
 
     def backend_checks(self, brief_file: str, model: str | None, effort: str | None) -> dict[str, BackendCheck]:
         return {
@@ -2533,7 +2541,7 @@ def parser() -> argparse.ArgumentParser:
     cmd.add_argument("--project")
     cmd.add_argument("--model")
     cmd.add_argument("--effort")
-    cmd.add_argument("--backend", help="t3code: launch this one unit on T3 Code on the owner's Mac, whatever the repository's dispatch.json names; a project bot only, for its own repository")
+    cmd.add_argument("--backend", help="t3code: launch this one unit on T3 Code on the owner's Mac, for a brief whose NEEDS-MAC-TEST line says yes; a project bot only, for its own repository")
     cmd.add_argument("--check", action="store_true", help="run every refusal launch would run, print them all, and start nothing")
     cmd.add_argument("--show-prompt", action="store_true", help="implies --check: print the first message a session gets and its size per component; starts and claims nothing")
     cmd = sub.add_parser("merge", allow_abbrev=False)

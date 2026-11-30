@@ -41,9 +41,10 @@ def parallel_units_scenario(run: Run) -> None:
     def add(unit: str, status: str = "ready", added: float = 5.0) -> str:
         return board.add_card(key(unit), unit, card_body(unit, GOAL, DECISIONS, added), BOT, status)
 
-    def launch(unit: str, touches: str | None = None, *flags: str) -> tuple[int, str, str]:
+    def launch(unit: str, touches: str | None = None, *flags: str, mac: bool = False) -> tuple[int, str, str]:
         line = f"TOUCHES: {touches}\n" if touches is not None else ""
-        return project("launch", "--brief-file", str(run.brief(f"{unit}.md", f"/faker-mode\nbuild {unit}\n{line}")), *flags)
+        routed = "NEEDS-MAC-TEST: yes e2e fixture\n" if mac else ""
+        return project("launch", "--brief-file", str(run.brief(f"{unit}.md", f"/faker-mode\nbuild {unit}\n{line}{routed}")), *flags)
 
     def claimed(result: tuple[int, str, str]) -> bool:
         return result[0] == 0 and json_of(result).get("card", {}).get("claim") == "claimed"
@@ -116,15 +117,15 @@ def parallel_units_scenario(run: Run) -> None:
              all(result[0] != 0 and "TOUCHES" in result[2] and "optional line" in result[2] for result in (*problems.values(), twice)), json.dumps({k: v[2].strip()[:70] for k, v in problems.items()}))
     finish(["o-b", "o-c", "o-d", "o-g"])
 
-    repository({"backend": "t3code", "max_in_flight": 1, "t3code": {"project": T3_PROJECT, "max_in_flight": 1}})
+    repository({"max_in_flight": 1, "t3code": {"project": T3_PROJECT, "max_in_flight": 1}})
     machine(per_project=2, t3code=4)
     threads = [f"t-{i}" for i in range(1, 6)]
     for name in threads:
         add(name)
-    started = [launch(name) for name in threads[:4]]
-    fifth = launch(threads[4])
+    started = [launch(name, mac=True) for name in threads[:4]]
+    fifth = launch(threads[4], mac=True)
     printed = [json_of(r) for r in started]
-    run.step("parallel units: with a dispatch.json that says t3code and max_in_flight 1, 4 T3 threads launch under the machine's cap of 4 and claim their cards marked Backend t3code, "
+    run.step("parallel units: with a dispatch.json that says max_in_flight 1 and yes briefs, 4 T3 threads launch under the machine's cap of 4 and claim their cards marked Backend t3code, "
              "and the 5th is refused naming 4 of 4",
              all(claimed(r) and p.get("backend") == "t3code" and p["call"]["tool"].endswith("t3_thread_launch") for r, p in zip(started, printed, strict=True))
              and all("Backend: t3code" in card(name)["body"] for name in threads[:4]) and fifth[0] != 0 and "4 of 4 T3 Code unit cards" in fifth[2]
@@ -144,13 +145,13 @@ def parallel_units_scenario(run: Run) -> None:
              owner_view.get("t3code_cap") == 4 and owner_view.get("running_t3code") == {PROJECT: 4} and owner_view.get("running_t3code_total") == 4 and owner_view.get("running") == {PROJECT: 2},
              json.dumps({k: owner_view.get(k) for k in owner_view if "t3" in k or "running" in k}))
     machine(per_project=2, t3code=2)
-    repository({"backend": "t3code", "t3code": {"project": T3_PROJECT}})
-    lower = launch(threads[4])
+    repository({"t3code": {"project": T3_PROJECT}})
+    lower = launch(threads[4], mac=True)
     run.step("parallel units: a machine cap lowered to 2 refuses the next T3 thread naming 4 of 2, and a cap left out is the default of 4",
              lower[0] != 0 and "4 of 2 T3 Code unit cards" in lower[2] and json_of(project("pickup", "status")).get("t3code_cap_source") == "machine", lower[2].strip()[:200])
     machine(per_project=2)
     run.step("parallel units: with the T3 line left out the cap is 4 from the default, and a fifth thread is refused", json_of(project("pickup", "status")).get("t3code_cap_source") == "default"
-             and "4 of 4 T3 Code unit cards" in launch(threads[4])[2], "default 4")
+             and "4 of 4 T3 Code unit cards" in launch(threads[4], mac=True)[2], "default 4")
     finish([*threads, "c-beside", "c-second"])
 
     repository({"forbidden_paths": ["infra/"]})
