@@ -1145,10 +1145,8 @@ def launch_scenario(run: Run) -> None:
              and "ACCEPTANCE, OWNER DECISIONS, CHANGES, NEEDS-MAC-TEST, VERIFY," in dispatch
              and all(re.search(r"^OWNER DECISIONS: none: \S", t, re.M) for t in templates), "")
     chief_handoff = "Owner decisions: <the owner's answers, or none: <why>>"
-    bootstrap = (HERMES / "skills" / "bootstrap" / "SKILL.md").read_text()
-    run.step("the brief's OWNER DECISIONS: none line, the chief's handoff line, and launch's check stay as inputs",
-             chief_handoff in chief and "then a line `Owner decisions: <the same text as --decisions>`" in chief
-             and re.search(r"^OWNER DECISIONS: none: \S", bootstrap, re.M) is not None, "")
+    run.step("the brief's OWNER DECISIONS: none line (the shipped templates), the chief's handoff line, and launch's check stay as inputs",
+             chief_handoff in chief and "then a line `Owner decisions: <the same text as --decisions>`" in chief, "")
     shipped = [path for path in [*HERMES.rglob("*"), HERMES.parent / "AGENTS.md"]
                if path.is_file() and path.suffix in {".md", ".py", ".sh", ".yaml", ".yml", ".json", ".txt"}
                and not {"e2e", "vendor", "__pycache__"} & set(path.relative_to(HERMES.parent).parts)]
@@ -1225,19 +1223,12 @@ def sessions_only_for_changes(run: Run) -> None:
     before = started()
     code, _, err = run.kit("launch", "--brief-file", str(run.brief("incident-main-7.md", triage, changes=False)))
     run.step("the triage template, filled in, starts a session by the incident- exemption and carries no CHANGES line", code == 0 and started() == before + 1 and "CHANGES:" not in triage, err.strip())
-    bootstrap_text = (HERMES / "skills" / "bootstrap" / "SKILL.md").read_text()
-    setup_brief = re.search(r"```text\n(/faker-mode\n\nSet up .*?)```", bootstrap_text, re.S)
-    before = started()
-    setup_text = re.sub(r"<[^>\n]+>", "x", setup_brief.group(1) if setup_brief else "")
-    code, _, err = run.kit("launch", "--project", "shop", "--brief-file", str(run.brief_for(BOOTSTRAP, "setup-shop.md", setup_text, changes=False)), bot=BOOTSTRAP)
-    run.step("the bootstrap skill's repository-setup brief starts a session and carries CHANGES: repository: the dispatch and agent setup files",
-             setup_brief is not None and code == 0 and started() == before + 1 and "CHANGES: repository: the dispatch and agent setup files" in setup_brief.group(1), err.strip())
 
     briefs = {path: path.read_text() for folder in (HERMES / "templates", HERMES / "skills") for path in folder.rglob("*.md")}
     undeclared = sorted(str(path.relative_to(HERMES)) for path, text in briefs.items()
                         if re.search(r"^OWNER DECISIONS:", text, re.M) and path.name != "triage-incident-brief.md" and not re.search(r"^CHANGES: repository: \S", text, re.M))
     run.step("every brief text shipped in hermes/templates and hermes/skills that has an OWNER DECISIONS line, except the triage brief, has a CHANGES: repository line",
-             len(briefs) >= 5 and not undeclared and sum(1 for text in briefs.values() if re.search(r"^OWNER DECISIONS:", text, re.M)) >= 3, ", ".join(undeclared))
+             len(briefs) >= 5 and not undeclared and sum(1 for text in briefs.values() if re.search(r"^OWNER DECISIONS:", text, re.M)) >= 2, ", ".join(undeclared))
     unrouted = sorted(str(path.relative_to(HERMES)) for path, text in briefs.items()
                       if re.search(r"^OWNER DECISIONS:", text, re.M) and path.name != "triage-incident-brief.md" and not re.search(r"^NEEDS-MAC-TEST: no \S", text, re.M))
     run.step("every brief text shipped in hermes/templates and hermes/skills with an OWNER DECISIONS line, except the triage brief, carries NEEDS-MAC-TEST: no <reason>",
@@ -2340,6 +2331,63 @@ def incident_scenario(run: Run) -> None:
     run.step("no alert token reached argv, a log, or a brief", not any(t in logs for t in secrets) and not any(t in text for t in secrets for text in briefs), "clean")
 
 
+def no_setup_pr_scenario(run: Run) -> None:
+    run.update_gh(lambda state: state["files"].clear())
+    before = run.gh_now()
+    calls_before = len(gh_calls(run))
+    code, _, err = run.kit("add-project", REPO, "--bot", BOT, "--project", "shop", bot=BOOTSTRAP)
+    after = run.gh_now()
+    calls = gh_calls(run)[calls_before:]
+    writes = [call for call in calls if any(verb in call for verb in ("POST", "PUT", "PATCH", "DELETE")) or call[:2] == ["label", "create"]]
+    repo_writes = [call for call in writes if any(part in arg for call in [call] for arg in call for part in ("/pulls", "/contents", "/git/", "/branches"))]
+    run.step("add-project on a repository with no .agents folder succeeds, opens no pull request and writes no file, ref or branch: the only GitHub writes are labels",
+             code == 0 and not repo_writes and all(call[:2] == ["label", "create"] for call in writes) and after["pulls"] == before["pulls"] and after["files"] == before["files"] == {},
+             err.strip() or json.dumps(repo_writes or writes)[:300])
+    brief = run.brief("no-agents-folder.md", "/faker-mode\n\nGOAL: fix the README typo.\nSCOPE: README.md only.\n")
+    launched, out, err = run.kit("launch", "--brief-file", str(brief))
+    status = run.kit("status")
+    run.step("launch and status work for that repository with no .agents folder",
+             launched == 0 and json.loads(out).get("session", "").startswith("https://claude.ai/code/session_") and status[0] == 0 and status[1].startswith("#1"),
+             f"{launched} {status[0]} {status[1][:200]} {status[2][:200]}")
+    head = sha("e")
+    run.update_gh(lambda state: state["check_runs"].__setitem__(head, [{"id": 7, "name": "build", "status": "completed", "conclusion": "failure"}]))
+    run.fetch_api, run.fetch_url = lambda _url, _headers: [], lambda _url: 200
+    run.clock += 600
+    code, out, err = run.kit("incidents")
+    found = json.loads(out) if code == 0 else {}
+    run.step("incidents works with no .agents folder: the default branch's checks are polled and a red head is an incident",
+             code == 0 and [n["key"] for n in found["new"]] == ["main"] and found["stop_the_line"] is False, err.strip() or out.strip()[:200])
+
+    repo_file = {"incidents": {"main_checks": False, "health": [{"name": "site", "url": "https://shop.example.com/health"}]}}
+    seen: list[str] = []
+    run.fetch_url = lambda url: (seen.append(url), 200)[1]
+    run.update_gh(lambda state: state["files"].__setitem__(".agents/dispatch.json", json.dumps(repo_file)))
+    run.clock += 600
+    code, out, err = run.kit("incidents")
+    run.step("a repository that still holds .agents/dispatch.json keeps its incident settings as the fallback",
+             code == 0 and seen == ["https://shop.example.com/health"] and json.loads(out)["new"] == [], err.strip() or out.strip()[:200])
+    guard_path = run.team / "guard.yaml"
+    kept = guard_path.read_text()
+    guard_path.write_text(kept.replace("trusted_authors:", f"incident_settings:\n  Acme/Shop: {json.dumps({'main_checks': True, 'andon_on_red': True})}\ntrusted_authors:", 1))
+    run.update_gh(lambda state: state["files"].__setitem__(".agents/dispatch.json", "{not json"))
+    seen.clear()
+    reads_before = run.gh_log.read_text().count("dispatch.json")
+    run.clock += 600
+    code, out, err = run.kit("incidents")
+    held = json.loads(out) if code == 0 else {}
+    run.step("the machine's incident_settings win over the repository file, which is then not read: its health URL is not polled and a broken file refuses nothing",
+             code == 0 and not seen and held["stop_the_line"] is True and [n["key"] for n in held["new"]] == ["main"]
+             and run.gh_log.read_text().count("dispatch.json") == reads_before, err.strip() or out.strip()[:200])
+    guard_path.write_text(kept.replace("trusted_authors:", 'incident_settings:\n  acme/shop: {main_checks: "yes"}\ntrusted_authors:', 1))
+    code, _, err = run.kit("incidents")
+    skill_files = (("bootstrap", "skills/bootstrap/SKILL.md"), ("setup-hermes-project", "../plugins/trust-ladder/skills/setup-hermes-project/SKILL.md"))
+    shipped = {name: (HERMES / path).read_text() for name, path in skill_files}
+    setup_pr_text = re.compile(r"Open exactly one pull request|opens the repository's setup|setup brief|setup session|Write `\.agents/dispatch\.json`|setup-\<project\>")
+    run.step("no shipped setup skill tells a bot to open a setup pull request, write the repository's dispatch.json, or launch a setup session",
+             not any(setup_pr_text.search(text) for text in shipped.values()), ", ".join(name for name, text in shipped.items() if setup_pr_text.search(text)))
+    run.step("a machine incident_settings value that is not valid is refused naming guard.yaml, not the repository file", code == 1 and "guard.yaml incident_settings" in err, err.strip())
+
+
 def issues_scenario(run: Run) -> None:
     def bug(number: int, state: str = "open", pull: bool = False) -> dict:
         row = {"number": number, "state": state, "labels": ["faker:fix"], "title": f"TITLE-{number}-SECRET", "body": f"BODY-{number}-SECRET"}
@@ -2966,6 +3014,21 @@ def provider_scenario(run: Run, work: Path) -> None:
         machine.write_text(PROVIDER_MACHINE.replace(total_line, total_line + "  t3code_projects:\n" + block))
         refused_maps.append((label, kit("install", "--config", str(machine)).returncode != 0 and guard_before.read_bytes() == kept_guard))
     run.step("install --config refuses a malformed t3code_projects and leaves guard.yaml as it was", all(good for _, good in refused_maps), json.dumps(refused_maps))
+    held = {"Acme/Shop": {"main_checks": False, "health": [{"name": "site", "url": "https://shop.example.com/health"}], "andon_on_red": True}}
+    guard_before.write_bytes(kept_guard)
+    machine.write_text(PROVIDER_MACHINE.replace(total_line, total_line + "  incident_settings:\n" + "".join(f"    {r}: {json.dumps(v)}\n" for r, v in held.items())))
+    stored = kit("install", "--config", str(machine))
+    machine.write_text(PROVIDER_MACHINE.replace(total_line, total_line + "  incident_settings:\n    acme/shop: {main_checks: false}\n"))
+    replaced = kit("install", "--config", str(machine))
+    run.step("install --config writes the machine's incident_settings into guard.yaml (repository keys lowercased), a later config replaces the block, and the guard policy still loads",
+             stored.returncode == 0 and replaced.returncode == 0 and yaml.safe_load(guard_before.read_text()).get("incident_settings") == {"acme/shop": {"main_checks": False}}
+             and len(re.findall(r"^incident_settings:", guard_before.read_text(), re.M)) == 1, stored.stderr.strip()[-200:] or replaced.stderr.strip()[-200:])
+    bad_incidents = []
+    for label, block in (("a key the kit does not know", "    acme/shop: {cadence: 5}\n"), ("a repository that is not OWNER/REPO", "    shop: {main_checks: true}\n"), ("a list", "    - acme/shop\n")):
+        guard_before.write_bytes(kept_guard)
+        machine.write_text(PROVIDER_MACHINE.replace(total_line, total_line + "  incident_settings:\n" + block))
+        bad_incidents.append((label, kit("install", "--config", str(machine)).returncode != 0 and guard_before.read_bytes() == kept_guard))
+    run.step("install --config refuses a malformed incident_settings and leaves guard.yaml as it was", all(good for _, good in bad_incidents), json.dumps(bad_incidents))
     bounds = []
     for label, line, ok in (("a total of 1000", "  max_in_flight_total: 1000\n", True), ("a total of 1001", "  max_in_flight_total: 1001\n", False),
                             ("a per-project value of 0", total_line + "  max_in_flight_per_project: 0\n", False),
@@ -4645,6 +4708,7 @@ SCENARIOS: dict[str, Callable[[Ctx], None]] = {
     "merge": lambda c: merge_scenario(c.run()),
     "pr-label": lambda c: pr_label_scenario(c.run()),
     "incident": lambda c: incident_scenario(c.run()),
+    "no-setup-pr": lambda c: no_setup_pr_scenario(c.run()),
     "issues": lambda c: issues_scenario(c.run()),
     "trust": lambda c: trust_scenario(c.run()),
     "loop": lambda c: loop_scenario(c.run()),

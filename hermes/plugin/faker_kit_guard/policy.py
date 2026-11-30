@@ -188,6 +188,7 @@ class Policy:
     max_in_flight_t3code: int | None = None
     alert_hosts: frozenset[str] = frozenset()
     t3code_projects: dict[str, str] = field(default_factory=dict)
+    incident_settings: dict[str, dict[str, object]] = field(default_factory=dict)
     bots: dict[str, Bot] = field(default_factory=dict)
     home: Path = field(default_factory=faker_kit_home)
 
@@ -297,6 +298,24 @@ def parse_t3code_projects(value: object) -> dict[str, str]:
     return found
 
 
+INCIDENT_SETTING_KEYS = frozenset({"main_checks", "health", "sources", "andon_on_red"})
+
+
+def parse_incident_settings(value: object) -> dict[str, dict[str, object]]:
+    if value is None:
+        return {}
+    found: dict[str, dict[str, object]] = {}
+    if isinstance(value, dict):
+        for repo, section in value.items():
+            if isinstance(repo, str) and REPO.match(repo) and isinstance(section, dict) and set(section) <= INCIDENT_SETTING_KEYS:
+                found[repo.lower()] = {str(k): v for k, v in section.items()}
+                continue
+            break
+        else:
+            return found
+    raise PolicyError("guard.yaml incident_settings must map OWNER/REPO to main_checks, health, sources, and andon_on_red")
+
+
 def parse_policy(data: object, bots: object = None, home: Path | None = None) -> Policy:
     if not isinstance(data, dict) or data.get("version") != GUARD_VERSION:
         raise PolicyError("guard.yaml must be a mapping with version: 2")
@@ -324,6 +343,7 @@ def parse_policy(data: object, bots: object = None, home: Path | None = None) ->
         ask_owner=ask_owner,
         alert_hosts=parse_alert_hosts(data.get("alert_hosts")),
         t3code_projects=parse_t3code_projects(data.get("t3code_projects")),
+        incident_settings=parse_incident_settings(data.get("incident_settings")),
         bots=parsed_bots,
         home=home or faker_kit_home(),
     )
