@@ -21,8 +21,15 @@ max_in_flight_per_project: 50
 # t3code_projects:
 #   OWNER/REPO: <T3 project id>
 
+# Incident settings for `faker-kit incidents`, by repository (OWNER/REPO): main_checks, health, sources,
+# andon_on_red. They live here, never in the repository, and win over an `incidents` section in the
+# repository's own .agents/dispatch.json, which is read only when this names no entry for the repository.
+# `faker-kit install --config` writes this from the machine file's guard section.
+# incident_settings:
+#   OWNER/REPO: {main_checks: true, health: [{name: api, url: "https://api.example.com/health"}], andon_on_red: false}
+
 # GitHub logins that count as the owner: the account the coding agent posts as (for Claude Code
-# on the web, usually the owner). A repository's setup brief writes them into its trusted_dispatchers.
+# on the web, usually the owner).
 trusted_authors:
   - OWNER-LOGIN
 
@@ -38,7 +45,7 @@ trusted_authors:
 # changes the guard's own questions.
 ask_owner: true
 
-# Hosts an incident alert source in a repository's .agents/dispatch.json may send its token to, besides
+# Hosts an incident alert source in incident_settings (or a repository's .agents/dispatch.json) may send its token to, besides
 # the defaults (sentry.io, api.pagerduty.com, and Datadog's own API hosts). Grafana and self-hosted
 # Sentry need their host listed here. Only the owner edits this file; a merged dispatch.json change
 # cannot add a host. Bare host names, no scheme or path.

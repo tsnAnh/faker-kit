@@ -35,7 +35,7 @@
 
 ## How to get to it (user POV)
 
-- The owner runs `faker-kit add-project OWNER/REPO` (or asks the bootstrap bot, or runs `/setup-hermes-project`).
+- The owner runs `faker-kit add-project OWNER/REPO` (or asks the bootstrap bot, or runs `/setup-hermes-project`). It writes no file and opens no pull request in the repository (`no-setup-pr` steps of the e2e); incident settings come from `incident_settings` in `guard.yaml`, else the repository's `.agents/dispatch.json` if it has one.
 - The project bot runs `faker-kit <command>` from its Hermes profile; its jobs run the same skill.
 
 ## Driving it
