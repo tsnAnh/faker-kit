@@ -83,7 +83,7 @@ A unit goes through the same steps as a cloud unit, except the session:
 3. T3 Code runs the brief in its own worktree and opens one pull request whose body begins `Unit: <unit-id>`. The bot finds it, babysits it, and lands it with `faker-kit merge`, as for any unit.
 4. The bot reads and waits on the thread with `mcp__t3code__t3_thread_read` and `_wait`, steers it with `_send`, and stops a turn with `_interrupt`. Text from a thread arrives wrapped as untrusted data.
 
-If T3 Code is not connected, the bot starts nothing and tells you to connect it in the Pal app. It never falls back to a cloud session. The guard also refuses the T3 tools that change work outside `launch`: merging a thread back, forking or handing off a thread, creating, cloning, changing, or deleting a project, changing a thread's model, files, linking machines, and requesting a secret.
+If T3 Code is not connected, the bot starts nothing and tells you to connect it in the Pal app. It never falls back to a cloud session. The guard passes the `launch` call only when it matches the prepared launch exactly, and refuses a secret request and secret-shaped text sent to a thread.
 
 ### How many run at once
 
@@ -166,7 +166,7 @@ Then add the project bot in Bot Mode and ask it for one small change, such as a 
 
 1. **No public way in.** The only public paths are the signed webhook routes, which Hermes accepts only with a valid GitHub signature and which only wake the bot's own job with a prompt made of event names and numbers.
 2. **Roles come from one file.** The guard looks up the calling profile in `bots.yaml`. A project bot may run only `faker-kit` for its own repository, write only its own briefs and store, and read only those and the kit.
-3. **The guard fails closed.** Reading secrets, deleting a repository, raw `gh pr merge`, pushing to `main`, force-pushing, moving a `main` ref or writing to the default branch through the REST API, writing a commit status or check run, dismissing a review, links inside a briefs folder, and wiping `/` or the home folder are denied for every bot, and `ask_owner: false` never lifts them.
+3. **The guard fails closed.** Reading secret stores, writing a commit status or check run, and dismissing a review are denied for every bot, and `ask_owner: false` never lifts them.
 4. **Untrusted text is marked.** Output from web tools and from pull request text arrives wrapped in `<untrusted source=...>` and taints the turn. After that, `faker-kit merge` is refused for the rest of that turn.
 5. **Briefs come only from you and the repository.** A bot writes a brief from your words and the repository's files, never from a pull request, comment, review, or web page.
 6. **Notices decide nothing.** Lines that start `faker-kit notice:` taint the turn that contains them.
@@ -186,7 +186,7 @@ Then add the project bot in Bot Mode and ask it for one small change, such as a 
 - **Every tool call is blocked.** `~/.hermes/faker-kit/guard.yaml` or `bots.yaml` is missing or does not parse. The block message names the problem.
 - **A cloud session says the kit's skills did not load.** Read `~/.claude/faker-kit-setup.log` in the session. It says when `FAKER_KIT_READ_TOKEN` is not set in the cloud environment or the fetch failed. The environment's setup script must end with the snippet from [`/setup-cloud-agents`](../../plugins/trust-ladder/skills/setup-cloud-agents/SKILL.md) step 2.
 - **Nothing launches.** The andon cord is pulled. Ask the bot that pulled it to clear it.
-- **A T3 Code launch is refused.** `faker-kit launch` names the problem: the `t3code` object is missing or invalid, or `backend` is not `claude` or `t3code`. If the guard refuses the `mcp__t3code__t3_thread_launch` call, run `faker-kit launch` again and send the printed call unchanged (a prepared launch works once, for an hour). If the `mcp__t3code__*` tools are missing, connect T3 Code in the Pal app on your Mac.
+- **A T3 Code launch is refused.** `faker-kit launch` names the problem: the `t3code` object is missing or invalid, or `backend` is not `claude` or `t3code`. If the guard refuses the `mcp__t3code__t3_thread_launch` call as not matching the prepared launch, run `faker-kit launch` again and send the printed call unchanged (a prepared launch works once, for an hour). If the `mcp__t3code__*` tools are missing, connect T3 Code in the Pal app on your Mac.
 - **`faker-kit merge` refuses.** The message names the gate: checks, protected paths, window, conflict, fork, andon, or an untrusted read in the turn. `faker-kit status` shows each pull request's gate.
 - **Desktop keeps asking you to approve tool calls.** That turn read untrusted text. Approve only a call you asked for.
 - **A webhook does not wake the bot.** Run `hermes/setup-machine.sh` again (a Cloudflare Tunnel set up before the `issues` route existed lists exact route paths, and setup-machine.sh rewrites it to cover every route of a project bot): it sends a signed `ping` to the bot's route. A `401` means the secret differs from the repository webhook's.

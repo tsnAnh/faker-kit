@@ -168,10 +168,11 @@ UPDATED_AT = re.compile(r"\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z")
 LOOP_ACTIONS = {"chief": ("show", "set", "digest", "migrate", "reconcile", "backfill", "close", "check", "align", "title"),
                 "project": ("show", "set", "migrate", "unit", "reconcile", "ready", "backfill", "close", "check", "title")}
 ROLE_COMMANDS = {
-    "project": {"launch", "merge", "status", "andon", "incidents", "issues", "loop", "news", "session", "pickup"},
+    "project": {"launch", "merge", "status", "andon", "incidents", "issues", "loop", "news", "session", "pickup", "host"},
     "bootstrap": {"add-project", "launch", "status", "andon", "refresh", "import"},
-    "chief": {"status", "handoff", "loop", "add-project", "merge", "refresh", "pickup"},
+    "chief": {"status", "handoff", "loop", "add-project", "merge", "refresh", "pickup", "host"},
 }
+HOST_BOT_ROLES = ("chief", "project")
 OWNER_ONLY = {"install", "runner", "projects", "host"}
 SECRET_COMMANDS = {"install", "projects", "host"}
 HOST_LOCK = "host-update.lock"
@@ -2306,7 +2307,9 @@ def run_runner(args: argparse.Namespace) -> object:
 
 
 def run_command(args: argparse.Namespace, kit: Kit, who: str, stdin: IO[bytes]) -> object:
-    if args.command in SECRET_COMMANDS or (args.command == "runner" and args.step != "slot"):
+    if args.command == "host" and who != "default" and kit.policy().bot(who).role in HOST_BOT_ROLES:
+        pass
+    elif args.command in SECRET_COMMANDS or (args.command == "runner" and args.step != "slot"):
         if kit.authorize_owner(who, args.secret_stdin, stdin):
             who = "default"
     elif args.command in OWNER_ONLY and who != "default":

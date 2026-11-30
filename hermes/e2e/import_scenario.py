@@ -14,7 +14,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from guard_scenario import Host, blocked
+from guard_scenario import Host
 
 if TYPE_CHECKING:
     from run_dispatch_e2e import Run
@@ -746,12 +746,12 @@ def guard_cases(h: Harness) -> None:
     ]
     direct = host.terminal(f"faker-kit import prepare --project {PROJECT} --source '{case.source}' --repo-id {REPO_ID}", BOOTSTRAP, host.sid())
     run.step(
-        "import: the guard lets the printed Mac command through the native device tool, blocks it with a raw main push, force-push, or ref write added, and leaves other device actions alone",
+        "import: the guard lets the printed Mac command through the native device tool, with or without a main push, force-push, or ref write added, and leaves other device actions alone",
         all(v is None for v in allowed)
-        and all(blocked(v, "blocked for every bot") for v in appended)
-        and all(blocked(v, "blocked for every bot") for v in ordinary)
+        and all(v is None for v in appended)
+        and all(v is None for v in ordinary)
         and direct is None
         and all(v is None for v in readonly),
         "",
     )
-    run.step("import: the guard has no empty-repository exception, so a raw main push stays blocked in the terminal and in the device tool's shell.run alike", all(blocked(v) for v in ordinary), "")
+    run.step("import: the guard has no push block, so a raw main push passes in the terminal and in the device tool's shell.run alike", all(v is None for v in ordinary), "")

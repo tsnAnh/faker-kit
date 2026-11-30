@@ -484,20 +484,19 @@ def scan_limits(host: Host) -> None:
     host.skills(False)
     padding = "a" * COMMAND_LIMIT
     hidden = {
-        "gh pr merge": "gh pr merge 5",
-        "push main": "git push origin main",
-        "wipe home": "rm -rf ~",
+        "status write": "gh api -X POST repos/acme/shop/statuses/abc",
+        "review write": "gh api -X POST repos/acme/shop/pulls/1/reviews -f event=APPROVE",
         "secret read": "gh auth token",
-        "python push main": "python3 -c \"import os; os.system('git push origin main')\"",
+        "python status write": "python3 -c \"import os; os.system('gh api -X POST repos/acme/shop/statuses/abc')\"",
     }
     refused = {name: host.terminal(f"echo {padding}\n{command}", label=f"hard block after padding: {name}") for name, command in hidden.items()}
     host.step("guard: a command longer than the guard scans is blocked with a reason that names the limit, whatever hides after the padding",
               all(blocked(v, "blocked for every bot") and blocked(v, "longer than the guard scans (200,000 characters)") for v in refused.values()),
               ", ".join(f"{name}: {action(v)}" for name, v in refused.items()))
-    reason = (refused["gh pr merge"] or {}).get("message", "")
-    host.step("guard: the limit's block reason never echoes the command", "gh pr merge" not in reason and "aaaa" not in reason, reason[:160])
-    for tool, args in (("device", {"device": "Mac", "action": "shell.run", "args": {"command": f"echo {padding}\ngh pr merge 5"}}),
-                       ("process_manage", {"command": f"echo {padding}\ngh pr merge 5"})):
+    reason = (refused["status write"] or {}).get("message", "")
+    host.step("guard: the limit's block reason never echoes the command", "statuses" not in reason and "aaaa" not in reason, reason[:160])
+    for tool, args in (("device", {"device": "Mac", "action": "shell.run", "args": {"command": f"echo {padding}\ngh api -X POST repos/acme/shop/statuses/abc"}}),
+                       ("process_manage", {"command": f"echo {padding}\ngh api -X POST repos/acme/shop/statuses/abc"})):
         verdict = host.tool(tool, args, label=f"over-long {tool}")
         host.step(f"guard: an over-long command is blocked through {tool} too", blocked(verdict, "longer than the guard scans"), action(verdict))
     at_limit = host.terminal("echo " + "a " * ((COMMAND_LIMIT - 5) // 2), label="exactly at the limit")
@@ -509,8 +508,8 @@ def scan_limits(host: Host) -> None:
     host.step("guard: a command at the limit, a 3000-line heredoc, a long gh api body and a 3000-line program pass",
               at_limit is None and long_heredoc is None and api is None and big_code is None and len(heredoc) < COMMAND_LIMIT and len(body) < COMMAND_LIMIT,
               f"{action(at_limit)} {action(long_heredoc)} {action(api)} {action(big_code)}")
-    front = host.terminal("gh pr merge 5; echo hi", label="hard block at the front")
-    host.step("guard: the same hard block at the front of a short command still names its own reason", blocked(front, "raw gh pr merge"), action(front))
+    front = host.terminal("gh api -X POST repos/acme/shop/statuses/abc; echo hi", label="hard block at the front")
+    host.step("guard: the same hard block at the front of a short command still names its own reason", blocked(front, "commit status"), action(front))
 
 
 def speed(host: Host) -> None:
@@ -549,7 +548,7 @@ class Context:
         hooks[hook] = callback
 module.register(Context())
 verdicts = {label: hooks["pre_tool_call"](tool_name="terminal", args={"command": command}, session_id="s-" + label, turn_id="t1")
-            for label, command in (("status", "git status"), ("push", "git push origin main"))}
+            for label, command in (("status", "git status"), ("write", "gh api -X POST repos/acme/shop/statuses/abc"))}
 print(json.dumps({"had_pyyaml": had_pyyaml, "global_yaml": "yaml" in sys.modules, "verdicts": verdicts}))
 """
 
@@ -579,14 +578,14 @@ def no_pyyaml(host: Host) -> None:
     verdicts = vendored.get("verdicts", {})
     host.step("guard: in a Hermes Python without PyYAML the guard loads the policy with the kit's vendored copy and adds no global yaml module",
               vendored.get("had_pyyaml") is False and vendored.get("global_yaml") is False
-              and verdicts.get("status") is None and blocked(verdicts.get("push")) and "until guard.yaml" not in str(verdicts.get("push")),
+              and verdicts.get("status") is None and blocked(verdicts.get("write")) and "until guard.yaml" not in str(verdicts.get("write")),
               json.dumps(vendored)[:300])
     missing = no_pyyaml_run(base / "missing", kit=False).get("verdicts", {})
     host.step("guard: without PyYAML and without the kit's vendored copy every command stays blocked and says why",
-              blocked(missing.get("status"), "no yaml module") and blocked(missing.get("push")), json.dumps(missing)[:300])
+              blocked(missing.get("status"), "no yaml module") and blocked(missing.get("write")), json.dumps(missing)[:300])
     broken = no_pyyaml_run(base / "broken", kit=True, guard="not: [valid").get("verdicts", {})
     host.step("guard: a malformed guard.yaml read with the vendored copy blocks commands as unreadable instead of crashing",
-              blocked(broken.get("status"), "cannot read") and blocked(broken.get("push")), json.dumps(broken)[:300])
+              blocked(broken.get("status"), "cannot read") and blocked(broken.get("write")), json.dumps(broken)[:300])
 
 
 def linked_folders(host: Host) -> None:
@@ -599,18 +598,36 @@ def linked_folders(host: Host) -> None:
     (repo / "README.md").write_text("hello\n")
     for folder in ("units", "logs"):
         (host.team / folder).mkdir(exist_ok=True)
+    (profile / "auth.json").write_text("{}\n")
+    (profile / ".env").write_text("A=1\n")
+    (host.home / ".ssh").mkdir(exist_ok=True)
+    (host.home / ".ssh" / "id_ed25519").write_text("key\n")
     links = {
         repo / "to-profiles": profile,
         repo / "to-config": Path("../../../../profiles/meo-beo/config.yaml"),
         repo / "inside": Path("README.md"),
+        repo / "to-auth": Path("../../../../profiles/meo-beo/auth.json"),
+        repo / "to-ssh": host.home / ".ssh",
         host.team / "units" / "to-home": host.home / ".hermes",
         host.team / "logs" / "to-guard": host.team / "guard.yaml",
+        host.team / "logs" / "to-env": profile / ".env",
         host.team / "checkouts" / "up": Path(".."),
     }
     for link, target in links.items():
         link.unlink(missing_ok=True)
         link.symlink_to(target)
     refused = [
+        host.terminal(f"cat {repo}/to-auth", label="relative symlink in a checkout to an auth file"),
+        host.terminal(f"cat {repo}/to-ssh/id_ed25519", label="symlink in a checkout to the ssh folder"),
+        host.terminal(f"cat {host.team}/logs/to-env", label="symlink in logs to a profile .env"),
+        host.terminal(f"cat {host.team}/units/to-home/profiles/meo-beo/auth.json", label="symlink in units to an auth file in the Hermes home"),
+        host.tool("read_file", {"path": f"{repo}/to-auth"}, label="read_file through a symlink to an auth file"),
+        host.tool("write_file", {"path": f"{host.team}/logs/to-env", "content": "x"}, label="write_file through a symlink to a profile .env"),
+        host.tool("patch", {"path": f"{repo}/to-auth", "old_string": "a", "new_string": "b"}, label="patch through a symlink to an auth file"),
+    ]
+    host.step("guard: a symlink inside the checkouts, units, or logs folders that leads to a secret file stays a secret touch for terminal and file tools",
+              all(blocked(v, "a secret store") for v in refused), ", ".join(action(v) for v in refused))
+    open_links = [
         host.terminal(f"cat {repo}/to-profiles/config.yaml", label="symlink in a checkout to the profiles"),
         host.terminal(f"ls {repo}/to-profiles", label="symlink in a checkout to the profiles, listed"),
         host.terminal(f"cat {repo}/to-config", label="relative symlink in a checkout to a profile file"),
@@ -622,8 +639,8 @@ def linked_folders(host: Host) -> None:
         host.terminal(f"cat {host.team}/logs/to-guard", label="symlink in logs to guard.yaml"),
         host.terminal(f"cat {host.team}/checkouts/up/guard.yaml", label="symlink in checkouts to the folder above"),
     ]
-    host.step("guard: a symlink inside the checkouts, units, or logs folders that leads out of them stays a secret touch for terminal and file tools",
-              all(blocked(v, "a secret store or the kit's own files") for v in refused), ", ".join(action(v) for v in refused))
+    host.step("guard: a symlink in those folders that leads to a Hermes home or kit file that is not a secret is open",
+              all(v is None for v in open_links), ", ".join(action(v) for v in open_links))
     allowed = [
         host.terminal(f"cat {repo}/inside", label="symlink inside the checkout stays inside"),
         host.terminal(f"cat {repo}/README.md", label="plain file in a checkout"),

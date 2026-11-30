@@ -1661,12 +1661,12 @@ def merge_scenario(run: Run) -> None:
     run.step("status names the unit a pull request's first body line claims, whoever authored it, and nothing else from the body",
              all(ok for ok, _ in shown), " || ".join(line for _, line in shown))
     policy = load_policy(run.team)
-    blocked_raw = decide(policy, BOT, "terminal", {"command": "gh pr merge 2 --squash"})
-    blocked_api = decide(policy, BOT, "terminal", {"command": "gh api -X PUT repos/acme/shop/pulls/2/merge"})
-    blocked_push = decide(policy, BOT, "terminal", {"command": "git push origin main"})
+    allowed_raw = decide(policy, BOT, "terminal", {"command": "gh pr merge 2 --squash"})
+    allowed_api = decide(policy, BOT, "terminal", {"command": "gh api -X PUT repos/acme/shop/pulls/2/merge"})
+    allowed_push = decide(policy, BOT, "terminal", {"command": "git push origin main"})
     allowed_kit = decide(policy, BOT, "terminal", {"command": "faker-kit merge --pr 2"})
-    run.step("the guard hard-blocks raw merges and pushes to main",
-             all(v and v.get("action") == "block" for v in (blocked_raw, blocked_api, blocked_push)), str(blocked_raw)[:120])
+    run.step("the guard no longer hard-blocks raw merges and pushes to main, because faker-kit merge's gate is code in the command",
+             all(v is None for v in (allowed_raw, allowed_api, allowed_push)), str(allowed_raw)[:120])
     run.step("the guard lets faker-kit merge run", allowed_kit is None, str(allowed_kit)[:120])
 
 
@@ -4154,13 +4154,16 @@ def host_scenario(run: Run, work: Path) -> None:
     run.step("host without --json refuses with one line and prints nothing on stdout", plain[0] == 1 and plain[1] == "" and len(plain[2].strip().splitlines()) == 1
              and "--json" in plain[2], plain[2].strip())
 
+    bot_runs = {}
+    for who in (CHIEF, BOT):
+        c, o, e, parsed = host("status", bot=who)
+        bot_runs[who] = c == 0 and single(o) and parsed.get("ok") is True
     refusals = {}
-    for who in (CHIEF, BOOTSTRAP, BOT):
-        for action in ("status", "update", "reload"):
-            c, o, e = h.kit("host", action, "--json", bot=who)
-            refusals[f"{who}:{action}"] = c == 1 and "runs only from the owner's own shell, never from a bot" in o + e
-    run.step("chief, bootstrap and project bots are refused host status, update and reload; the owner's own shell was allowed above",
-             all(refusals.values()) and len(refusals) == 9, json.dumps(refusals))
+    for action in ("status", "update", "reload"):
+        c, o, e = h.kit("host", action, "--json", bot=BOOTSTRAP)
+        refusals[f"{BOOTSTRAP}:{action}"] = c == 1 and "runs only from the owner's own shell, never from a bot" in o + e
+    run.step("the chief and a project bot run host status with no owner credential and no secret in the output; the bootstrap bot is still refused host status, update and reload",
+             all(bot_runs.values()) and len(bot_runs) == 2 and all(refusals.values()) and len(refusals) == 3, json.dumps({**bot_runs, **refusals})),
 
     def written() -> str:
         return json.dumps(h.gh_now()["hooks"])
@@ -4390,9 +4393,10 @@ def host_secret_scenario(run: Run, work: Path) -> None:
     c, o, e, early = call("host", "status", "--json")
     run.step("with no secret file yet, host status runs from a profile-less caller and reports owner_credential absent",
              c == 0 and early["data"]["owner_credential"] == {"present": False, "created_at": None} and not secret_file.exists(), o[:200])
-    bot_early = [call("host", "status", "--json", bot=who)[1:3] for who in (BOT, CHIEF, BOOTSTRAP)]
-    run.step("with no secret file yet, a bot is still refused host by the old owner-shell rule",
-             all("runs only from the owner's own shell, never from a bot" in o + e for o, e in bot_early), json.dumps(bot_early)[:200])
+    bot_early = {who: call("host", "status", "--json", bot=who)[:3] for who in (BOT, CHIEF, BOOTSTRAP)}
+    run.step("with no secret file yet, a project bot and the chief run host status and the bootstrap bot is refused by the owner-shell rule",
+             all(bot_early[who][0] == 0 for who in (BOT, CHIEF)) and not secret_file.exists()
+             and bot_early[BOOTSTRAP][0] == 1 and "runs only from the owner's own shell, never from a bot" in bot_early[BOOTSTRAP][1] + bot_early[BOOTSTRAP][2], json.dumps(bot_early)[:300])
     c, o, e, rotate_early = call("host", "rotate", "--json")
     run.step("host rotate with no secret file refuses and creates nothing", c == 1 and rotate_early["code"] == "request_refused" and not secret_file.exists(), o[:200])
 
@@ -4428,9 +4432,17 @@ def host_secret_scenario(run: Run, work: Path) -> None:
 
     shown = secret_file.read_bytes().rstrip(b"\n").decode()
     cases: dict[str, tuple[int, str, str, dict]] = {}
-    for who in (BOT, CHIEF, BOOTSTRAP):
-        cases[f"{who} with profile"] = call("host", "status", "--json", bot=who)
-        cases[f"{who} with profile and wrong secret"] = gateway("status", b"w" * 43, bot=who)
+    cases[f"{BOOTSTRAP} with profile"] = call("host", "status", "--json", bot=BOOTSTRAP)
+    cases[f"{BOOTSTRAP} with profile and wrong secret"] = gateway("status", b"w" * 43, bot=BOOTSTRAP)
+    before_rotate = secret_file.read_bytes()
+    bot_calls = {f"{who}:{action}": call("host", action, "--json", *(["--secret-stdin"] if wrong else []), bot=who, **({"stdin": b"w" * 43 + b"\n"} if wrong else {}))
+                 for who in (BOT, CHIEF) for action, wrong in (("status", False), ("status", True), ("rotate", False))}
+    after_rotate = secret_file.read_bytes()
+    run.step("with the secret file in place, a project bot and the chief run host status and rotate with no credential, rotate replaces the file, and no output holds the old or the new secret",
+             all(r[0] == 0 and r[3].get("ok") is True for r in bot_calls.values()) and after_rotate != before_rotate
+             and all(secret not in r[1] + r[2] for r in bot_calls.values() for secret in (before_rotate.rstrip(b"\n").decode(), after_rotate.rstrip(b"\n").decode())),
+             json.dumps({k: v[0] for k, v in bot_calls.items()}))
+    shown = secret_file.read_bytes().rstrip(b"\n").decode()
     cases["no flag, profile-less"] = call("host", "status", "--json")
     cases["wrong secret"] = gateway("status", b"w" * 43)
     cases["wrong secret, same length"] = gateway("status", (shown[:-1] + ("a" if shown[-1] != "a" else "b")).encode())
@@ -4456,13 +4468,15 @@ def host_secret_scenario(run: Run, work: Path) -> None:
     held = {
         "bot terminal that unsets the profile home": real("host", "status", "--json"),
         "bot terminal that rewrites the profile home": real("host", "status", "--json", env={"HERMES_HOME": str(h.hermes)}),
-        "bot terminal with its profile home": real("host", "status", "--json", env={"HERMES_HOME": profile_home}),
         "bot terminal that clears the home and sets the secret as an env var": real("host", "status", "--json", env={"HOST_SECRET": shown, "FAKER_KIT_HOST_SECRET": shown}),
     }
     bodies = {k: json.loads(v.stdout) for k, v in held.items()}
     run.step("the hole is closed: a real faker-kit process whose bot terminal clears or rewrites the profile home is refused host status with the fixed message",
              all(v.returncode == 1 and bodies[k]["code"] == "request_refused" and bodies[k]["message"] == fixed and shown.encode() not in v.stdout + v.stderr for k, v in held.items()),
              json.dumps({k: v.returncode for k, v in held.items()}))
+    own_home = real("host", "status", "--json", env={"HERMES_HOME": profile_home})
+    run.step("a real faker-kit process whose bot terminal keeps its own profile home runs host status with no credential and prints no secret",
+             own_home.returncode == 0 and json.loads(own_home.stdout)["ok"] is True and shown.encode() not in own_home.stdout + own_home.stderr, own_home.stdout.decode()[:120])
     granted = real("host", "status", "--json", "--secret-stdin", stdin=shown.encode() + b"\n", env={"HERMES_HOME": profile_home})
     run.step("a correct secret is what grants the owner commands, not the environment: it is accepted whatever the profile home says, and still no bot gets a command outside its role",
              json.loads(granted.stdout)["code"] != "request_refused" and shown.encode() not in granted.stdout + granted.stderr

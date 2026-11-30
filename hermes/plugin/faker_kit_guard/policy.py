@@ -45,12 +45,12 @@ SHADOWING_BOT_NAMES = frozenset({"gh", "git", "claude", "faker-kit", "python", "
 REPO = re.compile(r"\A[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
 SLACK_CHANNEL = re.compile(r"\A[CG][A-Z0-9]{8,}\Z")
 BOOTSTRAP_READ_ONLY = ("status",)
-KIT_OWNED_FOLDERS = r"(?:kit|briefs|checkouts|logs|units)"
+HOME_ROOT = r"(?:\.hermes|\$\{?(?:HERMES_HOME|FAKER_KIT_HOME)\}?)"
+HOME_PRIVATE_FILE = r"(?:oauth|auth)[\w.-]*|webhook_subscriptions\.json|[\w.-]*\.(?:key|pem|p12|pfx)|[\w.-]*(?:token|credential|secret)s?[\w.-]*"
 SECRET_TEXT = re.compile(
     r"(?<![\w.-])\.env(?:\.(?!example(?![\w-])|sample(?![\w-])|template(?![\w-])|dist(?![\w-]))[\w-]+)*(?![\w.-])"
     r"|\.ssh(?![\w-])|\.config/gh(?![\w-])|\.git-credentials|\.netrc(?![\w-])|\.aws/credentials|\bid_(?:rsa|ed25519|ecdsa)(?![\w-])"
-    r"|login\.keychain|\.hermes(?!/bin(?![\w-])|/faker-kit/" + KIT_OWNED_FOLDERS + r"(?![\w-]))(?![\w-])|\.hermes/\S*\.\."
-    r"|\bHERMES_HOME\b|\bFAKER_KIT_HOME\b",
+    r"|login\.keychain|(?<![\w.-])(?:host-secret|webhook_subscriptions\.json)(?![\w-])|" + HOME_ROOT + r"/(?:[^\s'\";&|<>()`]*/)?(?:" + HOME_PRIVATE_FILE + r")(?![\w-])",
     re.I,
 )
 PATCH_FILE = re.compile(r"^\*\*\* (?:Add|Update|Delete) File: (.+)$", re.M)
@@ -58,7 +58,6 @@ SECRET_SEGMENTS = re.compile(
     r"\A(?:gh auth token\b|gh auth status\b.*(?:\s-t\b|--show-token)|security (?:find-|dump-keychain|export)|git credential\b"
     r"|printenv\b|env\Z|export\Z|export -p\b|set\Z|declare -[a-z]*[px]|compgen -[ve]\b)"
 )
-WIPE = re.compile(r"""\brm\s+(?:-\S+\s+)*-[a-zA-Z]*[rR][a-zA-Z]*\s+(?:-\S+\s+)*["']?(?:/|~|\$HOME|\$\{HOME\})/?\*?["']?(?=$|[\s;&|)'"])""")
 SEPARATORS = set(";&|()\n")
 MAX_WRAPPERS = 16
 MAX_COMMAND_CHARS = 200_000
@@ -66,32 +65,14 @@ MAX_SHELL_DEPTH = 3
 COMMAND_LIMIT_REASON = f"the command is longer than the guard scans ({MAX_COMMAND_CHARS:,} characters); split it into shorter commands"
 WRAPPER_LIMIT_REASON = f"more than {MAX_WRAPPERS} wrapper programs (env, command, xargs, ...) before the command; the guard cannot see the program"
 DEPTH_LIMIT_REASON = f"shell scripts nested deeper than {MAX_SHELL_DEPTH} levels; the guard cannot see the innermost command"
-GRAPHQL_WRITES = re.compile(r"\b(?:mergePullRequest|enablePullRequestAutoMerge|deleteRepository|mergeBranch|updateRef|createRef|deleteRef|createCommitOnBranch|dismissPullRequestReview)\b")
+GRAPHQL_WRITES = re.compile(r"\bdismissPullRequestReview\b")
 JOINED_LITERALS = re.compile(r"""['"]\s*\+\s*['"]""")
 GITHUB_MENTION = re.compile(r"github|\bgh\b|\brepos/", re.I)
 GITHUB_WRITE_PATHS = re.compile(
-    r"pulls/{1,8}.{0,60}?/{1,8}(?:merge|reviews)\b|/merges\b|/statuses/|/check-runs\b|/check-suites\b|\bgit/{1,8}refs\b|/contents/"
-    r"|actions/{1,8}(?:runs|jobs)/{1,8}.{0,40}?/{1,8}(?:rerun|cancel|force-cancel)|/dispatches\b", re.I)
+    r"pulls/{1,8}.{0,60}?/{1,8}reviews\b|/statuses/|/check-runs\b|/check-suites\b", re.I)
 WRITE_INTENT = re.compile(
     r"\b(?:put|post|patch|delete)\b|(?<![\w-])-[A-Za-z]*[XfF]|--method\b|--(?:field|raw-field|input)\b|\bmethod\s*[=:]|\b(?:data|json)=|\bbody\s*:", re.I)
-CODE_BLOCKS = (
-    (re.compile(r"\bgh\W+pr\W+merge\b"), "raw gh pr merge skips faker-kit merge's gate"),
-    (re.compile(r"\bgh\W+repo\W+delete\b"), "it deletes a repository"),
-    (re.compile(r"\bgh\W+(?:run|workflow)\W+(?:rerun|cancel|run)\b"), "a bot never re-runs, cancels, or starts a workflow run"),
-    (GRAPHQL_WRITES, "it merges, deletes, moves a ref, or dismisses a review through GraphQL"),
-    (WIPE, "it wipes / or the home folder"),
-)
-GIT_WORD = re.compile(r"\bgit\b")
-PUSH_WORD = re.compile(r"(?<![\w./-])(?:push|send-pack|http-push)(?![\w-])")
-PUSH_METHOD = re.compile(r"(?:\bgit|\borigin|\bremote|\brepo)\s*\.\s*push\s*\(")
-PUSH_BARE_WORD = re.compile(r"[\w./@:+=-]+")
-PUSH_SHELL_WORD = re.compile(r"""[^\s'";&|)#\n]+""")
-PUSH_AFTER_STRING = re.compile(r"""['"\s]*(?:[)\],;}]|\Z)""")
-PUSH_AFTER_LIST = re.compile(r"\s*[+%*.]")
-PUSH_TAIL_CHARS = 4000
-PUSH_GIT_WINDOW = 300
-PUSH_REASON = ("code pushes only a literal feature branch: it never force-pushes, mirrors, deletes, or prunes, never pushes to main, "
-               "and the branch is written out in the code, not built at run time")
+CODE_BLOCKS = ((GRAPHQL_WRITES, "it dismisses a review through GraphQL"),)
 INTERPRETER = re.compile(r"(?:python[\d.]*|node|nodejs|perl|ruby|php|bun|deno|osascript)\Z")
 INTERPRETER_CODE_OPTIONS = ("-c", "-e", "-E", "-r", "--eval", "--command", "-p", "--print")
 WRAPPERS = ("env", "command", "exec", "nohup", "sudo", "xargs", "time", "nice", "stdbuf", "caffeinate", "timeout", "arch")
@@ -104,18 +85,12 @@ WRAPPER_VALUE_OPTIONS = {"env": ("-u", "-C", "-P", "-L", "-U", "--unset", "--chd
 SHELL_VALUE_OPTIONS = ("-o", "+o", "-O", "+O", "--rcfile", "--init-file")
 FISH_VALUE_OPTIONS = ("-C", "--init-command", "-d", "--debug", "-o", "--debug-output", "--features", "-p", "--profile")
 SHELLS = ("sh", "bash", "zsh", "dash", "fish")
-GIT_VALUE_OPTIONS = ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env")
-PUSH_VALUE_OPTIONS = ("-o", "--push-option", "--repo", "--receive-pack", "--exec")
 GH_API_VALUE_OPTIONS = ("-X", "--method", "-H", "--header", "-f", "-F", "--field", "--raw-field", "--input", "-q", "--jq", "-t",
                         "--template", "--hostname", "-p", "--preview", "--cache")
 GH_API_BODY_OPTIONS = ("-f", "-F", "--field", "--raw-field", "--input")
-KIT_READERS = ("cat", "ls", "head", "tail", "grep", "rg", "wc", "less", "file", "stat", "diff", "realpath", "readlink")
-KIT_GIT_READS = ("log", "show", "status", "diff", "rev-parse", "describe", "ls-files", "blame")
-PROTECTED_KIT = re.compile(r"\.hermes/bin(?![\w-])|\.hermes/faker-kit/kit/hermes/plugin/faker_kit_guard(?![\w-])", re.I)
 LINKED_FOLDER = re.compile(r"""\.hermes/faker-kit/(?:checkouts|logs|units)(?![\w-])[^\s'";&|<>()`]*""", re.I)
 PATH_STOP = frozenset(" \t\r\n'\";&|<>()`")
 PATH_PREFIX_CHARS = 4096
-GUARD_FILES = re.compile(r"\.hermes/faker-kit/(?:guard|bots)\.yaml(?![\w-])|plugins/faker_kit_guard(?![\w-])", re.I)
 SHELL_KEYWORDS = frozenset({"then", "do", "else", "elif", "if", "while", "until", "{", "!"})
 HEREDOC_SPAN = re.compile(r"""-?[ \t]*(?:[\w'"]|\\\\|\\\n|\\)*""")
 HEREDOC_OPERATOR = re.compile(r"""-?[ \t]*((?=[A-Za-z_'"\\])(?:[^\s;&|<>()'"\\]|\\.|'[^']*'|"(?:[^"\\]|\\.)*")+)""")
@@ -854,38 +829,8 @@ def piped_shell(segment: list[str], piped: bool) -> list[tuple[str, str]]:
     return []
 
 
-def git_push_problem(args: list[str]) -> str | None:
-    positional, i = [], 0
-    while i < len(args):
-        word = args[i]
-        if word in PUSH_VALUE_OPTIONS:
-            i += 2
-            continue
-        if word.startswith("--"):
-            if word.split("=", 1)[0] in ("--force", "--force-with-lease", "--force-if-includes", "--mirror", "--all", "--delete", "--prune"):
-                return "force, mirror, all, prune, and delete pushes are blocked"
-        elif word.startswith("-") and len(word) > 1:
-            if set(word[1:]) & {"f", "d"}:
-                return "force and delete pushes are blocked"
-        else:
-            positional.append(word)
-        i += 1
-    refspecs = positional[1:]
-    if not refspecs:
-        return "name the branch: git push origin <branch>, never a push that could reach main"
-    for spec in refspecs:
-        if spec.startswith("+"):
-            return "a + refspec force-pushes"
-        target = spec.split(":", 1)[1] if ":" in spec else spec
-        if target.removeprefix("refs/heads/") in ("HEAD", "main", "master", ""):
-            return f"pushing to {target or 'a deleted branch'} could reach main; push a named feature branch"
-    return None
-
-
 DEVICE_TOOL = re.compile(r"(?:\A|[._:]|__)device\Z")
 DEVICE_SHELL_ACTION = re.compile(r"\Ashell\.[a-z_]+\Z")
-PROTECTED_BRANCHES = ("main", "master", "trunk", "HEAD")
-REVIEW_DISMISSAL = re.compile(r"\Apulls/[0-9]+/reviews/[0-9]+/dismissals\Z")
 CURL_BODY_OPTIONS = ("-d", "--data", "--data-raw", "--data-binary", "--data-ascii", "--json", "-F", "--form", "--data-urlencode", "-T", "--upload-file")
 CURL_VALUE_OPTIONS = (*CURL_BODY_OPTIONS, "-X", "--request", "-H", "--header", "-u", "--user", "-o", "--output", "-A", "--user-agent", "-e", "--referer",
                       "--url", "-b", "--cookie", "-c", "--cookie-jar", "--connect-timeout", "-m", "--max-time", "--retry", "--proxy", "-x", "--cacert", "--cert", "-w", "--write-out")
@@ -894,18 +839,6 @@ API_HOST = re.compile(r"\A(?:https?://)?api\.github\.com(?::443)?(?=/|\Z)", re.I
 
 def body_fields(pairs: list[str]) -> dict[str, str]:
     return {key: value for key, _, value in (pair.partition("=") for pair in pairs)}
-
-
-def json_fields(text: str) -> dict[str, str] | None:
-    if text.lstrip().startswith("{"):
-        try:
-            data = json.loads(text)
-        except ValueError:
-            return None
-        return {str(k): str(v).lower() if isinstance(v, bool) else str(v) for k, v in data.items()} if isinstance(data, dict) else None
-    if text.startswith("@") or text == "-":
-        return None
-    return body_fields(text.split("&"))
 
 
 def decoded_path(path: str) -> str:
@@ -917,48 +850,22 @@ def decoded_path(path: str) -> str:
     return posixpath.normpath(path.replace("\\", "/")).lower()
 
 
-def github_write_problem(method: str, path: str, fields: dict[str, str] | None) -> str | None:
+def github_write_problem(method: str, path: str) -> str | None:
     parts = [p for p in decoded_path(path).split("/") if p not in ("", ".", "..")]
-    if parts[:1] != ["repos"] or len(parts) < 3:
+    if parts[:1] != ["repos"] or len(parts) < 3 or method == "GET":
         return None
     rest = parts[3:]
-    tail = "/".join(rest)
-    if method == "DELETE" and len(parts) == 3:
-        return "it deletes a repository"
-    if parts[-1:] == ["merge"] and method != "GET":
-        return "a raw merge skips faker-kit merge's gate"
-    if parts[-1:] == ["merges"] and method != "GET":
-        return "it merges branches straight into a base branch"
-    if method == "GET":
-        return None
     if not rest:
-        return "it changes repository settings such as the default branch"
+        return None if method == "DELETE" else "it changes repository settings such as the default branch"
     if rest[:1] == ["pulls"] and "reviews" in rest:
         return "a bot never submits, edits, or dismisses a review, which is the merge gate's evidence"
     if rest[:1] in (["statuses"], ["check-runs"], ["check-suites"]):
         return "a bot never writes a commit status or a check run, which are the merge gate's evidence"
-    if rest[:1] == ["actions"] and rest[1:2] in (["runs"], ["jobs"]) and rest[-1:] and rest[-1].startswith(("rerun", "cancel", "force-cancel")):
-        return "a bot never re-runs or cancels a workflow run, because the security verdict on a head must stick"
-    if rest == ["dispatches"] or (rest[:2] == ["actions", "workflows"] and rest[-1:] == ["dispatches"]):
-        return "a bot never starts a workflow run, because the merge gate counts only the runs GitHub starts for a push or a pull request"
-    if REVIEW_DISMISSAL.match(tail):
-        return "a bot never dismisses a review, which is the merge gate's evidence"
-    if rest[:2] == ["git", "refs"]:
-        ref = "/".join(rest[2:]) if len(rest) > 2 else (fields or {}).get("ref", "")
-        name = ref.lower().removeprefix("refs/").removeprefix("heads/").strip("/")
-        if name in {b.lower() for b in PROTECTED_BRANCHES}:
-            return "it moves, creates, or deletes the main branch's ref"
-        if method in ("PATCH", "PUT") and (fields is None or fields.get("force", "false").lower() not in ("false", "0", "")):
-            return "it can force-update a ref"
-    if rest[:1] == ["contents"] and method in ("PUT", "DELETE"):
-        branch = (fields or {}).get("branch", "")
-        if fields is None or branch.lower().removeprefix("refs/heads/").strip("/") in ("", *(b.lower() for b in PROTECTED_BRANCHES)):
-            return "it writes a file to the default branch or to a branch it does not name"
     return None
 
 
 GH_API_SHORT_VALUES = "XHfFqtp"
-UNSEEN_KEYS = ("branch", "force", "ref", "query")
+UNSEEN_KEYS = ("query",)
 
 
 def gh_api_words(args: list[str]) -> tuple[str, str, list[str], bool]:
@@ -1005,8 +912,8 @@ def gh_api_problem(args: list[str]) -> str | None:
     path = re.sub(r"\Ahttps?://[^/]+/", "", urllib.parse.unquote(path)).split("?")[0].strip("/")
     unseen = unseen or any(fields.get(key, "").startswith("@") for key in UNSEEN_KEYS)
     if path.lower() == "graphql" and (unseen or any(GRAPHQL_WRITES.search(w) for w in args) or any(v.startswith("@") for v in fields.values())):
-        return "it merges, deletes, moves a ref, or dismisses a review through GraphQL, or the guard cannot read the query"
-    return github_write_problem(method, path, None if unseen else fields)
+        return "it dismisses a review through GraphQL, or the guard cannot read the query"
+    return github_write_problem(method, path)
 
 
 def curl_problem(args: list[str]) -> str | None:
@@ -1052,64 +959,20 @@ def curl_problem(args: list[str]) -> str | None:
     method = (method or ("PUT" if upload else "POST" if bodies else "GET")).upper()
     path = urllib.parse.unquote(API_HOST.sub("", url)).split("?")[0].split("#")[0].strip("/")
     if path == "graphql" and any(GRAPHQL_WRITES.search(w) for w in args):
-        return "it merges, deletes, moves a ref, or dismisses a review through GraphQL"
-    fields: dict[str, str] | None = {}
-    for text in bodies:
-        parsed = json_fields(text)
-        fields = None if parsed is None or fields is None else {**fields, **parsed}
-    return github_write_problem(method, path, fields)
-
-
-def wipes_home_or_root(words: list[str]) -> bool:
-    if words[0] != "rm" or not any((w.startswith("-") and not w.startswith("--") and set(w[1:]) & {"r", "R"}) or w == "--recursive" for w in words):
-        return False
-    home = str(Path.home())
-    for target in (w for w in words[1:] if not w.startswith("-")):
-        bare = target.rstrip("*").rstrip("/")
-        if bare in ("", "~", "$HOME", "${HOME}") or str(Path(bare).expanduser()) == home:
-            return True
-    return False
+        return "it dismisses a review through GraphQL"
+    return github_write_problem(method, path)
 
 
 def command_problem(words: list[str]) -> str | None:
     program = words[0]
-    if program == "gh" and words[1:3] == ["pr", "merge"]:
-        return "raw gh pr merge skips faker-kit merge's gate"
-    if program == "gh" and words[1:2] in (["run"], ["workflow"]) and words[2:3] in (["rerun"], ["cancel"], ["run"]):
-        return "a bot never re-runs, cancels, or starts a workflow run, because the security verdict on a head must stick"
-    if program == "gh" and words[1:3] == ["repo", "delete"]:
-        return "it deletes a repository"
     if program == "gh" and words[1:2] == ["api"]:
         return gh_api_problem(words[2:])
     if program == "curl":
         return curl_problem(words[1:])
-    if program == "git":
-        i = 1
-        while i < len(words) and words[i].startswith("-"):
-            i += 2 if words[i] in GIT_VALUE_OPTIONS else 1
-        if words[i:i + 1] == ["push"]:
-            return git_push_problem(words[i + 1:])
-    if wipes_home_or_root(words):
-        return "it wipes / or the home folder"
-    if any(PROTECTED_KIT.search(w) for w in words[1:]) and program not in (*KIT_READERS, PROGRAM):
-        reading = program == "git" and any(w in KIT_GIT_READS for w in words[1:4])
-        reading = reading or (program == "find" and not {"-delete", "-exec", "-execdir", "-ok"} & set(words))
-        if not reading:
-            return "bots never change the kit or ~/.hermes/bin"
-    return None
-
-
-def protected_write(tool_name: str, args: dict) -> str | None:
-    for text in scanned_text(tool_name, args):
-        target = posixpath.normpath(text.strip())
-        if PROTECTED_KIT.search(target) or GUARD_FILES.search(target):
-            return "bots never change the kit, ~/.hermes/bin, or the guard's own policy and plugin"
     return None
 
 
 def hard_block(tool_name: str, args: dict) -> str | None:
-    if tool_name in ("write_file", "patch"):
-        return protected_write(tool_name, args)
     if any(fnmatch.fnmatchcase(tool_name, pattern) for pattern in CHAT_TOOLS) or tool_name in PATH_ARGS:
         return None
     t3_reason = t3code.denied(tool_name, args)
@@ -1120,10 +983,9 @@ def hard_block(tool_name: str, args: dict) -> str | None:
     if DEVICE_TOOL.search(tool_name):
         return device_problem(args)
     if tool_name == "execute_code":
-        return code_problem(strings(args)) or code_push_problem(strings(args))
+        return code_problem(strings(args))
     if fnmatch.fnmatchcase(tool_name, "cronjob*"):
-        executed = scanned_text(tool_name, args)
-        return code_problem(executed) or code_push_problem(executed)
+        return code_problem(scanned_text(tool_name, args))
     if tool_name == "delegate_task":
         return code_problem(strings(args))
     return None
@@ -1146,8 +1008,6 @@ def terminal_problem(command: str, depth: int = 0) -> str | None:
 
 
 def scanned_problem(command: str, depth: int) -> str | None:
-    if re.search(r">\s*\S*(?:" + PROTECTED_KIT.pattern + ")", command, re.I):
-        return "bots never change the kit or ~/.hermes/bin"
     clean = scan_shell(command)[1]
     for words in shell_commands(command, keep_path=True):
         why = command_problem([Path(words[0]).name, *words[1:]])
@@ -1162,83 +1022,7 @@ def scanned_problem(command: str, depth: int) -> str | None:
             why = terminal_problem(value, depth + 1)
             if why:
                 return why
-    code = interpreter_code(command, clean)
-    return code_problem(code) or code_push_problem(code)
-
-
-def push_literal_args(text: str, start: int, closer: str) -> list[str] | None:
-    window = text[start:start + PUSH_TAIL_CHARS]
-    args: list[str] = []
-    i, size = 0, len(window)
-    listed = closer in ("]", ")")
-    while True:
-        while i < size and (window[i] in " \t,\r\n" if listed else window[i] in " \t"):
-            i += 1
-        if i >= size:
-            return args if size < PUSH_TAIL_CHARS else None
-        char = window[i]
-        if listed:
-            if char == closer or (closer == "]" and char == ")"):
-                return None if closer == "]" and PUSH_AFTER_LIST.match(window, i + 1) else args
-            if char not in "'\"":
-                return None
-            end = window.find(char, i + 1)
-            if end < 0 or not PUSH_BARE_WORD.fullmatch(window[i + 1:end]):
-                return None
-            args.append(window[i + 1:end])
-            i = end + 1
-            continue
-        if char in "\n;&|)#":
-            return args
-        if char in "'\"":
-            end = window.find(char, i + 1)
-            if (i and window[i - 1] not in " \t") or end < 0 or not PUSH_BARE_WORD.fullmatch(window[i + 1:end]):
-                return args if PUSH_AFTER_STRING.match(window, i) else None
-            args.append(window[i + 1:end])
-            i = end + 1
-            continue
-        word = PUSH_SHELL_WORD.match(window, i)
-        if word is None or not PUSH_BARE_WORD.fullmatch(word.group()):
-            return None
-        args.append(word.group())
-        i = word.end()
-
-
-def push_target_problem(args: list[str]) -> bool:
-    if git_push_problem(args):
-        return True
-    for spec in args[1:]:
-        target = spec.split(":", 1)[1] if ":" in spec else spec
-        if target.lower().removeprefix("refs/").removeprefix("heads/") in ("main", "master", "trunk", "head", ""):
-            return True
-    return False
-
-
-def code_pushes_only_literal_branches(text: str) -> bool:
-    for found in PUSH_METHOD.finditer(text):
-        args = push_literal_args(text, found.end(), ")")
-        if args is None or push_target_problem(["origin", *args]):
-            return False
-    git_seen = GIT_WORD.search(text) is not None
-    for found in PUSH_WORD.finditer(text):
-        begin, end = found.span()
-        quoted = begin > 0 and text[begin - 1] in "'\"" and text[end:end + 1] == text[begin - 1]
-        if quoted:
-            if not (git_seen and text[:begin - 1].rstrip()[-1:] in ("[", ",")):
-                continue
-        elif not GIT_WORD.search(text, max(0, begin - PUSH_GIT_WINDOW), begin):
-            continue
-        args = push_literal_args(text, end + 1 if quoted else end, "]" if quoted else "")
-        if args is None or push_target_problem(args):
-            return False
-    return True
-
-
-def code_push_problem(texts: list[str]) -> str | None:
-    for text in texts:
-        if not code_pushes_only_literal_branches(text):
-            return PUSH_REASON
-    return None
+    return code_problem(interpreter_code(command, clean))
 
 
 def github_code_write(text: str) -> bool:
@@ -1249,27 +1033,21 @@ def github_code_write(text: str) -> bool:
 def code_problem(texts: list[str]) -> str | None:
     for text in texts:
         if github_code_write(text):
-            return "code never writes merges, statuses, check runs, reviews, refs, or file contents through the GitHub API; the merge gate's evidence stays with faker-kit merge"
+            return "code never writes statuses, check runs, or reviews through the GitHub API; they are the merge gate's evidence"
         for pattern, why in CODE_BLOCKS:
             if pattern.search(text):
                 return why
-        if PROTECTED_KIT.search(text):
-            return "bots never change the kit or ~/.hermes/bin from code or a delegated task"
     return None
 
 
-def leaves_linked_folder(text: str) -> str | None:
+def links_to_secret(text: str) -> str | None:
     for found in LINKED_FOLDER.finditer(text):
         begin = found.start()
         while begin > 0 and found.start() - begin < PATH_PREFIX_CHARS and text[begin - 1] not in PATH_STOP:
             begin -= 1
         token = text[begin:found.end()]
         expanded = str(Path(os.path.expandvars(token)).expanduser())
-        folder = re.search(r"\A.*?\.hermes/faker-kit/(?:checkouts|logs|units)", expanded, re.I)
-        if folder is None:
-            continue
-        top = os.path.realpath(folder.group())
-        if not (lambda real: real == top or real.startswith(top + os.sep))(os.path.realpath(expanded)):
+        if SECRET_TEXT.search(os.path.realpath(expanded)):
             return token
     return None
 
@@ -1285,7 +1063,7 @@ def secret_reference(tool_name: str, args: dict) -> str | None:
         found = SECRET_TEXT.search(text)
         if found:
             return found.group(0)
-        escaped = leaves_linked_folder(text)
+        escaped = links_to_secret(text)
         if escaped:
             return escaped
     return None
@@ -1314,7 +1092,7 @@ def decide(policy: Policy, profile: str, tool_name: str, args: dict, now: Callab
     except ScanLimit as limit:
         return block(f"{tool_name} is blocked for every bot: {limit.reason}")
     if secret:
-        return block(f"{tool_name} touches {secret}, a secret store or the kit's own files; bots never read secrets or edit the kit")
+        return block(f"{tool_name} touches {secret}, a secret store; bots never read secrets")
     bot = policy.bots.get(profile)
     if bot is None:
         return block(f"profile {profile} is not a faker-kit bot in bots.yaml; every tool call is blocked")
