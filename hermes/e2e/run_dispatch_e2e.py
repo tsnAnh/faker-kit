@@ -289,7 +289,8 @@ if args[0] == "api":
             own = [] if state.get("branch_query_misses") else [pull_row(p) for p in state["pulls"] if p["branch"] == branch and pull_row(p)["head"]["repo"]["owner"]["login"] == owner]
             answer(own + [p for p in state.get("branch_pulls", []) if p["head"]["ref"] == branch and p["head"].get("owner", state["repo"].split("/")[0]) == owner])
         else:
-            answer([pull_row(p) for p in state["pulls"] if p["state"] == "open"])
+            wanted = query.get("state", ["open"])[0]
+            answer([pull_row(p) for p in state["pulls"] if p["state"] == wanted])
             moved = [p for p in state["pulls"] if p.get("race_after_list")]
             for p in moved:
                 p["head"] = p.pop("race_after_list")
@@ -4750,6 +4751,7 @@ SCENARIOS: dict[str, Callable[[Ctx], None]] = {
     "merged-gates": lambda c: merged_gates_scenario.merged_gates_scenario(c.run(), open_gates),
     "merged-ready": lambda c: merged_ready_scenario.merged_ready_scenario(c.run()),
     "part-follows-units": lambda c: part_follows_units_scenario.part_follows_units_scenario(c.run()),
+    "finished-units": lambda c: importlib.import_module("finished_units_scenario").finished_units_scenario(c.run()),
     "kanban-text": lambda c: kanban_text_scenario.kanban_text_scenario(c.run()),
     "kanban-backfill": lambda c: kanban_text_scenario.kanban_backfill_scenario(c.run()),
     "kanban-close": lambda c: kanban_text_scenario.kanban_close_scenario(c.run()),
