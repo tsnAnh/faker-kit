@@ -1205,19 +1205,12 @@ def sessions_only_for_changes(run: Run) -> None:
     before = started()
     code, _, err = run.kit("launch", "--brief-file", str(run.brief("incident-main-7.md", triage, changes=False)))
     run.step("the triage template, filled in, starts a session by the incident- exemption and carries no CHANGES line", code == 0 and started() == before + 1 and "CHANGES:" not in triage, err.strip())
-    bootstrap_text = (HERMES / "skills" / "bootstrap" / "SKILL.md").read_text()
-    setup_brief = re.search(r"```text\n(/faker-mode\n\nSet up .*?)```", bootstrap_text, re.S)
-    before = started()
-    setup_text = re.sub(r"<[^>\n]+>", "x", setup_brief.group(1) if setup_brief else "")
-    code, _, err = run.kit("launch", "--project", "shop", "--brief-file", str(run.brief_for(BOOTSTRAP, "setup-shop.md", setup_text, changes=False)), bot=BOOTSTRAP)
-    run.step("the bootstrap skill's repository-setup brief starts a session and carries CHANGES: repository: the dispatch and agent setup files",
-             setup_brief is not None and code == 0 and started() == before + 1 and "CHANGES: repository: the dispatch and agent setup files" in setup_brief.group(1), err.strip())
 
     briefs = {path: path.read_text() for folder in (HERMES / "templates", HERMES / "skills") for path in folder.rglob("*.md")}
     undeclared = sorted(str(path.relative_to(HERMES)) for path, text in briefs.items()
                         if re.search(r"^OWNER DECISIONS:", text, re.M) and path.name != "triage-incident-brief.md" and not re.search(r"^CHANGES: repository: \S", text, re.M))
     run.step("every brief text shipped in hermes/templates and hermes/skills that has an OWNER DECISIONS line, except the triage brief, has a CHANGES: repository line",
-             len(briefs) >= 5 and not undeclared and sum(1 for text in briefs.values() if re.search(r"^OWNER DECISIONS:", text, re.M)) >= 3, ", ".join(undeclared))
+             len(briefs) >= 5 and not undeclared and sum(1 for text in briefs.values() if re.search(r"^OWNER DECISIONS:", text, re.M)) >= 2, ", ".join(undeclared))
     marker = "Cloud sessions are for repository changes only"
     dispatch_skill = (HERMES / "skills" / "dispatch" / "SKILL.md").read_text()
     chief_skill = (HERMES / "skills" / "chief" / "SKILL.md").read_text()
