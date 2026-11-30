@@ -144,6 +144,36 @@ def refresh_scenario(work: Path, step: Step, base_env: dict[str, str], fake_herm
          and guarded["meo-beo"].returncode == 1 and "meo-beo is a project bot; faker-kit refresh is not one of its commands" in guarded["meo-beo"].stderr and installed() == newer,
          json.dumps({bot: (done.returncode, (done.stdout + done.stderr).strip()) for bot, done in guarded.items()}))
 
+    kit_dirs = [str(state / "kit" / "plugins" / name / "skills") for name in ("pstack", "trust-ladder")]
+    bots_here = ["ong-xay", "ba-truong", "meo-beo"]
+
+    def dirs_of(bot: str) -> list[str]:
+        return yaml.safe_load((hermes_home / "profiles" / bot / "config.yaml").read_text()).get("skills", {}).get("external_dirs") or []
+
+    def config_bytes() -> dict[str, bytes]:
+        return {bot: (hermes_home / "profiles" / bot / "config.yaml").read_bytes() for bot in bots_here}
+
+    keep = state / "machine.yaml"
+    keep.write_text("version: 1\nbootstrap_bot: ong-xay\nskills:\n  - pstack\n  - trust-ladder\nguard:\n  trusted_authors:\n    - Codertocat\n"
+                    "projects:\n  - bot: meo-beo\n    project: shop\n    repo: acme/shop\n")
+    chief = {"HERMES_HOME": str(hermes_home / "profiles" / "ba-truong")}
+    before_calls, current_line = hermes_calls(), f"kit already current at {newer[:12]}"
+    stale_dirs = {bot: dirs_of(bot) for bot in bots_here}
+    reapplied = refresh(chief)
+    first_lines = reapplied.stdout.strip().splitlines()
+    written = config_bytes()
+    calls_after_first = hermes_calls()
+    again = refresh(chief)
+    step("a refresh on a current kit with a kept machine config gives every bot the kit's skill folders and reports each bot it changed, without fetching or installing a kit",
+         reapplied.returncode == 0 and first_lines[0] == current_line and sorted(first_lines[1:]) == sorted(f"profile {n} brought up to date" for n in ("default", *bots_here))
+         and all(not any(d in stale_dirs[bot] for d in kit_dirs) and dirs_of(bot)[-2:] == kit_dirs for bot in bots_here)
+         and installed() == newer and head() == newer and not list(state.glob(".refresh-*")) and calls_after_first > before_calls,
+         json.dumps({"lines": first_lines, "dirs": {bot: dirs_of(bot) for bot in bots_here}}))
+    step("a second refresh changes nothing, prints only the current line, and sends Hermes no config call",
+         again.returncode == 0 and again.stdout.strip() == current_line and again.stderr == "" and config_bytes() == written and hermes_calls() == calls_after_first and installed() == newer,
+         (again.stdout + again.stderr).strip())
+    keep.unlink()
+
     def refused_for_every_bot(*command: str) -> bool:
         bots = [subprocess.run([str(wrapper), *command], env={**env, "HERMES_HOME": str(hermes_home / "profiles" / bot)}, capture_output=True, text=True, timeout=120)
                 for bot in guarded]

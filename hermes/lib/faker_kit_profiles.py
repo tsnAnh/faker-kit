@@ -16,7 +16,7 @@ from faker_kit_env import CLAUDE_CONFIG_DIR, parse_env_file, set_env
 from faker_kit_gh import Refused
 from faker_kit_incidents import redact
 from faker_kit_machine import SUBSCRIPTION_PROVIDER
-from install_config import KIT_GATE_SCRIPT, InstallError, apply_profile, config_set, cron_spec, hermes, mapping, profile_home, value_at
+from install_config import KIT_GATE_SCRIPT, InstallError, UnknownKey, apply_profile, config_set, cron_spec, hermes, mapping, profile_home, value_at
 
 PLUGIN = "faker_kit_guard"
 AGENT_CONTEXT_ENV = "HERMES_AGENT_TOOL_CONTEXT"
@@ -134,7 +134,10 @@ class Profiles:
             config_set(self.root, bot, KIT_SKILL_DIRS, [*(listed or []), str(folder)])
         enabled = self.enabled_skills(bot, home / "config.yaml")
         if name not in enabled:
-            config_set(self.root, bot, KIT_SKILL_ENABLED, [*enabled, name])
+            try:
+                config_set(self.root, bot, KIT_SKILL_ENABLED, [*enabled, name])
+            except UnknownKey:
+                sys.stderr.write(f"notice: {bot}: this Hermes does not recognize skills.enabled, so it was not required; the skill is exposed through skills.external_dirs\n")
 
     def refresh(self, bot: str, role: str, model: str | None, claude_config_dir: str | None, provider: str | None = None) -> Path:
         home = self.ensure(bot)
@@ -147,16 +150,28 @@ class Profiles:
             self.unset_endpoint(bot, home)
         elif model:
             config_set(self.root, bot, ("model", "default"), model)
-        soul = (self.pkg / "profiles" / role / "SOUL.md").read_text().rstrip() + "\n\n" + (self.pkg / "profiles" / "OPERATING.md").read_text() + "\n" + BOT_CODING_RULE + "\n"
-        if (home / "SOUL.md").exists() and (home / "SOUL.md").read_text() != soul:
-            shutil.copy2(home / "SOUL.md", home / "SOUL.md.bak")
-        (home / "SOUL.md").write_text(soul)
+        self.write_soul(home, role)
         plugin = home / "plugins" / PLUGIN
         shutil.rmtree(plugin, ignore_errors=True)
         shutil.copytree(self.pkg / "plugin" / PLUGIN, plugin, ignore=shutil.ignore_patterns("__pycache__"))
         self.link_skill(home, ROLE_SKILL[role])
         self.expose_skill(bot, home, ROLE_SKILL[role])
         return home
+
+    def write_soul(self, home: Path, role: str) -> None:
+        soul = (self.pkg / "profiles" / role / "SOUL.md").read_text().rstrip() + "\n\n" + (self.pkg / "profiles" / "OPERATING.md").read_text() + "\n" + BOT_CODING_RULE + "\n"
+        current = (home / "SOUL.md").read_text() if (home / "SOUL.md").exists() else None
+        if current == soul:
+            return
+        if current is not None:
+            shutil.copy2(home / "SOUL.md", home / "SOUL.md.bak")
+        (home / "SOUL.md").write_text(soul)
+
+    def reapply(self, bot: str, role: str) -> None:
+        home = self.home(bot)
+        apply_profile(self.root, bot, self.pkg / "profiles" / role / "config.yaml")
+        self.write_soul(home, role)
+        self.expose_skill(bot, home, ROLE_SKILL[role])
 
     def subscription_in_use(self, bot: str) -> bool:
         return value_at(mapping(self.home(bot) / "config.yaml"), ("model", "provider")) == SUBSCRIPTION_PROVIDER
