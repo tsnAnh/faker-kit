@@ -1,9 +1,6 @@
 import json
-import os
 import subprocess
 import time
-from contextlib import suppress
-from pathlib import Path
 
 import faker_kit_gate as gate
 import faker_kit_gate_news as chief_news
@@ -38,29 +35,12 @@ def card_check_line() -> str | None:
     return f"faker-kit loop check: {len(wrong)} card(s) need action{partial}, first: {wrong[0].get('line')}; run faker-kit loop check for every fix line"
 
 
-def told_path(kind: str = "settle") -> Path:
-    return Path(gate.KIT_HOME) / "gates" / gate.profile_name() / f"{JOB}-{kind}.json"
-
-
 def read_told(kind: str = "settle") -> set[str]:
-    try:
-        data = json.loads(told_path(kind).read_text())
-    except (OSError, ValueError):
-        return set()
-    return {key for key in data if isinstance(key, str)} if isinstance(data, list) else set()
+    return gate.read_told(JOB, kind)
 
 
 def write_told(keys: set[str], kind: str = "settle") -> None:
-    path = told_path(kind)
-    temp = path.with_name(f".{path.name}.{os.getpid()}")
-    try:
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as out:
-            out.write(json.dumps(sorted(keys)))
-        temp.replace(path)
-    except OSError:
-        with suppress(OSError):
-            temp.unlink(missing_ok=True)
+    gate.write_told(JOB, keys, kind)
 
 
 def settle_cards() -> tuple[dict[str, str], dict[str, str], bool]:
