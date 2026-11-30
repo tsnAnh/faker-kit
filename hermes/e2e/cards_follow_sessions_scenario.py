@@ -78,7 +78,7 @@ def cards_follow_sessions_scenario(run: Run) -> None:
     dispatch(run, GOOD)
     assert project("loop", "unit", "t3-export", "--title", "Visitors export the catalog")[0] == 0
     board.set(fail_at=board.mutations() + 1)
-    launched = project("launch", "--brief-file", str(run.brief("t3-export.md", "/faker-mode\n\nGOAL: add a CSV export.\n")))
+    launched = project("launch", "--brief-file", str(run.brief("t3-export.md", "/faker-mode\n\nGOAL: add a CSV export.\nNEEDS-MAC-TEST: yes e2e fixture\n")))
     out = json_of(launched)
     before = project("loop", "check")
     named = [f for f in json.loads(before[1]).get("findings", []) if f["class"] == "live_not_running"] if before[1].strip() else []

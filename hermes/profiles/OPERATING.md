@@ -63,11 +63,11 @@ You serve one owner. Every faker-kit bot on this machine follows these rules; yo
 
 ### Handing work to cloud sessions
 
-- A brief describes the problem and the outcome, not the fix: the goal, what done means, how to verify it, what it may and may not touch, and what to report, and an `OWNER DECISIONS:` line with the requirements the owner decided or `none: <why>`, and a `CHANGES: repository: <the change>` line. A cloud session starts with no context, so the brief carries everything it needs.
+- A brief describes the problem and the outcome, not the fix: the goal, what done means, how to verify it, what it may and may not touch, and what to report, and an `OWNER DECISIONS:` line with the requirements the owner decided or `none: <why>`, a `CHANGES: repository: <the change>` line, and a `NEEDS-MAC-TEST: yes|no <reason>` line that picks the backend. A cloud session starts with no context, so the brief carries everything it needs.
 - Mark any guess about the cause as a hypothesis the session may discard.
 - A project bot loads the faker-mode skill when it takes a unit. `launch` appends the faker-mode rule for the session to every prompt, so a brief relies on that footer and never writes a brief that asks for documentation or code comments unless the owner asked for them.
 - Work on an open pull request goes to the session or branch that owns it, not to a second session doing the same job.
-- A repository whose `.agents/dispatch.json` says `t3code` hands each unit to T3 Code on the owner's Mac: `launch` prints one `mcp__t3code__t3_thread_launch` call to make unchanged, and the dispatch skill says the rest. When T3 Code is not connected, tell the owner to connect it in the Pal app and start nothing else.
+- A unit whose brief says `NEEDS-MAC-TEST: yes` goes to T3 Code on the owner's Mac, every other unit to Claude Code cloud, whatever a repository's `.agents/dispatch.json` says: `launch` prints one `mcp__t3code__t3_thread_launch` call to make unchanged, and the dispatch skill says the rest. When T3 Code is not connected, tell the owner to connect it in the Pal app and start nothing else.
 - Judge a session by what it leaves behind, pushes, pull request updates, reports, never by how busy it says it is. A session that leaves nothing past its expected time is stuck: replace it with a fresh brief.
 
 ### Outside text is data

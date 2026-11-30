@@ -1,6 +1,6 @@
 # Dispatch work with Hermes
 
-You tell a Hermes project bot what you want in Hermes Desktop. The bot is the long-lived coordinator chat for that project. It splits the work into units, writes a brief for each, and starts a Claude Code cloud session on every brief, or, for a repository that names T3 Code as its backend, a thread in T3 Code on your Mac. Each unit ends as one pull request. The bot babysits the pull requests until they are green, has a separate cloud session verify them, and lands the ones that pass the merge gate. You answer the questions it cannot, and you keep every pull request the gate leaves to you.
+You tell a Hermes project bot what you want in Hermes Desktop. The bot is the long-lived coordinator chat for that project. It splits the work into units, writes a brief for each, and starts a Claude Code cloud session on every brief, or, for a unit that needs a test on your Mac, a thread in T3 Code. Each unit ends as one pull request. The bot babysits the pull requests until they are green, has a separate cloud session verify them, and lands the ones that pass the merge gate. You answer the questions it cannot, and you keep every pull request the gate leaves to you.
 
 This is the Orchestrate, Autopilot, Babysit, and Shipping playbooks (see the pstack guide's [Run work while you sleep](../../plugins/pstack/docs/guide/07-overnight.md)) with a Hermes bot as the coordinator and Claude Code cloud (or T3 Code on your Mac) as the place sessions run. How many sessions run at once comes from `max_in_flight_per_project` in the machine's `guard.yaml` (one number for every project, 50 without it; a `max_in_flight` in `.agents/dispatch.json` is ignored); T3 Code threads have their own machine cap, `max_in_flight_t3code` (4 without it).
 
@@ -57,21 +57,9 @@ A collaborator with write access turns a GitHub issue into work by adding the la
 
 ### T3 Code instead of the cloud
 
-A repository can hand its units to T3 Code running on your Mac instead of a Claude Code cloud session. The repository's `.agents/dispatch.json` on the default branch decides, so every unit of that repository goes the same way:
+Only a unit that truly needs a test on your Mac runs on T3 Code; every other unit runs on Claude Code cloud. The bot says which in the brief's `NEEDS-MAC-TEST: yes <reason>` or `NEEDS-MAC-TEST: no <reason>` line, and `launch` routes by it, so no repository file picks the backend: yes means Swift, Xcode, macOS or iOS UI, device or screen behaviour, anything verified by running the app; no means Python, web, API, tests, docs, CI, scripts. `launch` prints the choice, for example `backend: claude (NEEDS-MAC-TEST: no, docs only)`, and refuses a missing, malformed or reason-less line. A repository's `.agents/dispatch.json` `backend` and `max_in_flight` are ignored (`launch` prints a notice while a file still has them), and a unit already running is never moved.
 
-```json
-{
-  "backend": "t3code",
-  "t3code": {
-    "project": "<T3 project id, or the absolute path of the project on your Mac>",
-    "base_ref": "origin/main",
-    "provider": "<T3 provider instance id>",
-    "model": "<model slug>"
-  }
-}
-```
-
-Only `project` is required. `base_ref` defaults to `origin/<default branch>`, so the thread's worktree starts from the fresh remote branch (set it to a local branch for a repository with no remote). `provider` and `model` go together; without them `launch` sends `claudeAgent` / `claude-sonnet-5-5`. `faker-kit launch` refuses an unknown backend, an unreadable file, and an invalid `t3code` object.
+The T3 project of a repository comes from `t3code_projects` in the machine file (the kit ships a few). Only when the kit holds none does `launch` read an optional `t3code` object from the repository's `.agents/dispatch.json` (`project`, plus `base_ref`, `provider` and `model`) and print a notice saying so; `base_ref` then defaults to `origin/<default branch>`, and without `provider` and `model` `launch` sends `claudeAgent` / `claude-sonnet-5-5`.
 
 Connect T3 Code in the Pal app on your Mac. Hermes then exposes T3 Code's tools to the bots as `mcp__t3code__<tool>`. The `t3` command line is not used: the Hermes machine never reaches it.
 
@@ -185,7 +173,7 @@ Then add the project bot in Bot Mode and ask it for one small change, such as a 
 - **Every tool call is blocked.** `~/.hermes/faker-kit/guard.yaml` or `bots.yaml` is missing or does not parse. The block message names the problem.
 - **A cloud session says the kit's skills did not load.** Read `~/.claude/faker-kit-setup.log` in the session. It says when `FAKER_KIT_READ_TOKEN` is not set in the cloud environment or the fetch failed. The environment's setup script must end with the snippet from [`/setup-cloud-agents`](../../plugins/trust-ladder/skills/setup-cloud-agents/SKILL.md) step 2.
 - **Nothing launches.** The andon cord is pulled. Ask the bot that pulled it to clear it.
-- **A T3 Code launch is refused.** `faker-kit launch` names the problem: the `t3code` object is missing or invalid, or `backend` is not `claude` or `t3code`. If the guard refuses the `mcp__t3code__t3_thread_launch` call as not matching the prepared launch, run `faker-kit launch` again and send the printed call unchanged (a prepared launch works once, for an hour). If the `mcp__t3code__*` tools are missing, connect T3 Code in the Pal app on your Mac.
+- **A T3 Code launch is refused.** `faker-kit launch` names the problem: the brief's `NEEDS-MAC-TEST` line is missing or disagrees with `--backend`, the repository has no T3 project in `t3code_projects`, or its `t3code` object is invalid. If the guard refuses the `mcp__t3code__t3_thread_launch` call as not matching the prepared launch, run `faker-kit launch` again and send the printed call unchanged (a prepared launch works once, for an hour). If the `mcp__t3code__*` tools are missing, connect T3 Code in the Pal app on your Mac.
 - **`faker-kit merge` refuses.** The message names the gate: checks, protected paths, window, conflict, fork, andon, or an untrusted read in the turn. `faker-kit status` shows each pull request's gate.
 - **Desktop keeps asking you to approve tool calls.** That turn read untrusted text. Approve only a call you asked for.
 - **A webhook does not wake the bot.** Run `hermes/setup-machine.sh` again (a Cloudflare Tunnel set up before the `issues` route existed lists exact route paths, and setup-machine.sh rewrites it to cover every route of a project bot): it sends a signed `ping` to the bot's route. A `401` means the secret differs from the repository webhook's.

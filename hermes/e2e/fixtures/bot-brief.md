@@ -27,6 +27,8 @@ OWNER DECISIONS: the button is an icon in the toolbar like print and share, not 
 
 CHANGES: repository: a CSV export button on the orders page
 
+NEEDS-MAC-TEST: no web orders page, proven in the browser and by tests
+
 VERIFY: Run `npm test -- orders` and `npm run lint`. Then start the app with `npm run dev`, open the orders page with the seeded shop, filter to one status, click the button and open the downloaded file: the rows equal what the page lists. Show the commands and what they printed.
 
 TIMEBOX: 60 minutes. Push after each verifiable step.

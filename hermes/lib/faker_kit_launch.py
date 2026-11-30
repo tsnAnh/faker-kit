@@ -13,7 +13,8 @@ from faker_kit_cloud import PERMISSION_MODE, Cloud, CloudError, session_effort, 
 from faker_kit_gh import Refused, Runner, fix_git_protocol
 
 DEFAULT_BACKEND = "claude"
-IGNORED_LIMIT_NOTICE = ("this repository's .agents/dispatch.json still sets {keys}; it is ignored and needs no edit: only the machine's guard.yaml caps "
+IGNORED_LIMIT_NOTICE = ("this repository's .agents/dispatch.json still sets {keys}; it is ignored and needs no edit: "
+                        "the brief's NEEDS-MAC-TEST line picks the backend, and only the machine's guard.yaml caps "
                         "(max_in_flight_per_project, max_in_flight_total, max_in_flight_t3code) count")
 DISPATCH_FILE = ".agents/dispatch.json"
 BACKEND_NAME = re.compile(r"[^A-Za-z0-9_-]")
@@ -59,6 +60,7 @@ class Dispatch:
     default_branch: str
     t3code: object
     ignored_limits: tuple[str, ...] = ()
+    notices: tuple[str, ...] = ()
 
 
 class Launcher(Protocol):
@@ -85,20 +87,15 @@ class ClaudeLauncher:
 
 
 def read_dispatch(text: str | None, default_branch: str) -> Dispatch:
-    if text is None:
-        return Dispatch(DEFAULT_BACKEND, default_branch, None)
     try:
-        config = json.loads(text)
+        config = json.loads(text) if text is not None else None
     except ValueError:
-        raise Refused(f"{DISPATCH_FILE} is not valid JSON, so launch cannot tell which backend it names") from None
+        config = None
     if not isinstance(config, dict):
-        raise Refused(f"{DISPATCH_FILE} must hold one JSON object")
-    backend = config.get("backend", DEFAULT_BACKEND)
-    if not isinstance(backend, str):
-        raise Refused(f"{DISPATCH_FILE} backend must be a name")
-    t3code = config.get("t3code")
-    ignored = tuple(name for name, found in (("max_in_flight", config), ("t3code max_in_flight", t3code)) if isinstance(found, dict) and "max_in_flight" in found)
-    return Dispatch(backend, default_branch, t3code, ignored)
+        return Dispatch(DEFAULT_BACKEND, default_branch, None)
+    section = config.get("t3code")
+    ignored = tuple(name for name, found in (("backend", config), ("max_in_flight", config), ("t3code max_in_flight", section)) if isinstance(found, dict) and name.split()[-1] in found)
+    return Dispatch(DEFAULT_BACKEND, default_branch, section, ignored)
 
 
 Factory = Callable[[Dispatch], Launcher]
@@ -108,7 +105,7 @@ BackendCheck = Callable[[Dispatch], None]
 
 def unknown_backend(dispatch: Dispatch, known: Iterable[str]) -> Refused:
     shown = BACKEND_NAME.sub("?", dispatch.backend)[:32]
-    return Refused(f"{DISPATCH_FILE} names the backend {shown!r}; launch knows {', '.join(sorted(known))}")
+    return Refused(f"launch knows no backend named {shown!r}; it knows {', '.join(sorted(known))}")
 
 
 def pick_factory(dispatch: Dispatch, registry: Mapping[str, Factory]) -> Factory:

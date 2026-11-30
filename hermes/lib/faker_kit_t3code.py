@@ -73,7 +73,7 @@ def text_setting(section: dict[str, object], key: str, shape: re.Pattern[str]) -
 
 def parse_settings(section: object, default_branch: str) -> T3Settings:
     if not isinstance(section, dict):
-        raise Refused(f'{SECTION} is missing: set {{"project": "<T3 project id or absolute path on the Mac>"}} in .agents/dispatch.json to dispatch to T3 Code')
+        raise Refused("no T3 project settings: add the repository under t3code_projects in machine.yaml")
     unknown = sorted(str(key) for key in section if key not in SETTINGS and key not in IGNORED_SETTINGS)
     if unknown:
         raise Refused(f"{SECTION} may hold only {', '.join(SETTINGS)}, not {', '.join(unknown)}")
@@ -88,13 +88,14 @@ def parse_settings(section: object, default_branch: str) -> T3Settings:
     return T3Settings(project, base, provider, model)
 
 
-def with_mapped_project(section: object, repo: str, machine_projects: Mapping[str, str]) -> object:
+def held_t3code(section: object, repo: str, machine_projects: Mapping[str, str]) -> tuple[object, str | None]:
+    held = {**SEEDED_PROJECTS, **machine_projects}.get(repo.lower())
+    if held is not None:
+        return {"project": held}, None
     if isinstance(section, dict) and "project" in section:
-        return section
-    project = {**SEEDED_PROJECTS, **machine_projects}.get(repo.lower())
-    if project is None:
-        raise Refused(f"no T3 project for {repo}: add it under t3code_projects in machine.yaml")
-    return {**section, "project": project} if isinstance(section, dict) else {"project": project}
+        return section, (f"no kit-held T3 project for {repo}, so launch reads the t3code object of {DISPATCH_FILE}; "
+                         "add the repository under t3code_projects in machine.yaml to stop reading the file")
+    raise Refused(f"no T3 project for {repo}: add it under t3code_projects in machine.yaml")
 
 
 def check_t3code_backend(dispatch: Dispatch, brief_name: str, model: str | None, effort: str | None) -> None:
@@ -102,7 +103,7 @@ def check_t3code_backend(dispatch: Dispatch, brief_name: str, model: str | None,
         requested_selection(parse_settings(dispatch.t3code, dispatch.default_branch), model, effort)
         unit_id(brief_name)
     except Refused as err:
-        raise Refused(f"launch is blocked: the t3code project does not resolve ({err}); fix the t3code settings in {DISPATCH_FILE}") from None
+        raise Refused(f"launch is blocked: the t3code project does not resolve ({err}); fix the T3 project of this repository") from None
 
 
 def unit_id(brief_name: str) -> str:
