@@ -649,7 +649,9 @@
     ],
     "allowedWords": [
       "endCursor",
-      "precursor"
+      "isAuxRecursor",
+      "precursor",
+      "recursor"
     ],
     "exceptions": [
       {
