@@ -18,6 +18,7 @@ HEALTH_NAME = re.compile(r"\A[a-z0-9][a-z0-9_-]{0,31}\Z")
 INCIDENT_KEY = re.compile(r"\A[a-z0-9][a-z0-9:_-]{0,80}\Z")
 FAILED_CONCLUSIONS = ("failure", "error", "cancelled", "timed_out", "action_required", "startup_failure")
 NOT_STARTED = "The job was not started because"
+REPO_FILE = ".agents/dispatch.json"
 SETTINGS = {"main_checks", "health", "sources", "andon_on_red"}
 MAIN_KEY = "main"
 MAX_REDIRECTS = 3
@@ -60,31 +61,37 @@ class Report:
     resolved: list[dict[str, object]]
 
 
-def settings(config_text: str | None, alert_hosts: frozenset[str]) -> Settings:
+def settings(config_text: str | None, alert_hosts: frozenset[str], held: Mapping[str, object] | None = None) -> Settings:
+    if held is not None:
+        return incident_section(held, alert_hosts, "guard.yaml incident_settings")
     if config_text is None:
         return Settings(True, (), [], False)
     try:
         config = json.loads(config_text)
     except ValueError:
-        raise IncidentError(".agents/dispatch.json is not valid JSON") from None
+        raise IncidentError(f"{REPO_FILE} is not valid JSON") from None
     section = config.get("incidents", {}) if isinstance(config, dict) else {}
+    return incident_section(section, alert_hosts, f"{REPO_FILE} incidents")
+
+
+def incident_section(section: object, alert_hosts: frozenset[str], where: str) -> Settings:
     if not isinstance(section, dict) or not set(section) <= SETTINGS:
-        raise IncidentError(".agents/dispatch.json incidents may hold only main_checks, health, sources, and andon_on_red")
+        raise IncidentError(f"{where} may hold only main_checks, health, sources, and andon_on_red")
     main_checks, andon = section.get("main_checks", True), section.get("andon_on_red", False)
     if not isinstance(main_checks, bool) or not isinstance(andon, bool):
-        raise IncidentError(".agents/dispatch.json incidents main_checks and andon_on_red must be true or false")
+        raise IncidentError(f"{where} main_checks and andon_on_red must be true or false")
     listed = section.get("health", [])
     health: list[Health] = []
     for item in listed if isinstance(listed, list) else [None]:
         if not isinstance(item, dict) or set(item) != {"name", "url"} or not HEALTH_NAME.match(str(item["name"])) or not health_url(str(item["url"])):
-            raise IncidentError(".agents/dispatch.json incidents.health must list {name, url} with a short name and a plain https URL on a named host")
+            raise IncidentError(f"{where}.health must list {{name, url}} with a short name and a plain https URL on a named host")
         health.append(Health(str(item["name"]), str(item["url"])))
     if len({h.name for h in health}) != len(health):
-        raise IncidentError(".agents/dispatch.json incidents.health names must be unique")
+        raise IncidentError(f"{where}.health names must be unique")
     try:
         sources = validate_sources(section.get("sources", []), alert_hosts)
     except IncidentSourceError as err:
-        raise IncidentError(f".agents/dispatch.json incidents.sources {err}") from None
+        raise IncidentError(f"{where}.sources {err}") from None
     return Settings(main_checks, tuple(health), sources, andon)
 
 
@@ -214,9 +221,10 @@ def fence(text: str, limit: int = 200) -> str:
 
 class Watch:
     def __init__(self, gh: Gh, store: IncidentStore, alert_hosts: frozenset[str], env: Mapping[str, str], shapes: re.Pattern[str],
-                 fetch_api: FetchJson, fetch_url: FetchStatus, now: Callable[[], float]) -> None:
+                 fetch_api: FetchJson, fetch_url: FetchStatus, now: Callable[[], float],
+                 held: Mapping[str, object] | None = None) -> None:
         self.gh, self.store, self.alert_hosts, self.env, self.shapes = gh, store, alert_hosts, env, shapes
-        self.fetch_api, self.fetch_url, self.now = fetch_api, fetch_url, now
+        self.fetch_api, self.fetch_url, self.now, self.held = fetch_api, fetch_url, now, held
 
     def not_started(self, run: dict) -> bool:
         if str(run.get("conclusion") or "").lower() not in FAILED_CONCLUSIONS or not (run.get("output") or {}).get("annotations_count"):
@@ -237,7 +245,7 @@ class Watch:
     def run(self) -> dict:
         default = self.gh.default_branch()
         try:
-            conf = settings(self.gh.file_text(".agents/dispatch.json", default), self.alert_hosts)
+            conf = settings(None if self.held is not None else self.gh.file_text(REPO_FILE, default), self.alert_hosts, self.held)
         except IncidentError as err:
             raise Refused(str(err)) from None
         head = ""

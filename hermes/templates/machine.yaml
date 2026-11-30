@@ -33,6 +33,9 @@ guard:
   # T3 Code projects for `faker-kit launch --backend t3code`, by repository. The kit ships a few; a line here wins.
   # t3code_projects:
   #   OWNER/REPO: <T3 project id>
+  # Incident settings for `faker-kit incidents`, by repository. They stay on this machine, never in the repository.
+  # incident_settings:
+  #   OWNER/REPO: {main_checks: true, health: [{name: api, url: "https://api.example.com/health"}], andon_on_red: false}
 
 # One project bot per repository. Each plays the long-lived coordinator chat for its project.
 projects:

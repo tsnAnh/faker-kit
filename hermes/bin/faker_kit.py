@@ -985,8 +985,9 @@ class Kit:
             env = parse_env_file(self.root / "profiles" / bot.name / ".env")
         except EnvFileError as err:
             raise Refused(str(err)) from None
-        watch = Watch(Gh(self.home, bot.name, str(bot.repo), self.run), IncidentStore(self.home, bot.name), self.policy().alert_hosts, env, SECRET_SHAPES,
-                      self.fetch_api, self.fetch_url, self.now)
+        policy = self.policy()
+        watch = Watch(Gh(self.home, bot.name, str(bot.repo), self.run), IncidentStore(self.home, bot.name), policy.alert_hosts, env, SECRET_SHAPES,
+                      self.fetch_api, self.fetch_url, self.now, policy.incident_settings.get(str(bot.repo).lower()))
         return watch.acknowledge(ack) if ack else watch.run()
 
     def issues(self, bot: Bot, claim: int | None) -> dict:
