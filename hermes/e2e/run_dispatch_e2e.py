@@ -4346,7 +4346,9 @@ def host_scenario(run: Run, work: Path) -> None:
 
     _c, _o, _e, one_local_404 = host("status", post=local_404)
     seed_hooks()
-    events_of = lambda parsed: parsed["data"]["projects"][0]["events"]  # noqa: E731
+    def events_of(parsed: dict) -> dict:
+        return parsed["data"]["projects"][0]["events"]
+
     run.step("host status reports delivered per event when the local listener and the public address answer 2xx and the GitHub hook lists the event, not delivered for an event the hook lacks, "
              "not delivered for an event answered 404 or a public 502, and unverifiable when the gateway does not answer, while every existing row key stays",
              events_of(registered) == dict.fromkeys(everything, "delivered")
