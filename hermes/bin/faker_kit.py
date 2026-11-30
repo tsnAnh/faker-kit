@@ -368,7 +368,7 @@ class Kit:
         ready = checks.run(lambda: self.launch_credentials(target))
         dispatch = checks.run(lambda: self.dispatch(target.name, repo, backend)) if ready is not None else None
         if dispatch is not None:
-            checks.run(lambda: preflight(dispatch, self.backend_checks(brief_file)))
+            checks.run(lambda: preflight(dispatch, self.backend_checks(brief_file, model, effort)))
             checks.run(lambda: pick_factory(dispatch, self.backends(caller.name if caller else "default", brief_file)))
         unit_card_found = self.launch_card(caller, target, brief_file, dispatch, checks)
         if check or show_prompt or text is None or dispatch is None:
@@ -556,10 +556,10 @@ class Kit:
             return found
         return replace(found, backend=backend, t3code=with_mapped_project(found.t3code, repo, self.policy().t3code_projects))
 
-    def backend_checks(self, brief_file: str) -> dict[str, BackendCheck]:
+    def backend_checks(self, brief_file: str, model: str | None, effort: str | None) -> dict[str, BackendCheck]:
         return {
             "claude": check_claude_backend(self.claude_state),
-            "t3code": lambda dispatch: check_t3code_backend(dispatch, Path(brief_file).name),
+            "t3code": lambda dispatch: check_t3code_backend(dispatch, Path(brief_file).name, model, effort),
         }
 
     def backends(self, owner: str, brief_file: str) -> dict[str, Factory]:

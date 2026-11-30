@@ -319,9 +319,38 @@ def path_cases(run: Run, host: Host, bot: str, real: float) -> None:
     exact = host.tool(LAUNCH, base, bot, host.sid(), "t1", "the defaulted launch as printed")
     run.step("t3code guard: a launch with no model in dispatch.json passes with exactly the printed default modelSelection, and another model, another provider, or none is refused",
              code == 0 and base.get("modelSelection") == DEFAULT_SELECTION and not wrong and exact is None, err or (", ".join(wrong) or action(exact)))
-    code, flagged, _ = prepare(run, "flagged.md", "/faker-mode\n\nGOAL: unit flagged.\n", bot, "--model", "haiku", "--effort", "high")
-    run.step("t3code: --model and --effort keep their validation and are reported as not applied to T3",
-             code == 0 and flagged.get("flags_not_applied") == {"model": "haiku", "effort": "high"}, json.dumps(flagged.get("flags_not_applied")))
+    flag_cases(run, host, bot)
+
+
+def flag_cases(run: Run, host: Host, bot: str) -> None:
+    opus = {"instanceId": "claudeAgent", "model": "claude-opus-5-5"}
+    code, chosen, err = prepare(run, "named-model.md", "/faker-mode\n\nGOAL: unit named model.\n", bot, "--model", "claude-opus-5-5")
+    args = {**chosen.get("call", {}).get("args", {}), "projectId": "proj-resolved-from-list"}
+    run.step("t3code: --model with a full claude- name is carried verbatim in modelSelection and printed, with nothing reported as not applied",
+             code == 0 and args.get("modelSelection") == opus and chosen.get("model") == "claudeAgent/claude-opus-5-5"
+             and "flags_not_applied" not in chosen and "model_defaulted" not in chosen, err or json.dumps(chosen)[:300])
+    changed = host.tool(LAUNCH, {**args, "modelSelection": DEFAULT_SELECTION}, bot, host.sid(), "t1", "the chosen-model launch with the default model")
+    exact = host.tool(LAUNCH, args, bot, host.sid(), "t1", "the chosen-model launch as printed")
+    run.step("t3code guard: the call with the chosen model passes once as printed, and the same call with a changed model is refused",
+             blocked(changed, "modelSelection") and exact is None, f"{action(changed)}, {action(exact)}")
+    code, alias, err = prepare(run, "alias-model.md", "/faker-mode\n\nGOAL: unit alias model.\n", bot, "--model", "sonnet")
+    run.step("t3code: --model sonnet resolves through the table to claude-sonnet-5-5",
+             code == 0 and alias.get("call", {}).get("args", {}).get("modelSelection") == DEFAULT_SELECTION and alias.get("model") == "claudeAgent/claude-sonnet-5-5", err)
+    kept = len(records(run, bot))
+    refused = {}
+    for name, flags in (("opus", ["--model", "opus"]), ("haiku", ["--model", "haiku"]), ("xhigh", ["--effort", "xhigh"]), ("max", ["--effort", "max"]),
+                        ("high", ["--effort", "high"]), ("opus high", ["--model", "claude-opus-5-5", "--effort", "high"])):
+        refused[name] = prepare(run, "refused-flags.md", "/faker-mode\n\nGOAL: unit refused flags.\n", bot, *flags)
+    texts = {name: out[2] for name, out in refused.items()}
+    run.step("t3code: an alias with no table entry, an effort above high, and any effort the T3 call has no field for are refused with the reason and start nothing",
+             all(out[0] == 1 for out in refused.values()) and len(records(run, bot)) == kept
+             and "no verified T3 slug for opus: pass the full model name from T3's model list, or add the slug to the table" in texts["opus"]
+             and "no verified T3 slug for haiku" in texts["haiku"]
+             and all("cap of high" in texts[name] for name in ("xhigh", "max"))
+             and all("T3 launch has no effort field known to the kit" in texts[name] for name in ("high", "opus high")), json.dumps(texts)[:400])
+    code, shown, err = prepare(run, "refused-flags.md", "/faker-mode\n\nGOAL: unit refused flags.\n", bot, "--check", "--model", "opus")
+    run.step("t3code: launch --check reports the model refusal and writes no prepared launch",
+             len(records(run, bot)) == kept and "no verified T3 slug for opus" in (err + json.dumps(shown)), err or json.dumps(shown)[:300])
 
 
 def override_cases(run: Run, host: Host, bot: str, real: float) -> None:
@@ -388,6 +417,12 @@ def override_cases(run: Run, host: Host, bot: str, real: float) -> None:
     run.step("t3code override: a repository that already names its T3 project prints the same output with or without the flag, byte for byte",
              code == 0 and code2 == 0 and json.dumps(with_flag, sort_keys=True) == json.dumps(without_flag, sort_keys=True) and with_flag["call"]["args"]["projectId"] == SHOP_PROJECT,
              err or err2 or "identical")
+    before_files = run.gh_now()["files"].copy()
+    code, forced, err = prepare(run, "pal-unit-flag.md", unit, bot, "--model", "claude-opus-5-5")
+    run.step("t3code: a --model that conflicts with dispatch.json's model wins for that launch, the output names the model it replaced, and the repository file is unchanged",
+             code == 0 and forced.get("call", {}).get("args", {}).get("modelSelection") == {"instanceId": "claudeAgent", "model": "claude-opus-5-5"}
+             and forced.get("model") == "claudeAgent/claude-opus-5-5" and forced.get("model_overrides_dispatch") == f"{PROVIDER}/{MODEL}"
+             and run.gh_now()["files"] == before_files, err or json.dumps(forced)[:300])
 
     dispatch(run, claude_repo)
     reasons = [

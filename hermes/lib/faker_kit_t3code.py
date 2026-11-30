@@ -5,6 +5,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from faker_kit_cloud import EFFORT_CEILING, EFFORT_LEVELS
 from faker_kit_gh import Refused
 from faker_kit_guard.t3code import LAUNCH_TOOL, RECORD_KEEP_SECONDS, RECORD_VERSION, launches_dir, locked, message_digest, record_path, write_private
 from faker_kit_launch import DISPATCH_FILE, Dispatch, LaunchResult
@@ -23,6 +24,8 @@ ORIGIN_PREFIX = "origin/"
 DEFAULT_PROVIDER = "claudeAgent"
 DEFAULT_MODEL = "claude-sonnet-5-5"
 BACKEND = "t3code"
+MODEL_ALIASES = {DEFAULT_PROVIDER: {"sonnet": DEFAULT_MODEL}}
+LAUNCH_FIELDS = "projectId, title, message, workspaceStrategy, modelSelection"
 SEEDED_PROJECTS = {
     "titoniumlab/titox-mobile-sdk": "03f86665-683a-41b2-9982-f56069044a53",
 }
@@ -43,6 +46,24 @@ class T3Settings:
     @property
     def selection(self) -> tuple[str, str]:
         return (self.provider, self.model) if self.provider and self.model else (DEFAULT_PROVIDER, DEFAULT_MODEL)
+
+
+def requested_selection(settings: T3Settings, model: str | None, effort: str | None) -> tuple[str, str]:
+    if effort is not None:
+        if EFFORT_LEVELS.index(effort) > EFFORT_LEVELS.index(EFFORT_CEILING):
+            raise Refused(f"--effort {effort} is above the owner's cap of {EFFORT_CEILING}: launch never starts a thread above {EFFORT_CEILING}")
+        raise Refused(
+            f"T3 launch has no effort field known to the kit: the t3_thread_launch call the kit prints carries {LAUNCH_FIELDS} and no effort, "
+            f"so --effort {effort} would be dropped; launch without --effort"
+        )
+    if model is None:
+        return settings.selection
+    if model.startswith("claude-"):
+        return DEFAULT_PROVIDER, model
+    slug = MODEL_ALIASES[DEFAULT_PROVIDER].get(model)
+    if slug is None:
+        raise Refused(f"no verified T3 slug for {model}: pass the full model name from T3's model list, or add the slug to the table")
+    return DEFAULT_PROVIDER, slug
 
 
 def text_setting(section: dict[str, object], key: str, shape: re.Pattern[str]) -> str | None:
@@ -83,9 +104,9 @@ def with_mapped_project(section: object, repo: str, machine_projects: Mapping[st
     return {**section, "project": project} if isinstance(section, dict) else {"project": project}
 
 
-def check_t3code_backend(dispatch: Dispatch, brief_name: str) -> None:
+def check_t3code_backend(dispatch: Dispatch, brief_name: str, model: str | None, effort: str | None) -> None:
     try:
-        parse_settings(dispatch.t3code, dispatch.default_branch)
+        requested_selection(parse_settings(dispatch.t3code, dispatch.default_branch), model, effort)
         unit_id(brief_name)
     except Refused as err:
         raise Refused(f"launch is blocked: the t3code project does not resolve ({err}); fix the t3code settings in {DISPATCH_FILE}") from None
@@ -103,7 +124,7 @@ class T3CodeLauncher:
     def __init__(self, settings: T3Settings, home: Path, bot: str, unit: str, now: Callable[[], float]) -> None:
         self.settings, self.home, self.bot, self.unit, self.now = settings, home, bot, unit, now
 
-    def prepared_args(self) -> dict[str, object]:
+    def prepared_args(self, selection: tuple[str, str]) -> dict[str, object]:
         base = self.settings.base_ref
         strategy: dict[str, object] = {"type": "worktree", "baseRef": base}
         if base.startswith(ORIGIN_PREFIX):
@@ -111,7 +132,7 @@ class T3CodeLauncher:
         args: dict[str, object] = {"title": f"Unit: {self.unit}", "workspaceStrategy": strategy}
         if not self.settings.project_is_path:
             args["projectId"] = self.settings.project
-        provider, model = self.settings.selection
+        provider, model = selection
         args["modelSelection"] = {"instanceId": provider, "model": model}
         return args
 
@@ -141,7 +162,8 @@ class T3CodeLauncher:
                 continue
 
     def start(self, repo: str, prompt: str, _workdir: Path, model: str | None, effort: str | None, /) -> LaunchResult:
-        prepared = self.prepared_args()
+        selection = requested_selection(self.settings, model, effort)
+        prepared = self.prepared_args(selection)
         self.record(repo, message_digest(prompt), prepared)
         fields: dict[str, object] = {"unit": self.unit, "call": {"tool": LAUNCH_TOOL, "args": {**prepared, "message": prompt}}, "max_in_flight": self.settings.max_in_flight}
         if self.settings.project_is_path:
@@ -149,9 +171,11 @@ class T3CodeLauncher:
                 "tool": "mcp__t3code__t3_project_list", "workspaceRoot": self.settings.project,
                 "then": "add the id of the project with that workspaceRoot to call.args as projectId",
             }
-        chosen = "/".join(self.settings.selection)
-        fields["model" if self.settings.provider else "model_defaulted"] = chosen
-        given = {name: value for name, value in (("model", model), ("effort", effort)) if value is not None}
-        if given:
-            fields["flags_not_applied"] = given
+        chosen = "/".join(selection)
+        if model is not None:
+            fields["model"] = chosen
+            if self.settings.provider and self.settings.selection != selection:
+                fields["model_overrides_dispatch"] = "/".join(self.settings.selection)
+        else:
+            fields["model" if self.settings.provider else "model_defaulted"] = chosen
         return LaunchResult(fields)

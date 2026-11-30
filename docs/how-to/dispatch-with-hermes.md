@@ -78,7 +78,7 @@ Connect T3 Code in the Pal app on your Mac. Hermes then exposes T3 Code's tools 
 
 A unit goes through the same steps as a cloud unit, except the session:
 
-1. The bot runs `faker-kit launch --brief-file <unit-id>.md`. Every check a cloud launch makes still runs: the brief rules, the andon cord, both footers. Nothing starts yet. `launch` prints the one `mcp__t3code__t3_thread_launch` call to make (project, the title `Unit: <unit-id>`, a worktree from `base_ref`, the model from `dispatch.json`, and the brief as the message) and records a prepared launch in `~/.hermes/faker-kit/launches/<bot>/`.
+1. The bot runs `faker-kit launch --brief-file <unit-id>.md`. Every check a cloud launch makes still runs: the brief rules, the andon cord, both footers. Nothing starts yet. `launch` prints the one `mcp__t3code__t3_thread_launch` call to make (project, the title `Unit: <unit-id>`, a worktree from `base_ref`, the model from `--model` or else `dispatch.json`, and the brief as the message) and records a prepared launch in `~/.hermes/faker-kit/launches/<bot>/`.
 2. The bot makes that call. The guard passes it only for the message `launch` printed, from the bot that ran `launch`, within one hour, with no argument added or changed, and only once.
 3. T3 Code runs the brief in its own worktree and opens one pull request whose body begins `Unit: <unit-id>`. The bot finds it, babysits it, and lands it with `faker-kit merge`, as for any unit.
 4. The bot reads and waits on the thread with `mcp__t3code__t3_thread_read` and `_wait`, steers it with `_send`, and stops a turn with `_interrupt`. Text from a thread arrives wrapped as untrusted data.
