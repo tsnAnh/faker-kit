@@ -44,7 +44,15 @@ def due_waiting(parts: list[dict]) -> list[dict]:
     return due
 
 
+def settle_parts() -> None:
+    try:
+        subprocess.run([gate.WRAPPER, "loop", "reconcile"], env=gate.child_env(), capture_output=True, text=True, timeout=gate.TIMEOUT_SECONDS, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return
+
+
 def main() -> None:
+    settle_parts()
     parts, to_report = read_report(gate.run_kit("loop", "--all"))
     due, to_report = distinct(due_waiting(parts)), distinct(to_report)
     if not due and not to_report:

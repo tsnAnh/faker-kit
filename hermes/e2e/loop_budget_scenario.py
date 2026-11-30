@@ -171,7 +171,7 @@ def loop_budget_scenario(run: Run) -> None:
                 break
         return found
 
-    for who, bot, seconds in (("project", BOT, "10"), ("chief", CHIEF, "25")):
+    for who, bot, seconds in (("project", BOT, "1"), ("chief", CHIEF, "4")):
         passes = cover(bot, "check", "check", env={"FAKER_KIT_PASS_BUDGET_SECONDS": seconds})
         shows = sum(p["calls"] for p in passes)
         run.step(f"{who} check on {cards} cards with a {seconds} s budget: the first pass stops at it and says partial, every pass stays under 30 s, and the passes together reach every card",
@@ -194,3 +194,44 @@ def loop_budget_scenario(run: Run) -> None:
     digest = one_pass(CHIEF, "digest")
     run.step(f"chief reconcile and digest on {cards} cards stay under 30 s and the digest says whether it is partial",
              all(p["code"] == 0 and p["seconds"] <= 30 for p in chief) and digest["code"] == 0 and digest["seconds"] <= 30 and isinstance(digest["out"]["partial"], bool), digest["line"])
+
+
+    rest_of_board = 450 - len(board.state()["tasks"])
+    reach = [f"reach-{i}" for i in range(rest_of_board)]
+    opened = [{**run.pull(n, head_of(n)), "body": f"Unit: {name}\n\nChange for {name}"} for name, n in zip(reach, range(3001, 4000), strict=False)]
+    for name, pull in zip(reach, opened, strict=True):
+        board.add_card(f"faker-kit:{PROJECT}:{name}", name, unit_body(name) + f"\nPRs: {pull['number']}", status="running")
+    run.update_gh(lambda state: state["pulls"].extend(opened))
+    everything = len(board.state()["tasks"])
+    window = {"FAKER_KIT_PASS_BUDGET_SECONDS": "5"}
+    marks = run.team / "passes" / BOT / "check.json"
+    marks.unlink(missing_ok=True)
+    sweeps = [one_pass(BOT, "check", env=window)]
+    first_view = sweeps[0]["out"]
+    while len(sweeps) < 14 and len(json.loads(marks.read_text())) < first_view["candidates"]:
+        sweeps.append(one_pass(BOT, "check", env=window))
+    slowest = min(p["out"]["reached"] for p in sweeps)
+    run.step(f"check reach on {everything} cards at {CALL_SECONDS}s a call with a 5 s budget: the first pass stops at the budget and says so (partial, not ok, the unreached cards, "
+             "the reason, and how many passes cover the board at its pace), and no pass says ok while a card is unreached",
+             first_view["partial"] is True and first_view["ok"] is False and first_view["unreached"] and "budget ran out" in first_view["unreached_reason"]
+             and isinstance(first_view["passes_to_cover"], int)
+             and all(not (p["out"]["ok"] and p["out"]["unreached"]) and p["out"]["ok"] is False for p in sweeps if p["out"]["partial"]),
+             f"{first_view['reached']}/{first_view['candidates']} reached, {first_view['passes_to_cover']} passes at that pace: {first_view['unreached_reason']}")
+    run.step("check reach: successive passes resume with the oldest-unseen card first, so the resume marker holds every card within "
+             "ceil(cards / the fewest cards any pass read) passes, and every pass exits 0",
+             len(json.loads(marks.read_text())) >= first_view["candidates"] and len(sweeps) <= -(-first_view["candidates"] // slowest) and all(p["code"] == 0 for p in sweeps)
+             and len(sweeps) >= first_view["passes_to_cover"],
+             f"{len(sweeps)} passes, fewest read {slowest}: " + " | ".join(f"r{p['out']['reached']}/c{p['out']['candidates']} {p['seconds']:.1f}s" for p in sweeps))
+    stuck = board.by_key()[f"faker-kit:{PROJECT}:{reach[0]}"]["id"]
+    board.set(show_fail=[stuck])
+    marks.unlink(missing_ok=True)
+    skipped = [one_pass(BOT, "check", env={"FAKER_KIT_PASS_BUDGET_SECONDS": "1000"})]
+    seen = skipped[0]["out"]
+    run.step("check reach: a card Kanban cannot show is listed as unread with the reason, the rest of the board is still read in the same pass, and the pass is never ok",
+             skipped[0]["code"] == 0 and seen["unread"] == [{"id": stuck, "reason": "could not read Kanban (database is locked); nothing was changed"}] and seen["ok"] is False
+             and seen["partial"] is False and seen["reached"] == seen["candidates"] - 1 and any(f["class"] == "unread" and f["card"] == stuck for f in seen["findings"]),
+             json.dumps(seen["unread"]))
+    board.set(show_fail=[])
+    healed = one_pass(BOT, "check", env={"FAKER_KIT_PASS_BUDGET_SECONDS": "1000"})
+    run.step("check reach: once the card can be shown again the next pass reads it and says ok", healed["out"]["ok"] is True and healed["out"]["unread"] == []
+             and healed["out"]["reached"] > 0, healed["line"])

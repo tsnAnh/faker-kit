@@ -121,7 +121,7 @@ def visibility_scenario(run: Run) -> None:
     run.step("visibility lifecycle: closing a unit releases its live claim with reclaim --reason before the card is archived",
              closed[0] == 0 and live_runs(key) == [] and card(key)["status"] == "archived", closed[1].strip())
 
-    pending = board.add_card(f"faker-kit:{PROJECT}:merged-pending", "merged-pending", unit_body("merged-pending"))
+    pending = board.add_card(f"faker-kit:{PROJECT}:merged-pending", "merged-pending", unit_body("merged-pending") + "\nPRs: 7")
 
     def stuck(data: dict) -> None:
         for ident in STALE_BLOCKED:

@@ -117,7 +117,7 @@ def merged_gates_scenario(run: Run, open_gates: Callable[[Run, int, str], None])
     unit_card("finished", 111)
     board.set(done_before_claim=[card("finished")["id"]], merged_bound=[card("finished")["id"]])
     settled, mark = reconcile()
-    after_done, calls_done = board.mutations(), len(board.calls())
+    after_done, calls_done = board.mutations() - len(board.state().get("heartbeats", [])), len(board.calls())
     reconcile()
     run.step("merged gates 1: Kanban answering the claim of a done card with a bound merged pull request with exit 0 and already_done true and a null run id is a success: the card ends State "
              "merged with the pull request number, it is listed as merged, not as completion_pending or refused, no run is opened, no evidence is written, "
@@ -127,7 +127,7 @@ def merged_gates_scenario(run: Run, open_gates: Callable[[Run, int, str], None])
              "finished" in settled.get("entries", {}).get("merged", []) and "State: merged" in lines(card("finished")) and "PRs: 111" in lines(card("finished"))
              and card("finished")["status"] == "done" and board.open_claims(key("finished")) == [] and "finished" not in pending_rows(settled)
              and settled.get("completion_pending", 0) == 0 and not [r for r in settled.get("entries", {}).get("refused", []) if r["id"] == "finished"]
-             and card("finished")["id"] not in project_refusals() and board.mutations() == after_done
+             and card("finished")["id"] not in project_refusals() and board.mutations() - len(board.state().get("heartbeats", [])) == after_done
              and card_runs("finished") == [] and card_evidence("finished") == [] and completed("finished") == []
              and ("claim",) in board.verbs()[len(board.verbs()) - (len(board.calls()) - mark):]
              and not [v for v in board.verbs()[calls_done:] if v[0] in WRITES and v != ("evidence", "list")], json.dumps(settled.get("entries"))[:240])

@@ -329,7 +329,12 @@ class CardPass:
             if self.budget.spent():
                 self.reach.unreached = tuple(c.id for c in self.todo[index:])
                 return
-            item = card_item(self.kanban, self.cards, self.by_key, card, self.kind, self.repos)
+            try:
+                item = card_item(self.kanban, self.cards, self.by_key, card, self.kind, self.repos)
+            except KanbanError as err:
+                self.reach.unread[card.id] = scrub(str(err))[:160]
+                self.checkpoint.mark(card)
+                continue
             self.reach.reached += 1
             if item is None:
                 self.checkpoint.mark(card)

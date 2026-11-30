@@ -4466,6 +4466,7 @@ SCENARIOS: dict[str, Callable[[Ctx], None]] = {
     "kanban-claims": lambda c: kanban_claims_scenario.claims_scenario(c.run()),
     "kanban-evidence": lambda c: kanban_evidence_scenario.evidence_scenario(c.run()),
     "kanban-visibility": lambda c: kanban_visibility_scenario.visibility_scenario(c.run()),
+    "cards-follow-sessions": lambda c: importlib.import_module("cards_follow_sessions_scenario").cards_follow_sessions_scenario(c.run()),
     "loop-budget": lambda c: importlib.import_module("loop_budget_scenario").loop_budget_scenario(c.run()),
     "pickup": scenario_pickup,
     "pickup-limit": lambda c: pickup_limit_scenario.pickup_limit_scenario(c.run()),
