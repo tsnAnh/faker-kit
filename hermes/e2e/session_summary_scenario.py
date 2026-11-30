@@ -88,7 +88,7 @@ def session_scenario(run: Run) -> None:
              and "[redacted]" in shown and len(shown) < 2400,
              shown[-260:].replace("\n", " "))
     body = card("csv-export")
-    run.step("session summary: the first run edits the unit's card text once (and makes the two item cards its Skipped and Open questions lines name), in a section that says it is a claim and holds the head and the time read",
+    run.step("session summary: the first run edits the unit's card text once, in a section that says it is a claim and holds the head and the time read, and makes the two item cards",
              first["card"]["action"] == "edited" and board.mutations() == mutations + 3 and TITLE in body and f"at head {head('1')}" in body and "Read at " in body
              and "Done: added the csv export button." in body
              and TOKEN not in body and "Key: faker-kit:shop:csv-export" in body and body.count(TITLE) == 1, body[-300:].replace("\n", " "))
