@@ -144,8 +144,11 @@ REPOSITORY_CHANGE = re.compile(r"(?i:repository)[ \t]*:[ \t]*\S")
 TRIAGE_BRIEF_PREFIX = "incident-"
 NOT_A_CHANGE = (
     "this unit changes no repository, so it is not for a cloud session: do the research, analysis or report in your own turn with your own tools "
-    "and tell the owner in chat; start a session only after the owner approves a code plan "
-    '(a unit that changes a repository says so on a CHANGES: line of the brief, for example "CHANGES: repository: a CSV export button")'
+    "and tell the owner in chat; start a session only after the owner approves a code plan"
+)
+CHANGES_FORMAT = (
+    "the brief needs one line `CHANGES: repository: <what the pull request changes>` (the word repository in any case, a colon, then the change), "
+    'for example "CHANGES: repository: a CSV export button"; a read-only triage brief is named incident-<key>.md and needs no CHANGES line'
 )
 MAX_BRIEF_CHARS = 60_000
 SESSION_MODEL = re.compile(r"\A(?:opus|sonnet|haiku|fable|claude-[a-z0-9]+(?:-[a-z0-9]+){1,6})\Z")
@@ -432,7 +435,8 @@ class Kit:
         if not Path(brief_file).name.startswith(TRIAGE_BRIEF_PREFIX):
             declared = CHANGES_LINE.search(text)
             if declared is None or not REPOSITORY_CHANGE.match(declared.group(1)):
-                found.append(NOT_A_CHANGE)
+                seen = re.sub(r"[\x00-\x1f\x7f]", " ", declared.group(0))[:80] if declared else "no CHANGES: line"
+                found.append(f"{NOT_A_CHANGE}; {CHANGES_FORMAT}; found: {seen}")
         if len(text) > MAX_BRIEF_CHARS:
             found.append(f"the brief is longer than {MAX_BRIEF_CHARS} characters; write the detail into a file in the repository and point to it")
         if SECRET_SHAPES.search(text):
@@ -787,7 +791,7 @@ class Kit:
                 refusal = label_refusal(data, owner_approved)
                 if refusal:
                     raise Refused(f"#{pr} is {refusal}")
-                problem = self.card_gate(bot, data, owner_approved)
+                problem = self.card_gate(bot, data, owner_approved) or self.setup_gate(gh, pr, owner_approved)
                 if problem:
                     raise Refused(problem)
                 if data.get("draft"):
@@ -810,6 +814,19 @@ class Kit:
                         raise Refused(verdict.message)
                     return self.put_merge(gh, repo, pr, head), verdict.bypassed, marked
             self.sleep(min(MERGE_WAIT_POLL_SECONDS, wait - elapsed))
+
+    @staticmethod
+    def setup_gate(gh: Gh, pr: int, owner_approved: bool) -> str | None:
+        if owner_approved:
+            return None
+        try:
+            files = gh.pull_files(pr)
+        except (Refused, ValueError) as err:
+            return f"cannot read the files of #{pr} ({err}), so it cannot be told from a setup pull request; nothing was merged, the owner merges it with --owner-approved"
+        if DISPATCH_FILE in files:
+            return (f"#{pr} changes {DISPATCH_FILE}, so it is a setup pull request and a bot never merges one on its own: the owner merges it on GitHub, "
+                    f"or asks in their own message and you run `faker-kit merge --pr {pr} --owner-approved`")
+        return None
 
     def card_gate(self, bot: Bot, pull: dict, owner_approved: bool) -> str | None:
         after = cutover(self.home)

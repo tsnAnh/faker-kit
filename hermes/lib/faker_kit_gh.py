@@ -179,6 +179,10 @@ class Gh:
     def pull(self, number: int) -> dict:
         return self.json(f"repos/{self.repo}/pulls/{int(number)}")
 
+    def pull_files(self, number: int) -> list[str]:
+        rows = self.pages(f"repos/{self.repo}/pulls/{int(number)}/files")
+        return [str(row[key]) for row in rows for key in ("filename", "previous_filename") if row.get(key)]
+
     def commit(self, sha: str) -> dict:
         return self.json(f"repos/{self.repo}/commits/{sha}")
 
