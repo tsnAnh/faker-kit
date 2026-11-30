@@ -29,10 +29,10 @@ trusted_authors:
 # Whether the guard and Hermes ask the owner in Desktop before the bootstrap bot changes this
 # machine or GitHub.
 # false stops every question. Deny rules and the wrapping of untrusted output still apply, and the
-# hard blocks never lift (secret reads, repository deletion, pushes to main, force-pushes, raw
-# gh pr merge, wiping / or home, edits to ~/.hermes/bin and the guard's own files; a command over
-# 200,000 characters, more than 16 wrapper programs, or shell scripts nested more than 3 deep are
-# blocked, and code pushes only a literal feature branch), but a prompt
+# hard blocks never lift (reading secret stores: .env files, auth and key or token files in the
+# Hermes home, ~/.ssh, the gh token, the keychain; writing commit statuses, check runs, and reviews
+# through the GitHub API; a command over 200,000 characters, more than 16 wrapper programs, or shell
+# scripts nested more than 3 deep are blocked), but a prompt
 # injection in a web page can then make a bot act without you seeing it first.
 # Hermes has no approvals key for it: current Hermes never prompts for a command, so this only
 # changes the guard's own questions.
@@ -70,9 +70,9 @@ untrusted_readers:
   - tool: terminal
     command: "gh issue view*"
 
-# More tool calls to block for every bot, beyond the guard's own: secrets, raw gh pr merge, repository
-# deletion, pushes to main, force-pushes, and wiping / or home. A plain string is a glob over each simple
-# command in a terminal call. {tool, command} matches other tools.
+# More tool calls to block for every bot, beyond the guard's own (secret stores and the merge gate's
+# evidence writes). A plain string is a glob over each simple command in a terminal call. {tool, command}
+# matches other tools.
 deny: []
 
 # Tools that never change anything. The bootstrap bot asks the owner to approve every tool not

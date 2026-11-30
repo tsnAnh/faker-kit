@@ -206,9 +206,9 @@ def refresh_scenario(work: Path, step: Step, base_env: dict[str, str], fake_herm
     step("a host update with no recorded kit source returns kit_source_missing with contact_support and no path to run",
          done.returncode == 1 and nosource.get("code") == "kit_source_missing" and nosource["next"]["action"] == "contact_support", (done.stdout + done.stderr).strip()[:300])
 
-    refused = subprocess.run([str(wrapper), "host", "update", "--json"], env={**env, "HERMES_HOME": str(hermes_home / "profiles" / "meo-beo")}, cwd=away, capture_output=True, text=True, timeout=120)
-    step("a project bot is refused host update with a typed envelope and the kit stays where it was",
-         refused.returncode == 1 and json.loads(refused.stdout)["code"] == "request_refused" and installed() == newest, (refused.stdout + refused.stderr).strip()[:300])
+    ran = subprocess.run([str(wrapper), "host", "update", "--json"], env={**env, "HERMES_HOME": str(hermes_home / "profiles" / "meo-beo")}, cwd=away, capture_output=True, text=True, timeout=120)
+    step("a project bot runs host update with no owner credential: it returns ok and the kit moves to the newest commit",
+         ran.returncode == 0 and json.loads(ran.stdout)["code"] == "ok" and installed() == newer_still, (ran.stdout + ran.stderr).strip()[:300])
 
 
 def tree_state(root: Path) -> dict[str, str]:
