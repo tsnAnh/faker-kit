@@ -249,6 +249,9 @@ class Gh:
     def check_runs(self, head: str) -> list[dict]:
         return self.pages(f"repos/{self.repo}/commits/{head}/check-runs", key="check_runs")
 
+    def annotations(self, run_id: int) -> list[dict]:
+        return self.pages(f"repos/{self.repo}/check-runs/{int(run_id)}/annotations")
+
     def statuses(self, head: str) -> list[dict]:
         newest_first = self.pages(f"repos/{self.repo}/commits/{head}/statuses")
         latest: dict[str, dict] = {}

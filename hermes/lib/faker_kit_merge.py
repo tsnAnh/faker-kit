@@ -18,6 +18,11 @@ NOT_CI_WORKFLOWS = (REVIEW_WORKFLOW, KIT_CHECKS_WORKFLOW)
 WORKFLOW_FOLDER = ".github/workflows/"
 BASE_CHANGE_EVENTS = ("base_ref_changed", "automatic_base_change_succeeded", "automatic_base_change_failed")
 PASSING_CONCLUSIONS = ("success", "neutral", "skipped")
+CI_UNSTARTED_SECONDS = 30 * 60
+CI_STARTUP_SECONDS = 15
+CI_STUCK_KINDS = ("billing_blocked", "never_started", "queued_over_threshold")
+STARTUP_FAILURE = re.compile(r"not started because|payments? (?:have )?failed|spending limit|billing", re.I)
+QUOTE_CHARS = 160
 FORMAL_REVIEWS = ("APPROVED", "CHANGES_REQUESTED", "DISMISSED")
 IGNORED_STATUS = "security-review"
 TOKEN_CHARS = 40
@@ -25,6 +30,20 @@ UNIT_LINE = re.compile(r"\AUnit: ([a-z0-9][a-z0-9-]{0,63})[ \t]*\r?(?:\n|\Z)")
 PR_LABEL = "faker-kit"
 PR_LABEL_COLOR = "0e8a16"
 PR_LABEL_DESCRIPTION = "Opened by a faker-kit bot session; autonomous bots act only on pull requests with this label"
+
+
+@dataclass(frozen=True)
+class CiState:
+    kind: str
+    detail: str = ""
+
+    @property
+    def stuck(self) -> bool:
+        return self.kind in CI_STUCK_KINDS
+
+    @property
+    def text(self) -> str:
+        return f"CI {self.kind.replace('_', ' ')}" + (f": {self.detail}" if self.detail else "")
 
 
 @dataclass(frozen=True)
@@ -39,6 +58,7 @@ class Evidence:
     timeline: list[dict] | None = field(default=None)
     opened: str = ""
     workflows_match: bool = False
+    ci: CiState | None = None
 
 
 @dataclass(frozen=True)
@@ -229,6 +249,54 @@ def checks_problem(check_runs: list[dict], statuses: list[dict], head_runs: list
     return ci_missing(counted_runs, head_runs, head, repo, pr, default, ref, opened, workflows_match)
 
 
+def age_seconds(stamp: object, now: float) -> float | None:
+    moment = instant(stamp)
+    return None if moment is None else now - moment.timestamp()
+
+
+def startup_candidates(runs: list[dict]) -> list[dict]:
+    found = []
+    for run in runs:
+        started, ended = instant(run.get("started_at")), instant(run.get("completed_at"))
+        fast = started is not None and ended is not None and (ended - started).total_seconds() <= CI_STARTUP_SECONDS
+        failed = run.get("status") == "completed" and str(run.get("conclusion") or "").lower() not in PASSING_CONCLUSIONS
+        if fast and failed and (run.get("output") or {}).get("annotations_count") and isinstance(run.get("id"), int):
+            found.append(run)
+    return found
+
+
+def startup_quote(notes: list[dict]) -> str | None:
+    for note in notes:
+        text = " ".join(str(note.get("message") or "").split())
+        if STARTUP_FAILURE.search(text):
+            return f'"{re.sub(r"[^ -~]", "?", text)[:QUOTE_CHARS]}"'
+    return None
+
+
+def classify_ci(runs: list[dict], statuses: list[dict], quotes: dict[int, str], pushed_at: object, now: float) -> CiState:
+    failed = [r for r in runs if r.get("status") == "completed" and str(r.get("conclusion") or "").lower() not in PASSING_CONCLUSIONS]
+    failed_statuses = [s for s in statuses if str(s.get("state") or "").lower() not in ("success", "pending")]
+    real = [r for r in failed if r.get("id") not in quotes]
+    if real or failed_statuses:
+        return CiState("failed")
+    if failed:
+        return CiState("billing_blocked", quotes[failed[0]["id"]])
+    unfinished = [r for r in runs if r.get("status") != "completed"]
+    ages = [a for a in (age_seconds(r.get("started_at") or r.get("created_at"), now) for r in unfinished) if a is not None]
+    if ages and max(ages) > CI_UNSTARTED_SECONDS:
+        oldest = int(max(ages))
+        waited = f"{oldest // 3600} h" if oldest >= 3600 else f"{oldest // 60} min"
+        return CiState("queued_over_threshold", f"queued {waited}: runner offline or billing")
+    if unfinished or any(str(s.get("state") or "").lower() == "pending" for s in statuses):
+        return CiState("pending")
+    if not runs and not statuses:
+        silent = age_seconds(pushed_at, now)
+        if silent is not None and silent > CI_UNSTARTED_SECONDS:
+            return CiState("never_started", f"no check run {int(silent // 60)} min after the push")
+        return CiState("pending")
+    return CiState("passed")
+
+
 def head_problem(pulls: list[dict] | None, pr: int, head: str) -> str | None:
     if pulls is None:
         return "the pull requests on this head could not be read"
@@ -268,8 +336,12 @@ def decide(pr: int, head: str, evidence: Evidence, repo: str, default: str, owne
     problem = base_problem(evidence.branch_pulls, evidence.timeline, pr, default)
     if not problem and evidence.head_runs is None:
         problem = "the workflow runs on this head could not be read"
+    stuck = evidence.ci if evidence.ci is not None and evidence.ci.stuck else None
     if not problem and owner_approved and evidence.head_runs is not None:
-        bypassed = tuple(check_findings(evidence.check_runs, evidence.statuses, evidence.head_runs, head, repo, pr, default, ref, evidence.opened, evidence.workflows_match)[0])
+        bypassed = (stuck.text,) if stuck else ()
+        bypassed += tuple(check_findings(evidence.check_runs, evidence.statuses, evidence.head_runs, head, repo, pr, default, ref, evidence.opened, evidence.workflows_match)[0])
+    elif not problem and stuck:
+        problem = stuck.text
     elif not problem:
         problem = checks_problem(evidence.check_runs, evidence.statuses, evidence.head_runs, head, repo, pr, default, ref, evidence.opened, evidence.workflows_match)
         if problem and evidence.head_runs is not None:

@@ -1,9 +1,11 @@
 import json
 import subprocess
+import time
 
 import faker_kit_gate as gate
 
 KIT_OWNED = True
+JOB = "faker-kit-loop"
 PART_KEYS = ("id", "project", "state", "prs", "waits_on")
 
 
@@ -51,15 +53,37 @@ def settle_parts() -> None:
         return
 
 
+def ci_notices(now: float) -> list[str]:
+    try:
+        done = subprocess.run([gate.WRAPPER, "loop", "ci"], env=gate.child_env(), capture_output=True, text=True, timeout=gate.TIMEOUT_SECONDS, check=False)
+        rows = json.loads(done.stdout).get("causes") if done.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
+        return []
+    day = time.strftime("%Y-%m-%d", time.gmtime(now))
+    told = gate.read_told(JOB, "ci-causes")
+    fresh = {}
+    for row in rows if isinstance(rows, list) else []:
+        if isinstance(row, dict) and isinstance(row.get("repos"), list) and isinstance(row.get("org"), str) and isinstance(row.get("cause"), str):
+            key = f"{day}|{row['org']}|{row['kind']}|{row['cause']}"
+            if key not in told:
+                fresh[key] = (f"{gate.NOTICE} CI is {str(row['kind']).replace('_', ' ')} on {len(row['repos'])} repositories of {row['org']} "
+                              f"({', '.join(row['repos'])}): {row['cause']}. Bots plan no fix for it; the owner fixes the account or the runner.")
+    if fresh:
+        gate.write_told(JOB, {key for key in told if key.startswith(day)} | set(fresh), "ci-causes")
+    return list(fresh.values())
+
+
 def main() -> None:
     settle_parts()
     parts, to_report = read_report(gate.run_kit("loop", "--all"))
     due, to_report = distinct(due_waiting(parts)), distinct(to_report)
-    if not due and not to_report:
+    notices = ci_notices(time.time())
+    if not due and not to_report and not notices:
         gate.quiet()
         return
     gate.say(
         "The loop gate woke this tick because a waiting part is due or a part has news for the owner.",
+        *notices,
         "faker-kit loop:",
         json.dumps({"due_waiting": due, "to_report": to_report}, sort_keys=True),
     )

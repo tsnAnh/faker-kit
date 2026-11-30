@@ -32,6 +32,7 @@ from urllib.parse import urlsplit
 import card_prefix_scenario
 import card_refs_scenario
 import checkout_lock_scenario
+import ci_classification_scenario
 import gate_scenario
 import guard_scenario
 import import_scenario
@@ -4679,6 +4680,7 @@ SCENARIOS: dict[str, Callable[[Ctx], None]] = {
     "card-refs-backfill": lambda c: card_refs_scenario.card_backfill_refs_scenario(c.run()),
     "card-prefixes": lambda c: card_prefix_scenario.card_prefix_scenario(c.run()),
     "hot-load": scenario_hot_load,
+    "ci-classification": lambda c: ci_classification_scenario.ci_classification_scenario(c.run(), shop_and_crm, ready_head, check_run, OwnerBed, BOT),
     "ready": lambda c: ready_scenario.ready_scenario(c.run(), check_run, workflow_run, CI_PATH),
     "checkout-lock": lambda c: checkout_lock_scenario.checkout_lock_scenario(c.run(), TWO_PROJECT_MACHINE_YAML, shop_and_crm, BOT),
 }

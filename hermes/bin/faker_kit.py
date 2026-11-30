@@ -112,19 +112,25 @@ from faker_kit_launch import (
 from faker_kit_loop import CLOSED, DEFAULT_OUTCOME, OUTCOMES, Loop, LoopError, part_row
 from faker_kit_machine import WEBHOOK_HOST, WEBHOOK_PORT, Machine, MachineError, Project, check_model_choice, edit_guard, load_machine, route_url, routes, secret_env, stale_hook, stale_route
 from faker_kit_merge import (
+    CI_STUCK_KINDS,
     MERGE_METHOD,
     PR_LABEL,
     PR_LABEL_COLOR,
     PR_LABEL_DESCRIPTION,
     UNIT_LINE,
+    CiState,
     Evidence,
     MergeLock,
     card_refusal,
+    classify_ci,
     decide,
     from_fork,
+    gated_checks,
     instant,
     label_refusal,
     label_state,
+    startup_candidates,
+    startup_quote,
     token,
     unit_of,
     unlabeled_text,
@@ -182,7 +188,7 @@ EXIT_PARTIAL = 5
 MATCH_MAX_CHARS = 100
 SHA = re.compile(r"\A[0-9a-f]{40}\Z")
 UPDATED_AT = re.compile(r"\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z")
-LOOP_ACTIONS = {"chief": ("show", "set", "digest", "migrate", "reconcile", "backfill", "close", "check", "align", "title"),
+LOOP_ACTIONS = {"chief": ("show", "set", "digest", "migrate", "reconcile", "backfill", "close", "check", "align", "title", "ci"),
                 "project": ("show", "set", "migrate", "unit", "reconcile", "ready", "backfill", "close", "check", "title")}
 ROLE_COMMANDS = {
     "project": {"launch", "merge", "status", "andon", "incidents", "issues", "loop", "news", "session", "pickup", "host"},
@@ -608,10 +614,49 @@ class Kit:
         ref = str(head_info.get("ref") or "")
         owner = str(((head_info.get("repo") or {}).get("owner") or {}).get("login") or str(head_info.get("label") or "").partition(":")[0])
         head_tree = gh.workflows_tree(head)
-        return Evidence(gh.check_runs(head), gh.statuses(head), gh.reviews(pr),
-                        gh.head_pulls(head), gh.head_runs(head),
+        runs, statuses, head_runs = gh.check_runs(head), gh.statuses(head), gh.head_runs(head)
+        return Evidence(runs, statuses, gh.reviews(pr),
+                        gh.head_pulls(head), head_runs,
                         ref, gh.branch_pulls(owner, ref) if owner and ref else None, gh.timeline(pr), str(pull.get("created_at") or ""),
-                        head_tree is not None and head_tree == gh.workflows_tree(default))
+                        head_tree is not None and head_tree == gh.workflows_tree(default), self.ci_state(gh, head, runs, statuses, head_runs))
+
+    def ci_state(self, gh: Gh, head: str, runs: list[dict], statuses: list[dict], head_runs: list[dict]) -> CiState:
+        counted, counted_statuses = gated_checks(runs, statuses, head_runs, gh.repo)
+        quotes: dict[int, str] = {}
+        for run in startup_candidates(counted):
+            try:
+                quote = startup_quote(gh.annotations(int(run["id"])))
+            except Refused:
+                quote = None
+            if quote:
+                quotes[int(run["id"])] = quote
+        pushed = None
+        if not runs and not statuses:
+            try:
+                pushed = ((gh.commit(head).get("commit") or {}).get("committer") or {}).get("date")
+            except Refused:
+                pushed = None
+        return classify_ci(counted, counted_statuses, quotes, pushed, self.now())
+
+    def ci_causes(self, caller: Bot) -> dict:
+        causes: dict[tuple[str, str], dict] = {}
+        unread = []
+        for bot in sorted(self.policy().projects().values(), key=lambda b: b.project or ""):
+            try:
+                gh = Gh(self.home, caller.name, str(bot.repo), self.run)
+                for pull in gh.open_pulls():
+                    head = str((pull.get("head") or {}).get("sha") or "")
+                    if from_fork(pull, gh.repo) or not SHA.match(head):
+                        continue
+                    state = self.ci_state(gh, head, gh.check_runs(head), gh.statuses(head), gh.head_runs(head))
+                    if state.kind in CI_STUCK_KINDS:
+                        cause = state.detail if state.kind == "billing_blocked" else state.kind
+                        row = causes.setdefault((gh.repo.split("/")[0], cause), {"org": gh.repo.split("/")[0], "kind": state.kind, "cause": cause, "repos": []})
+                        if gh.repo not in row["repos"]:
+                            row["repos"].append(gh.repo)
+            except Refused as err:
+                unread.append({"repo": str(bot.repo), "reason": str(err)[:120]})
+        return {"causes": [row for row in causes.values() if len(row["repos"]) > 1], "unread": unread}
 
     def mergeable_pull(self, gh: Gh, repo: str, pr: int, owner_approved: bool = False, may_ready: bool = False) -> tuple[dict, str, str]:
         for read in range(MERGEABLE_READS):
@@ -1068,6 +1113,8 @@ class Kit:
              reason: str | None = None, close_as: str | None = None, title: str | None = None, text: str | None = None, refs: bool = False) -> dict:
         if action not in LOOP_ACTIONS[caller.role]:
             raise Refused(f"loop {action} is not one of {caller.name}'s actions ({', '.join(LOOP_ACTIONS[caller.role])})")
+        if action == "ci":
+            return self.ci_causes(caller)
         if (reason is not None or close_as is not None) and action != "close":
             raise Refused("--reason and --as belong to loop close")
         if title is not None and action != "unit":
@@ -2302,7 +2349,7 @@ def parser() -> argparse.ArgumentParser:
     cmd.add_argument("--title", help="a short phrase for what changes for the user or the owner, at most 70 characters with the reference; the card title is the reference and this phrase")
     cmd.add_argument("--outcome", choices=OUTCOMES, default=DEFAULT_OUTCOME, help="what done means: a merged pull request (default), or a built, installed, or verified result with evidence")
     cmd = sub.add_parser("loop")
-    cmd.add_argument("action", nargs="?", choices=["show", "set", "digest", "migrate", "unit", "reconcile", "ready", "backfill", "close", "check", "align", "title"], default="show")
+    cmd.add_argument("action", nargs="?", choices=["show", "set", "digest", "migrate", "unit", "reconcile", "ready", "backfill", "close", "check", "align", "title", "ci"], default="show")
     cmd.add_argument("id", nargs="?", type=part_or_unit)
     cmd.add_argument("--dry-run", action="store_true", help="loop migrate, backfill, close: print what would change; writes nothing")
     cmd.add_argument("--apply", action="store_true", help="loop migrate: create the cards, then the cutover marker; loop backfill: rewrite the card bodies")

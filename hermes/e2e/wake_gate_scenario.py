@@ -33,6 +33,7 @@ NO_PRS_PART = {"id": 1, "project": "shop", "state": "waiting", "waits_on": None}
 LOOP_REASON = "a waiting part is due or a part has news for the owner"
 ISSUES_REASON = "faker-kit issues lists 1 issue(s) to handle"
 NO_PULLS = "no open pull requests"
+NOTICE_PREFIX = "faker-kit notice:"
 NOTICE = "faker-kit notice: something the kit's own code reports"
 STATUS = [
     f"#1 | unit csv | by alice | ready | labeled | mergeable | updated 2026-11-09T01:00:00Z | head {'a' * 40} | ready to merge",
@@ -938,7 +939,7 @@ class Gates:
         (self.fake / "calls.log").unlink(missing_ok=True)
         quiet = serve_loop([])
         step("the loop gate settles the parts with faker-kit loop reconcile, then runs one faker-kit loop --all and stays quiet when the chief holds no part",
-             self.silent(quiet) and self.calls() == ["loop reconcile", "loop --all"], self.say(quiet))
+             self.silent(quiet) and self.calls() == ["loop reconcile", "loop --all", "loop ci"], self.say(quiet))
         idle = serve_loop([part(4, "in-progress"), part(5, "handed-out", prs=[9]), part(6, "ready-to-merge", reported="ready-to-merge")])
         step("parts that are only in progress, handed out, or already reported keep it quiet", self.silent(idle), self.say(idle))
         pending = serve_loop([waiting, part(1, "in-progress", prs=[7])])
@@ -970,6 +971,19 @@ class Gates:
             outcome[label] = self.failed(self.tick(LOOP), message)
         step("when faker-kit loop --all fails or prints an unexpected shape the loop gate exits non-zero with a short message and nothing on stdout, so the chief runs the pass itself",
              all(outcome.values()), json.dumps(outcome))
+        cause = {"org": "acme", "kind": "billing_blocked", "cause": '"The job was not started because recent account payments have failed"', "repos": ["acme/shop", "acme/crm"]}
+        self.program("loop", loop_json([]))
+        self.program("loop-ci", json.dumps({"causes": [cause], "unread": []}))
+        told = self.tick(LOOP)
+        notices = [row for row in told.stdout.splitlines() if row.startswith(NOTICE_PREFIX)]
+        again = self.tick(LOOP)
+        self.program("loop-ci", json.dumps({"causes": [cause, {**cause, "org": "other", "repos": ["other/a", "other/b"]}], "unread": []}))
+        second = self.tick(LOOP)
+        step("a cause blocking CI on two repositories of one org prints one notice naming both, the next tick prints none, and a second org's cause prints its own once",
+             self.woke(told, LOOP_REASON) and len(notices) == 1 and "acme/shop, acme/crm" in notices[0] and "payments have failed" in notices[0] and self.silent(again)
+             and len([row for row in second.stdout.splitlines() if row.startswith(NOTICE_PREFIX)]) == 1 and "other/a" in second.stdout, told.stdout + second.stdout)
+        self.program("loop-ci", None)
+        shutil.rmtree(self.gates, ignore_errors=True)
         step("the loop gate keeps no state of its own", not self.gates.exists() or not any(self.gates.glob("**/faker-kit-loop*")), "no loop gate file under the gates folder")
 
     def real_loop(self, chief: str, env: dict[str, str]) -> None:
