@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 import yaml
-from faker_kit_machine import ROUTE_JOBS, secret_env, stale_route
+from faker_kit_machine import PR_EVENTS, ROUTE_JOBS, secret_env, stale_route
 
 if TYPE_CHECKING:
     from run_dispatch_e2e import Run
@@ -137,6 +137,11 @@ def hot_load_scenario(run: Run, machine_yaml: str) -> None:
              code == 0 and added.get("loaded") == "hot" and [h["ping"] for h in added["webhooks"]] == ["ok", "ok"] and added["webhooks_live"] is True
              and reader.restarts() == reader.restarts_seen == 0 and all(r in (200, 202) for _, r in reader.hits) and {p.rsplit("/", 1)[-1] for p, _ in reader.hits} == set(names)
              and not set(names) & set(reader.static), json.dumps([added.get("loaded"), reader.restarts(), reader.hits[:4]]))
+
+    probe_hits = [(p, r) for p, r in reader.hits if p.endswith("-pr")]
+    run.step("the hot-loaded pr subscription carries every PR_EVENTS event and the per-event probe, sent to the gateway that read the file after it started, reports each one delivered",
+             stored["crm-bot-pr"]["events"] == list(PR_EVENTS) and added["events"] == dict.fromkeys([*PR_EVENTS, "issues"], "delivered")
+             and len(probe_hits) >= 2 * len(PR_EVENTS) and all(r in (200, 202) for _, r in probe_hits), json.dumps(added["events"])[:300])
 
     fields = {"events", "secret", "profile", "cron_job", "deliver", "prompt", "filters", "managed_by"}
     run.step("the subscriptions file is mode 0600 valid JSON with one entry per route carrying the reader's fields, the literal secret and the kit's marker; the static config keeps its ${VAR} form",

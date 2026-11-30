@@ -26,10 +26,11 @@ SUBSCRIPTION_PROVIDER = "claude-subscription-directsdk-experimental"
 
 WEBHOOK_HOST = "127.0.0.1"
 WEBHOOK_PORT = 8644
+PR_EVENTS = ("pull_request", "pull_request_review", "pull_request_review_comment", "pull_request_review_thread", "check_suite", "check_run",
+             "workflow_run", "status", "issue_comment", "push")
 ROUTE_JOBS: dict[str, tuple[str, tuple[str, ...], str, tuple[dict[str, str], ...]]] = {
-    "pr": ("faker-kit-babysit", ("pull_request", "pull_request_review", "check_suite", "status"),
-           "GitHub event {event_type} ({action}) in {repository.full_name}. Pull request {pull_request.number}, "
-           "check suite head {check_suite.head_sha}. Babysit the open pull requests.", ()),
+    "pr": ("faker-kit-babysit", PR_EVENTS,
+           "GitHub event {event_type} in {repository.full_name}. Babysit the open pull requests.", ()),
     "issues": ("faker-kit-babysit", ("issues",),
                "GitHub event issues ({action}) in {repository.full_name}: the faker:fix label was added to issue {issue.number}. "
                "Follow the Bug reports section of the dispatch skill.",

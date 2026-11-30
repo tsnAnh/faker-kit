@@ -134,11 +134,20 @@ def part_follows_units_scenario(run: Run) -> None:
 
     own = make_part("Visitors reset the catalog")
     pull(710, True)
+    run.update_gh(lambda state: next(p for p in state["pulls"] if p["number"] == 710).update(merged_by={"login": "octo-merger"}))
     assert chief("loop", "set", own, "--state", "in-progress", "--pr", "710")[0] == 0
     run.clock += 7 * 3600
     own_out = json_of(chief("loop", "reconcile"))
     run.step("part follows units 4: a part with its own pull request and no units settles exactly as before",
              own in own_out["entries"]["merged"] and part_state(own) == "merged" and part_prs(own) == "710" and own not in waiting(own_out), brief(own_out))
+
+    verbs_mark = len(board.verbs())
+    json_of(chief("loop", "reconcile"))
+    merged_lines = [line for line in part_card(own)["body"].splitlines() if line.startswith("History: merged by")]
+    run.step("part follows units 4: a part settled merged records the merge actor GitHub names once as a History line, a second reconcile adds none and writes nothing, "
+             "and a part whose pull request names no merge actor records none",
+             merged_lines == ["History: merged by octo-merger"] and not [v for v in board.verbs()[verbs_mark:] if v[0] in ("edit", "complete", "claim", "schedule")]
+             and "merged by" not in part_card(single)["body"], json.dumps(merged_lines))
 
     installed = make_part("Visitors install the catalog app", "--outcome", "installed")
     pull(711, True)
