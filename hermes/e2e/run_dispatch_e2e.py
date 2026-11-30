@@ -283,6 +283,7 @@ if args[0] == "api":
         read_fails("timeline")
         answer(state.get("timelines", {}).get(route.split("/")[-2], []))
     elif route.startswith(prefix + "/pulls/") and route.endswith("/files"):
+        read_fails("pull_files")
         answer(state["pull_files"].get(route.split("/")[-2], [{"filename": "README.md"}]))
     elif route.startswith(prefix + "/pulls/") and route.endswith("/reviews"):
         answer(state["reviews"].get(route.split("/")[-2], []))
@@ -1149,8 +1150,16 @@ def sessions_only_for_changes(run: Run) -> None:
     sessions, claims = started(), hermes_claims()
     code, _, err = run.kit("launch", "--brief-file", str(run.brief("admob-perf-research.md", admob, changes=False)))
     run.step("launch refuses a research-only brief with every other required field, with the one reason, and starts no session and claims no card",
-             code == 1 and faker_kit.NOT_A_CHANGE.split(" (")[0] in err and "CHANGES: repository:" in err
+             code == 1 and faker_kit.NOT_A_CHANGE in err and "CHANGES: repository: <what the pull request changes>" in err
+             and "for example \"CHANGES: repository: a CSV export button\"" in err
+             and "incident-<key>.md" in err and "found: CHANGES: none: research and a written report" in err
              and started() == sessions and hermes_claims() == claims, err.strip())
+    code, _, err = run.kit("launch", "--brief-file", str(run.brief("no-changes-line.md", "/faker-mode\n\nGOAL: x.\nOWNER DECISIONS: none: x\n", changes=False)))
+    run.step("launch names the missing line when the brief has no CHANGES line",
+             code == 1 and "found: no CHANGES: line" in err and "CHANGES: repository: <what the pull request changes>" in err, err.strip())
+    code, _, err = run.kit("launch", "--brief-file", str(run.brief("add-a-button.md", "/faker-mode\n\nGOAL: x.\nOWNER DECISIONS: none: x\nCHANGES: add a button\n", changes=False)))
+    run.step("launch prints the required form, the example and the line it found for CHANGES: add a button",
+             code == 1 and "found: CHANGES: add a button" in err and "CHANGES: repository: <what the pull request changes>" in err and "CHANGES: repository: a CSV export button" in err, err.strip())
     code, out, err = run.kit("launch", "--brief-file", str(run.brief("admob-csv-export.md", admob.replace("none: research and a written report", "repository: a CSV export button"), changes=False)))
     run.step("the same brief with CHANGES: repository: starts a session", code == 0 and started() == sessions + 1, out.strip() or err.strip())
 
@@ -1160,7 +1169,7 @@ def sessions_only_for_changes(run: Run) -> None:
             body = "/faker-mode\n\nGOAL: x.\n" + (f"CHANGES:{value}\n" if value is not None else "") + "SCOPE: x.\n"
             before = started()
             code, _, err = run.kit("launch", "--brief-file", str(run.brief(f"changes-{expect_ok}-{position}.md", body, changes=False)))
-            ok = code == 0 and started() == before + 1 if expect_ok else code == 1 and faker_kit.NOT_A_CHANGE.split(" (")[0] in err and started() == before
+            ok = code == 0 and started() == before + 1 if expect_ok else code == 1 and faker_kit.NOT_A_CHANGE in err and started() == before
             if not ok:
                 bad.append(f"{value!r}: {err.strip()[:80]}")
         return bad
@@ -1547,7 +1556,7 @@ def merge_scenario(run: Run) -> None:
     open_gates(run, 1, head)
     line = ready_line()
     run.step("green CI from a pull_request run of this head lets every gate pass", line.endswith(" | ready to merge"), line)
-    for path in (".github/workflows/ci.yml", ".agents/dispatch.json", "hermes/plugin/faker_kit_guard/policy.py", "hermes/templates/guard.yaml",
+    for path in (".github/workflows/ci.yml", ".agents/dispatch.json.bak", "hermes/plugin/faker_kit_guard/policy.py", "hermes/templates/guard.yaml",
                  "infra/main.tf", "billing/charge.py", "deps/yarn.lock"):
         run.update_gh(lambda state, path=path: state["pull_files"].__setitem__("1", [{"filename": "README.md"}, {"filename": path}]))
         open_gates(run, 1, head)
@@ -1556,6 +1565,24 @@ def merge_scenario(run: Run) -> None:
         run.step(f"merge lands a pull request that touches {path} when the other gates pass, on its exact head",
                  landed.get("merged") is True and landed.get("head") == head and run.merged() == [{"pr": 1, "sha": head, "method": "squash"}], result[1].strip() or result[2].strip())
         run.update_gh(lambda state: (state["merges"].clear(), next(p for p in state["pulls"] if p["number"] == 1).update(state="open", merged_at=None)))
+    for name, files in (("adds .agents/dispatch.json", [{"filename": "README.md"}, {"filename": ".agents/dispatch.json", "status": "added"}]),
+                        ("renames .agents/dispatch.json away", [{"filename": "agents.json", "previous_filename": ".agents/dispatch.json"}])):
+        run.update_gh(lambda state, files=files: state["pull_files"].__setitem__("1", files))
+        open_gates(run, 1, head)
+        result = run.merge(1)
+        run.step(f"a project bot's merge without --owner-approved refuses a pull request that {name}, naming the owner and the flag, and merges nothing",
+                 refused(result, "setup pull request") and "--owner-approved" in result[2] and untouched(result), result[2].strip())
+        approved = run.kit("merge", "--pr", "1", "--owner-approved")
+        landed = json.loads(approved[1]) if approved[0] == 0 else {}
+        run.step(f"the same pull request lands with --owner-approved on its exact head ({name})", landed.get("merged") is True and landed.get("head") == head
+                 and run.merged() == [{"pr": 1, "sha": head, "method": "squash"}], approved[1].strip() or approved[2].strip())
+        run.update_gh(lambda state: (state["merges"].clear(), next(p for p in state["pulls"] if p["number"] == 1).update(state="open", merged_at=None)))
+    run.update_gh(lambda state: state["pull_files"].__setitem__("1", [{"filename": "README.md"}]))
+    open_gates(run, 1, head)
+    run.update_gh(lambda state: state.__setitem__("fail_reads", ["pull_files"]))
+    result = run.merge(1)
+    run.step("merge refuses when GitHub fails the pull request files read, because a setup pull request cannot be ruled out",
+             result[0] != 0 and "cannot read the files" in result[2] and untouched(result), result[2].strip())
     run.update_gh(lambda state: state["pull_files"].pop("1"))
 
     def sends() -> list[str]:
