@@ -221,7 +221,7 @@ class Gates:
         retried = self.tick(BABYSIT)
         after = self.tick(BABYSIT)
         step("a woken turn that ended in error is retried once by the real gate even when the real status is unchanged, and the tick after it is quiet",
-             self.woke(retried, RUN_FAILED) and self.silent(after), self.say(retried))
+             self.woke(retried, RUN_FAILED) and self.silent(after), f"{self.say(retried)} || after: {self.say(after)}")
         self.set_last_run(None)
 
         update(lambda state: [pull.update(state="closed") for pull in state["pulls"]])
