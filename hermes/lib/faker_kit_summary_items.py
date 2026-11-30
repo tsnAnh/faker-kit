@@ -107,6 +107,7 @@ def scan_text(text: str, origin: str) -> list[Raw]:
     section: str | None = None
     fenced = False
     last: int | None = None
+    inline = False
     for line in text.splitlines()[:MAX_LINES]:
         if line.lstrip().startswith("```"):
             fenced = not fenced
@@ -116,7 +117,7 @@ def scan_text(text: str, origin: str) -> list[Raw]:
         head = heading_of(line) if not BULLET.match(line) or line.lstrip().startswith(("**", "__")) else None
         if head is not None:
             section, rest = head[0], head[1]
-            last = None
+            last, inline = None, bool(rest)
             if rest:
                 got = classify(rest, section)
                 if got:
@@ -124,8 +125,10 @@ def scan_text(text: str, origin: str) -> list[Raw]:
                     last = len(found) - 1
             continue
         if OTHER_HEADING.match(line):
-            section, last = None, None
+            section, last, inline = None, None, False
             continue
+        if inline and not BULLET.match(line) and line[:1] not in (" ", "\t"):
+            section, last, inline = None, None, False
         if last is not None and line[:1] in (" ", "\t") and not BULLET.match(line):
             held = found[last]
             found[last] = Raw(held.cls, held.where, f"{held.line}\n{line.strip()}")

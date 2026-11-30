@@ -88,19 +88,19 @@ def session_scenario(run: Run) -> None:
              and "[redacted]" in shown and len(shown) < 2400,
              shown[-260:].replace("\n", " "))
     body = card("csv-export")
-    run.step("session summary: the first run edits the unit's card text once, in a section that says it is a claim and holds the head and the time read",
-             first["card"]["action"] == "edited" and board.mutations() == mutations + 1 and TITLE in body and f"at head {head('1')}" in body and "Read at " in body
+    run.step("session summary: the first run edits the unit's card text once (and makes the two item cards its Skipped and Open questions lines name), in a section that says it is a claim and holds the head and the time read",
+             first["card"]["action"] == "edited" and board.mutations() == mutations + 3 and TITLE in body and f"at head {head('1')}" in body and "Read at " in body
              and "Done: added the csv export button." in body
              and TOKEN not in body and "Key: faker-kit:shop:csv-export" in body and body.count(TITLE) == 1, body[-300:].replace("\n", " "))
     again = json_of(project("session", "summary", "csv-export"))
-    run.step("session summary: the same summary at the same head a second time edits nothing", again["card"]["action"] == "unchanged" and board.mutations() == mutations + 1
+    run.step("session summary: the same summary at the same head a second time edits nothing", again["card"]["action"] == "unchanged" and board.mutations() == mutations + 3
     and card("csv-export") == body, json.dumps(again["card"]))
     run.update_gh(lambda state: next(p for p in state["pulls"] if p["number"] == 12).update(head=head("5")))
     comments(12, (author, COMMENT), (author, "Closing summary:\nDone: the pdf export too.\nSkipped: none.\nOpen questions: none.\nBlockers: none."))
     moved = json_of(project("session", "summary", "12"))
     newer = card("csv-export")
     run.step("session summary: a new head with a new comment edits the card once and replaces the section, so one section holds the new head",
-             moved["card"]["action"] == "edited" and moved["head"] == head("5") and board.mutations() == mutations + 2 and newer.count(TITLE) == 1 and f"at head {head('5')}" in newer
+             moved["card"]["action"] == "edited" and moved["head"] == head("5") and board.mutations() == mutations + 4 and newer.count(TITLE) == 1 and f"at head {head('5')}" in newer
              and f"at head {head('1')}" not in newer and "the pdf export too" in newer, newer[-260:].replace("\n", " "))
 
     refreshed = project("loop", "unit", "csv-export", "--title", "Visitors see the fixture change")
