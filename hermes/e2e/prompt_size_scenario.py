@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from t3code_scenario import GOOD, claude_calls, dispatch, records
+from t3code_scenario import GOOD, claude_calls, dispatch, records, remove_dispatch
 
 if TYPE_CHECKING:
     from run_dispatch_e2e import Run
@@ -54,9 +54,14 @@ def first_message(run: Run, backend: str, printed: dict) -> str:
 
 
 def backend_steps(run: Run, backend: str) -> None:
-    dispatch(run, {"backend": "claude"} if backend == "claude" else GOOD)
+    if backend == "claude":
+        remove_dispatch(run)
+    else:
+        dispatch(run, {"t3code": GOOD["t3code"]})
+    answer = "yes" if backend == "t3code" else "no"
     calls, prepared = claude_calls(run), len(records(run, "meo-beo"))
     for label, text in (("fix-issue template", filled_template()), ("bot brief", LONG_BRIEF)):
+        text = text.replace("NEEDS-MAC-TEST: no ", f"NEEDS-MAC-TEST: {answer} ")
         name = f"size-{backend}-{label.split()[0]}.md"
         report, said = preview(run, name, text)
         prompt = report.get("prompt", "")
@@ -68,16 +73,17 @@ def backend_steps(run: Run, backend: str) -> None:
         run.step(f"prompt size: {backend} fixed footers for the {label} stay within the budget", not over_budget(report) and report["fixed_chars"] < BUDGET["fixed_footers_chars"],
                  "; ".join(over_budget(report)) or table(report))
         run.step(f"prompt size: {backend} prompt for the {label} holds each fixed footer once", all(prompt.count(phrase) - text.count(phrase) == 1 for phrase in PHRASES), table(report))
-    code, out, err = run.kit("launch", "--brief-file", str(run.brief(f"size-{backend}-real.md", LONG_BRIEF)))
+    routed = LONG_BRIEF.replace("NEEDS-MAC-TEST: no ", f"NEEDS-MAC-TEST: {answer} ")
+    code, out, err = run.kit("launch", "--brief-file", str(run.brief(f"size-{backend}-real.md", routed)))
     printed = json.loads(out) if code == 0 else {}
     sent = first_message(run, backend, printed) if code == 0 else ""
-    expected, _ = preview(run, f"size-{backend}-real.md", LONG_BRIEF)
+    expected, _ = preview(run, f"size-{backend}-real.md", routed)
     run.step(f"prompt size: {backend} sends the session exactly the prompt the preview printed", code == 0 and sent == expected.get("prompt") and len(sent) == expected.get("total_chars"),
              err.strip() or f"{len(sent)} chars sent")
 
 
 def notice_steps(run: Run) -> None:
-    dispatch(run, {"backend": "claude"})
+    remove_dispatch(run)
     long_text = LONG_BRIEF + "\n" + "x" * 200
     short_text = filled_template()
     shown, _ = preview(run, "notice-long.md", long_text)
