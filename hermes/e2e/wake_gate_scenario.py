@@ -164,6 +164,7 @@ class Gates:
         self.program("loop-reconcile", json.dumps(RECONCILE_QUIET))
         self.program("loop-ready", json.dumps(READY_QUIET))
         self.program("session-conflicts", json.dumps(CONFLICTS_QUIET))
+        self.program("merge---pending", json.dumps({"requests": [], "notices": []}))
 
     def calls(self) -> list[str]:
         log = self.fake / "calls.log"
@@ -291,7 +292,8 @@ class Gates:
         step("the babysit gate's first tick with a pull request open wakes the agent with the issues JSON and the status lines as its Script Output, after one faker-kit issues and one status",
              self.woke(first, NOT_RECORDED) and first.stdout.splitlines()[1:6] == ["faker-kit issues:", issues_json([]), "faker-kit status:", *STATUS]
              and first.stdout.splitlines()[6].startswith("Closing summaries to read: unit csv (#1, head aaaaaaa, ready)") and len(first.stdout.splitlines()) == 7
-             and self.calls() == ["issues", "loop reconcile", "loop ready", "session conflicts", "pickup status --no-job", "status", "news", "loop check", "loop show"], self.say(first))
+             and self.calls() == ["issues", "merge --pending", "loop reconcile", "loop ready", "session conflicts", "pickup status --no-job", "status", "news", "loop check", "loop show"],
+             self.say(first))
         step("it stores the status fingerprint and the wake time as an owner-only file, with no temp file left beside it",
              set(stored) == {"fingerprint", "woke_at", "retries", "pulls", "asked", "units", "stuck"} and stored["asked"] == [f"csv|{'a' * 40}|ready"]
              and stored["retries"] == 0 and stored["stuck"] == []
@@ -559,6 +561,36 @@ class Gates:
         calls = self.calls()
         step("conflict gate: the action runs after loop reconcile and before the pickup and status reads on every tick",
              calls.index("loop reconcile") < calls.index("session conflicts") < calls.index("pickup status --no-job") < calls.index("status"), " ".join(calls[:6]))
+        self.reset()
+
+    def merge_requests(self) -> None:
+        step = self.run.step
+        merged = {"key": "merged:70:1.0", "line": "Merge request: #70 merged for the owner's request (desktop:t-s1); approved head aaaaaaaaaaaa, merged head bbbbbbbbbbbb; tell the owner once"}
+        stuck = {"key": "stuck:73:1.0", "line": "Merge request: the owner's request to merge #73 (desktop:t-s2) has waited more than 24 hours and still cannot land: conflicts; tell the owner once"}
+        self.reset()
+        self.serve(STATUS)
+        self.tick(BABYSIT)
+        self.program("merge---pending", json.dumps({"requests": [], "notices": [merged]}))
+        first = self.tick(BABYSIT)
+        lines = [r for r in first.stdout.splitlines() if r.startswith("Merge request:")]
+        second = self.tick(BABYSIT)
+        step("request gate: a merged notice from faker-kit merge --pending wakes the agent with its line once, and the next tick stays quiet",
+             self.woke(first, merged["line"]) and lines == [merged["line"]] and self.silent(second), self.say(first))
+        self.program("merge---pending", json.dumps({"requests": [], "notices": [stuck]}))
+        late = self.tick(BABYSIT)
+        still = self.tick(BABYSIT)
+        self.program("merge---pending", json.dumps({"requests": [], "notices": []}))
+        gone = self.tick(BABYSIT)
+        self.program("merge---pending", json.dumps({"requests": [], "notices": [stuck]}))
+        back = self.tick(BABYSIT)
+        step("request gate: a 24-hour notice printed on every command run reaches the agent once; the same key after the request left and came back is a new request's notice",
+             self.woke(late, stuck["line"]) and self.silent(still) and self.silent(gone) and wakes(back.stdout), self.say(late))
+        self.program("merge---pending", "", 1, "boom")
+        broken = self.tick(BABYSIT)
+        broken_again = self.tick(BABYSIT)
+        step("request gate: a command that cannot run prints one line once and the rest of the tick still ran",
+             wakes(broken.stdout) and "faker-kit merge --pending could not run this tick" in broken.stdout and "faker-kit status:" in broken.stdout and self.silent(broken_again), self.say(broken))
+        self.program("merge---pending", json.dumps({"requests": [], "notices": []}))
         self.reset()
 
     def card_events(self) -> None:
@@ -1137,6 +1169,7 @@ def fake_wake_scenario(run: Run, hermes: Path, bot: str, chief: str, env: dict[s
         gates.card_check()
         gates.ready_gate()
         gates.conflicts()
+        gates.merge_requests()
         gates.pickup()
         gates.stuck_units()
         gates.summaries()

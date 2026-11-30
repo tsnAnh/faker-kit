@@ -81,6 +81,18 @@ def settle_cards() -> tuple[dict[str, str], dict[str, str], bool]:
     return found, notices, report.get("partial") is True
 
 
+def request_notices() -> dict[str, str]:
+    try:
+        done = subprocess.run([gate.WRAPPER, "merge", "--pending"], env=gate.child_env(), capture_output=True, text=True, timeout=gate.TIMEOUT_SECONDS, check=False)
+        report = json.loads(done.stdout) if done.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        report = None
+    rows = report.get("notices") if isinstance(report, dict) else None
+    if not isinstance(rows, list):
+        return {"could-not-run": "faker-kit merge --pending could not run this tick; run faker-kit merge --pending"}
+    return {str(row["key"]): str(row["line"]) for row in rows if isinstance(row, dict) and isinstance(row.get("key"), str) and isinstance(row.get("line"), str)}
+
+
 def ready_lines() -> dict[str, str]:
     try:
         done = subprocess.run([gate.WRAPPER, "loop", "ready"], env=gate.child_env(), capture_output=True, text=True, timeout=gate.TIMEOUT_SECONDS, check=False)
@@ -125,6 +137,11 @@ def pickup_lines() -> dict[str, str]:
 
 def main() -> None:
     issues = listed_issues()
+    requests = request_notices()
+    told_requests = read_told("requests")
+    fresh_requests = [line for key, line in requests.items() if key not in told_requests]
+    if told_requests != set(requests):
+        write_told(set(requests), "requests")
     settled, pending, partial = settle_cards()
     told = read_told()
     refusals = [line for key, line in settled.items() if key not in told]
@@ -152,7 +169,8 @@ def main() -> None:
     undelivered = chief_news.deliver(lines, time.time())
     cards = card_check_line()
     ready = f"faker-kit pickup: {len(fresh_picks)} ready unit card(s) to pick up" if fresh_picks else None
-    news = news or undelivered or cards or (refusals[0] if refusals else None) or (fresh_ready[0] if fresh_ready else None) or (conflicts[0] if conflicts else None) or ready
+    news = (news or undelivered or cards or (fresh_requests[0] if fresh_requests else None) or (refusals[0] if refusals else None)
+            or (fresh_ready[0] if fresh_ready else None) or (conflicts[0] if conflicts else None) or ready)
     told_pending = read_told("pending")
     notices = [line for key, line in pending.items() if key not in told_pending]
     wake = gate.tick(JOB, lines, time.time(), news, summaries=True, stuck=gate.stuck_units(time.time()))
@@ -170,6 +188,7 @@ def main() -> None:
         *wake.lines,
         *([undelivered] if undelivered else []),
         *([cards] if cards else []),
+        *fresh_requests,
         *refusals,
         *notices,
         *fresh_ready,
