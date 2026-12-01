@@ -4,6 +4,7 @@ import json
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -25,8 +26,16 @@ def review(user: str, state: str, commit: str, kind: str = "Bot") -> dict:
     return {"user": {"login": user, "type": kind}, "state": state, "commit_id": commit, "body": "Needs work.\n\nRisk: high"}
 
 
+ACTIONS = {"id": 15368, "slug": "github-actions"}
+OTHER_APP = {"id": 40113, "slug": "ios-ci-bot"}
+
+
 def check(name: str, suite: int, conclusion: str = "success", status: str = "completed", **fields: object) -> dict:
-    return {"name": name, "status": status, "conclusion": conclusion, "check_suite": {"id": suite}, **fields}
+    return {"name": name, "status": status, "conclusion": conclusion, "check_suite": {"id": suite}, "app": ACTIONS, **fields}
+
+
+def override_ledger_rows(ledger: Path) -> list[dict]:
+    return [json.loads(line) for line in ledger.read_text().splitlines()] if ledger.is_file() else []
 
 
 def merge_verdict_scenario(run: Run, open_gates: Callable[[Run, int, str], None], owner_bed: Callable[..., object],
@@ -176,7 +185,7 @@ def merge_verdict_scenario(run: Run, open_gates: Callable[[Run, int, str], None]
     head = open_pr(805, files=(IOS_FILE, "README.md"))
     result = merge(805)
     run.step("merge gate 12: a change under apps/ios with no job reporting the iOS test context is blocked, naming the context",
-             refused(result, f"needs the check {IOS_CONTEXT} green on the head, and no job reports it", 805), result[2].strip())
+             refused(result, f"needs the check {IOS_CONTEXT} green on the head, and no GitHub Actions job reports it", 805), result[2].strip())
     checks(head, check(IOS_CONTEXT, 30100, "failure"))
     result = merge(805)
     run.step("merge gate 13: a red iOS test context blocks the merge", refused(result, f"the platform check {IOS_CONTEXT} failed", 805) or refused(result, "failed", 805), result[2].strip())
@@ -186,6 +195,18 @@ def merge_verdict_scenario(run: Run, open_gates: Callable[[Run, int, str], None]
     checks(head, check(IOS_CONTEXT, 30100))
     result = merge(805)
     run.step("merge gate 15: a green iOS test context lets the change merge", result[0] == 0 and merged(805), result[1].strip() or result[2].strip())
+    head = open_pr(814, files=(IOS_FILE,))
+    checks(head, check(IOS_CONTEXT, 30100, app=OTHER_APP))
+    result = merge(814)
+    run.step("merge gate 24: a green check of the platform's name from another app does not satisfy the platform rule",
+             refused(result, f"needs the check {IOS_CONTEXT} green on the head, and no GitHub Actions job reports it", 814), result[2].strip())
+    gh(lambda state: state["statuses"].__setitem__(head, [{"context": IOS_CONTEXT, "state": "success", "created_at": ago(60), "creator": {"login": "github-actions[bot]", "type": "Bot"}}]))
+    result = merge(814)
+    run.step("merge gate 25: a green commit status of the platform's name does not satisfy the platform rule", refused(result, "no GitHub Actions job reports it", 814), result[2].strip())
+    checks(head, check(IOS_CONTEXT, 30100, app=OTHER_APP), check(IOS_CONTEXT, 30101))
+    gh(lambda state: state["statuses"].__setitem__(head, []))
+    result = merge(814)
+    run.step("merge gate 26: the same name from another app beside the GitHub Actions job's green check lets the change merge", result[0] == 0 and merged(814), result[1].strip() or result[2].strip())
     head = open_pr(806)
     result = merge(806)
     run.step("merge gate 16: a change that touches no platform path needs no platform context", result[0] == 0 and merged(806), result[1].strip() or result[2].strip())
@@ -227,12 +248,12 @@ def merge_verdict_scenario(run: Run, open_gates: Callable[[Run, int, str], None]
         result = run.kit("merge", "--pr", "807", "--owner-approved", says=None)
         landed = json.loads(result[1]) if result[0] == 0 else {}
         ledger = run.team / "merge" / "overrides.jsonl"
-        rows = [json.loads(line) for line in ledger.read_text().splitlines()] if ledger.exists() else []
+        rows = override_ledger_rows(ledger)
         run.step("owner override 7: the owner's own typed override merges the exact head over the red check, prints the reason, and writes it to the override ledger",
                  landed.get("merged") is True and merged(807) and landed.get("override", {}).get("reason", "").startswith("the iOS runner is down")
                  and any("failed check check" in b for b in landed.get("bypassed", []))
-                 and len(rows) == 1 and rows[0]["pr"] == 807 and rows[0]["head"] == head_of(807) and rows[0]["reason"].startswith("the iOS runner is down")
-                 and ledger.stat().st_mode & 0o777 == 0o600, result[1].strip() or result[2].strip())
+                 and [row.get("phase") for row in rows] == ["intent", "merged"] and all(row["pr"] == 807 and row["head"] == head_of(807) for row in rows)
+                 and all(row["reason"].startswith("the iOS runner is down") for row in rows) and ledger.stat().st_mode & 0o777 == 0o600, result[1].strip() or result[2].strip())
 
         head = open_pr(809)
         reviews(809, review("claude[bot]", "CHANGES_REQUESTED", head))
@@ -254,8 +275,7 @@ def merge_verdict_scenario(run: Run, open_gates: Callable[[Run, int, str], None]
         run.step("owner override 10: a bulk merge never bypasses a red head, whatever the owner's message says", not merged(811), result[1].strip() or result[2].strip())
 
         def override_ledger() -> list[dict]:
-            ledger = run.team / "merge" / "overrides.jsonl"
-            return [json.loads(line) for line in ledger.read_text().splitlines()] if ledger.exists() else []
+            return override_ledger_rows(run.team / "merge" / "overrides.jsonl")
 
         def guard_override(role: str, who: str, scope: tuple[str, ...], first: int) -> None:
             def asks(pr: int) -> tuple[int, str, str]:
@@ -282,7 +302,8 @@ def merge_verdict_scenario(run: Run, open_gates: Callable[[Run, int, str], None]
             run.step(f"guard override ({role}): the owner's own turn recorded by the guard with the override words merges the exact head over the red check and writes the ledger row",
                      landed.get("merged") is True and landed.get("owner_approved") is True and merged(first) and run.merged()[-1] == {"pr": first, "sha": head, "method": "squash"}
                      and landed.get("override", {}).get("reason", "").startswith("the iOS runner is down") and any("failed check check" in b for b in landed.get("bypassed", []))
-                     and len(rows) == 1 and rows[0]["pr"] == first and rows[0]["head"] == head and rows[0]["source"].startswith("desktop:"), result[1].strip() or result[2].strip())
+                     and [row.get("phase") for row in rows] == ["intent", "merged"] and all(row["pr"] == first and row["head"] == head and row["source"].startswith("desktop:") for row in rows),
+                     result[1].strip() or result[2].strip())
             recorded.extend(rows)
             blocked_pr = first + 1
             head = open_pr(blocked_pr)
@@ -296,5 +317,44 @@ def merge_verdict_scenario(run: Run, open_gates: Callable[[Run, int, str], None]
         recorded: list[dict] = override_ledger()
         guard_override("project bot", BOT, (), 820)
         guard_override("chief of staff", CHIEF, ("--project", "shop"), 830)
+
+        def asked_override(pr: int) -> tuple[int, str, str]:
+            typed(OVERRIDE.format(pr=pr), **owner_hook)
+            return run.kit("merge", "--pr", str(pr), "--owner-approved", says=None)
+
+        def attempts() -> int:
+            return int(run.gh_now().get("put_attempts", 0))
+
+        ledger_path = run.team / "merge" / "overrides.jsonl"
+        head = open_pr(840)
+        checks(head, check("check", 20100, "failure"))
+        saved = ledger_path.with_name("overrides.saved")
+        ledger_path.rename(saved)
+        ledger_path.mkdir()
+        puts, kept = attempts(), len(override_ledger_rows(saved))
+        result = asked_override(840)
+        run.step("owner override 11: an override ledger that cannot be written refuses the merge before GitHub is asked, and the pull request stays open",
+                 refused(result, "override ledger", 840) and attempts() == puts and any(p["number"] == 840 and p["state"] == "open" for p in run.gh_now()["pulls"]), result[2].strip())
+        ledger_path.rmdir()
+        saved.rename(ledger_path)
+        gh(lambda state: state.__setitem__("on_put_read", str(ledger_path)))
+        result = asked_override(840)
+        rows = override_ledger_rows(ledger_path)[kept:]
+        saw = [json.loads(line) for line in (run.gh_now().get("put_saw") or [""])[-1].splitlines()]
+        run.step("owner override 12: the intent row is on disk when GitHub receives the merge, and the outcome row follows it",
+                 result[0] == 0 and merged(840) and [row.get("phase") for row in rows] == ["intent", "merged"] and all(row["pr"] == 840 and row["head"] == head for row in rows)
+                 and [row.get("phase") for row in saw[kept:]] == ["intent"] and saw[kept].get("reason", "").startswith("the iOS runner is down") and saw[kept].get("source", "").startswith("desktop:"),
+                 result[1].strip() or result[2].strip())
+        head = open_pr(841)
+        checks(head, check("check", 20100, "failure"))
+        gh(lambda state: state.__setitem__("put_mode", "reject"))
+        kept = len(override_ledger_rows(ledger_path))
+        result = asked_override(841)
+        rows = override_ledger_rows(ledger_path)[kept:]
+        gh(lambda state: state.pop("put_mode", None))
+        run.step("owner override 13: a merge GitHub refuses leaves an intent row and a refused outcome row, never a merged one",
+                 result[0] == 1 and not merged(841) and [row.get("phase") for row in rows] == ["intent", "refused"] and all(row["pr"] == 841 and row["head"] == head for row in rows),
+                 result[2].strip())
+        gh(lambda state: state.pop("on_put_read", None))
 
     guard.write_text(guard_before)
