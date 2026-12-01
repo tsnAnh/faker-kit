@@ -79,20 +79,19 @@ def cards_follow_sessions_scenario(run: Run) -> None:
     dispatch(run, GOOD)
     assert project("loop", "unit", "t3-export", "--title", "Visitors export the catalog")[0] == 0
     board.set(fail_at=board.mutations() + 1)
-    launched = project("launch", "--brief-file", str(run.brief("t3-export.md", "/faker-mode\n\nGOAL: add a CSV export.\nNEEDS-MAC-TEST: yes e2e fixture\n")))
+    brief = run.brief("t3-export.md", "/faker-mode\n\nGOAL: add a CSV export.\nNEEDS-MAC-TEST: yes e2e fixture\n")
+    refused = project("launch", "--brief-file", str(brief))
+    run.step("cards follow sessions 1: a T3 launch whose claim Kanban refused prints no call and starts nothing, and leaves the unit card ready with no run and no Run line",
+             refused[0] != 0 and "could not be claimed" in refused[2] and not refused[1].strip() and card("t3-export")["status"] == "ready" and not live_runs("t3-export")
+             and field("t3-export", "Run") == "", refused[2].strip())
+    launched = project("launch", "--brief-file", str(brief))
     out = json_of(launched)
-    before = project("loop", "check")
-    named = [f for f in json.loads(before[1]).get("findings", []) if f["class"] == "live_not_running"] if before[1].strip() else []
-    run.step("cards follow sessions 1: a T3 launch whose claim Kanban refused leaves the unit card ready but marked with the launch "
-             "(Run: pending session ...), and loop check names it live with no run",
-             launched[0] == 0 and out.get("backend") == "t3code" and out["card"]["claim"] == "refused" and card("t3-export")["status"] == "ready" and not live_runs("t3-export")
-             and field("t3-export", "Run").startswith("pending session t3code launch ") and before[0] == 4 and any("session t3code launch" in f["line"] for f in named),
-             json.dumps(out.get("card")) + field("t3-export", "Run"))
     tick = gates.tick("faker-kit-babysit-gate.py", BOT)
-    run.step("cards follow sessions 1: one babysit gate tick (the real script, the real faker-kit, no pull request changed) claims the T3 unit's card: running, one live run with the 8 hour TTL, "
-             "and the Run line holds the run id",
-             tick.returncode == 0 and card("t3-export")["status"] == "running" and len(live_runs("t3-export")) == 1 and live_runs("t3-export")[0]["ttl"] == TTL
-             and field("t3-export", "Run").startswith(f"{live_runs('t3-export')[0]['id']} session t3code launch "), (tick.stdout + tick.stderr).strip()[-300:] + field("t3-export", "Run"))
+    run.step("cards follow sessions 1: the launch claims the T3 unit's card before it prints the call: running, one live run with the 8 hour TTL, the Run line holds the run id and the launch label, "
+             "and a babysit gate tick right after leaves that one run alone",
+             launched[0] == 0 and out.get("backend") == "t3code" and out["card"]["claim"] == "claimed" and card("t3-export")["status"] == "running" and len(live_runs("t3-export")) == 1
+             and live_runs("t3-export")[0]["ttl"] == TTL and tick.returncode == 0 and field("t3-export", "Run").startswith(f"{live_runs('t3-export')[0]['id']} session t3code launch "),
+             (tick.stdout + tick.stderr).strip()[-300:] + field("t3-export", "Run"))
 
     run.update_gh(lambda state: state["files"].pop(".agents/dispatch.json", None))
     assert project("loop", "unit", "cloud-export", "--title", "Visitors export the cart")[0] == 0

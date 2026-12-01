@@ -117,6 +117,7 @@ def routing_scenario(run: Run, routing: ModuleType) -> None:
     before = claude_calls(run)
     code, mismatched, err = launch(run, "mismatch-no.md", "NEEDS-MAC-TEST: no docs only", flags=("--backend", "t3code"))
     code2, forced, err2 = launch(run, "mismatch-yes.md", "NEEDS-MAC-TEST: yes SwiftUI settings screen", flags=("--backend", "t3code"))
+    run.clock += 3601
     code3, plain, err3 = launch(run, "mismatch-yes.md", "NEEDS-MAC-TEST: yes SwiftUI settings screen")
     code4, other, err4 = launch(run, "mismatch-value.md", "NEEDS-MAC-TEST: no docs only", flags=("--backend", "codex"))
     run.step("needs-mac-test routing: --backend t3code on a no brief or another --backend value is ignored with a notice and the unit launches on cloud; on a yes brief it changes nothing",

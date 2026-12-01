@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from faker_kit_gh import Refused
-from faker_kit_guard.t3code import LAUNCH_TOOL, RECORD_KEEP_SECONDS, RECORD_VERSION, launches_dir, locked, message_digest, read_record, record_path, write_private
+from faker_kit_guard.t3code import LAUNCH_TOOL, LAUNCH_TTL_SECONDS, RECORD_KEEP_SECONDS, RECORD_VERSION, launches_dir, locked, message_digest, read_record, record_path, write_private
 from faker_kit_launch import DISPATCH_FILE, Dispatch, LaunchResult
 
 SECTION = ".agents/dispatch.json t3code"
@@ -180,12 +180,21 @@ class T3CodeLauncher:
             directory.chmod(0o700)
             with locked(directory):
                 self.prune(directory, now)
+                self.refuse_second(directory, now)
                 write_private(record_path(self.home, self.bot, digest), {
                     "version": RECORD_VERSION, "prompt_sha256": digest, "bot": self.bot, "repo": repo, "unit": self.unit, "created": now,
                     "used": False, "project_is_path": self.settings.project_is_path, "call": prepared,
                 })
         except OSError as err:
             raise Refused(f"could not record the prepared launch ({err.__class__.__name__}); nothing starts") from None
+
+    def refuse_second(self, directory: Path, now: float) -> None:
+        for entry in directory.glob("*.json"):
+            record = read_record(entry)
+            created = record.get("created") if record else None
+            if record and record.get("unit") == self.unit and isinstance(created, (int, float)) and not isinstance(created, bool) and 0 <= now - created < LAUNCH_TTL_SECONDS:
+                raise Refused(f"unit {self.unit} already has a T3 launch prepared {int(now - created)}s ago, so no second call was printed; "
+                              f"read it with faker-kit session summary {self.unit}, or run the launch again once {LAUNCH_TTL_SECONDS // 60} minutes have passed")
 
     @staticmethod
     def prune(directory: Path, now: float) -> None:

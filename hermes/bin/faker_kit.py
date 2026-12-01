@@ -33,7 +33,22 @@ if (HERE.parent / "vendor").is_dir() and str(HERE.parent / "vendor") not in sys.
 import yaml
 from faker_kit_andon import LABEL, MACHINE, Andon, AndonError, Cord, clean_reason, issue_body
 from faker_kit_backfill import backfill, backfill_refs
-from faker_kit_card_watch import PENDING_RUN, cause_view, claimable, extendable, hold_live_units, open_card, session_label, session_of
+from faker_kit_card_watch import (
+    LAUNCH_RUN,
+    STALE_LAUNCH_REASON,
+    cause_view,
+    claimable,
+    existing_session,
+    extendable,
+    hold_live_units,
+    launching,
+    live_unit,
+    open_card,
+    release_launch,
+    session_label,
+    session_of,
+    stale_launch,
+)
 from faker_kit_card_watch import align as align_parts
 from faker_kit_card_watch import check as check_cards
 from faker_kit_cards import (
@@ -61,6 +76,7 @@ from faker_kit_conflicts import (
     STEER,
     TELL_OWNER,
     Facts,
+    conflicting,
     followup_message,
     followup_times,
     not_ours,
@@ -97,7 +113,7 @@ from faker_kit_incidents import FetchStatus, IncidentStore, Watch, fetch_status
 from faker_kit_issues import LABELS, IssueStore, Reports
 from faker_kit_item_scan import Scan, find_item, item_listing, run_scan
 from faker_kit_items import OWNER_QUESTION, SOURCE_SUMMARY, blocking, chief_reason, is_item, open_item, owner_question_line, quoted, with_close
-from faker_kit_kanban import EXTERNAL, Card, Kanban, KanbanError, KanbanRunner, cutover, hermes_runner
+from faker_kit_kanban import CLAIM_TTL, EXTERNAL, Card, Kanban, KanbanError, KanbanRunner, cutover, hermes_runner
 from faker_kit_launch import (
     DISPATCH_FILE,
     IGNORED_LIMIT_NOTICE,
@@ -120,6 +136,7 @@ from faker_kit_machine import WEBHOOK_HOST, WEBHOOK_PORT, Machine, MachineError,
 from faker_kit_merge import (
     CI_STUCK_KINDS,
     MERGE_METHOD,
+    PASSING_CONCLUSIONS,
     PR_LABEL,
     PR_LABEL_COLOR,
     PR_LABEL_DESCRIPTION,
@@ -176,6 +193,8 @@ from faker_kit_reconcile import CardPass, CardSettler, LoopSettler, Tracked, Unr
 from faker_kit_refresh import CURRENT_PREFIX, clean_source, exclusive, installed_commit, latest_main, recorded_source, refresh
 from faker_kit_refs import belongs_elsewhere, ensure_prefix, find_ref, foreign, known_ref
 from faker_kit_refusals import Refusals
+from faker_kit_reviews import changes_requested
+from faker_kit_reviews import instant as review_instant
 from faker_kit_routing import route_brief
 from faker_kit_runner import RunnerError, Services, Slot, build_image, check_slot, up
 from faker_kit_session_card import conflict_followups, steered, steered_at, with_conflict_followup, with_steer, with_summary
@@ -472,16 +491,24 @@ class Kit:
         digest = hashlib.sha256(prompt.encode()).hexdigest()[:8]
         owner, name = repo.split("/")
         workdir = self.home / "checkouts" / f"{owner}__{name}" / f"launch-{int(self.now())}-{digest}"
-        result = launcher.start(repo, prompt, workdir, model, effort)
+        unit = Path(brief_file).name.removesuffix(".md")
+        extra = {BACKEND_FIELD: dispatch.backend if dispatch.backend == T3CODE_BACKEND else None, TOUCHES_FIELD: ", ".join(touches or ()) or None}
+        claim = self.claim_for_launch(target, unit_card_found[0], unit_card_found[1], f"{dispatch.backend} launch {digest}", extra) if unit_card_found is not None else None
+        try:
+            result = launcher.start(repo, prompt, workdir, model, effort)
+        except BaseException as err:
+            if claim is not None and unit_card_found is not None:
+                with contextlib.suppress(KanbanError):
+                    release_launch(unit_card_found[0], claim[1], f"launch failed before a session started: {err}", self.now(), repo, extra)
+            raise
         if result.fields.get("notice"):
             checks.note(str(result.fields["notice"]))
-        self.record_session(target, Path(brief_file).name.removesuffix(".md"), result.fields.get("session"))
+        self.record_session(target, unit, result.fields.get("session"))
         out = {"repo": repo, "backend": dispatch.backend, "routing": route.line, "brief": digest, **result.fields}
         if checks.notice:
             out["notice"] = checks.notice
-        if unit_card_found is not None:
-            out["card"] = self.launch_claim(target, *unit_card_found, str(result.fields.get("session") or f"{dispatch.backend} launch {digest}"),
-                                            {BACKEND_FIELD: dispatch.backend if dispatch.backend == T3CODE_BACKEND else None, TOUCHES_FIELD: ", ".join(touches) if touches else None})
+        if unit_card_found is not None and claim is not None:
+            out["card"] = self.launch_record(target, unit_card_found[0], claim, str(result.fields.get("session") or f"{dispatch.backend} launch {digest}"))
             running = len(running_units(unit_card_found[0].cards(False), str(target.project)))
             if running > BUSY_NOTICE_UNITS:
                 out["notice"] = self.joined(out.get("notice"), f"{running} unit cards of {target.project} are running; each babysit tick reads GitHub about ten times per open pull request, "
@@ -577,43 +604,57 @@ class Kit:
                 checks.run(partial(self.refuse, refusal))
         return (kanban, card) if card is not None else None
 
-    @staticmethod
-    def require_ready_card(target: Bot, unit: str, card: Card | None) -> None:
+    def require_ready_card(self, target: Bot, unit: str, card: Card | None) -> None:
         fields = card.header.fields if card and card.header else {}
         if card is None or fields.get("Kind") != "unit" or fields.get("Project") != target.project:
             raise Refused(f"no unit card for {unit} in {target.project}, so nothing was launched; create it first: faker-kit loop unit {unit} --part <id>")
         if fields.get("State") in CLOSED or card.archived or card.status == "done":
             raise Refused(f"the unit card {card.id} for {unit} is closed, so nothing was launched; a new unit needs a new id: faker-kit loop unit <new-id> --part <id>")
-        if card.status == "running":
-            raise Refused(f"the unit card {card.id} for {unit} is already running (Kanban run {fields.get('Run') or 'unknown'}), so no second session was launched; "
-                          "read the session with faker-kit session summary " + unit)
+        if stale_launch(card, self.now()):
+            return
+        if launching(card) or card.status == "running" or (card.status == "ready" and live_unit(card, {})):
+            raise Refused(existing_session(card, unit))
         if card.status != "ready":
             raise Refused(f"the unit card {card.id} for {unit} is {card.status}, not ready, so nothing was launched; faker-kit loop check names the fix")
 
-    def launch_claim(self, target: Bot, kanban: Kanban, card: Card, session: str, extra: dict[str, str | None]) -> dict:
+    def claim_for_launch(self, target: Bot, kanban: Kanban, card: Card, label: str, extra: dict[str, str | None]) -> tuple[int, Card]:
+        unit = card.slug
+        with Loop(self.home, target.name).locked():
+            kanban.require_external()
+            fresh = kanban.find_card(card.key or "")
+            if fresh is not None and stale_launch(fresh, self.now()):
+                release_launch(kanban, fresh, STALE_LAUNCH_REASON, self.now(), str(target.repo), extra)
+                fresh = kanban.find_card(card.key or "")
+            self.require_ready_card(target, unit, fresh)
+            assert fresh is not None and fresh.header is not None
+            if kanban.live_run(fresh.id) is not None:
+                raise Refused(existing_session(fresh, unit))
+            try:
+                run_id = kanban.claim(fresh.id, CLAIM_TTL, label)
+            except KanbanError as err:
+                raise Refused(f"the unit card {fresh.id} for {unit} could not be claimed ({scrub(str(err))[:160]}), so no session was launched; faker-kit loop check names the fix") from None
+            held = {"Run": f"{LAUNCH_RUN} {label}", "Launch-at": str(float(self.now())), "Launch-failed": None, **extra}
+            try:
+                kanban.edit_body_if_changed(fresh.id, refresh_text(fresh.header.with_fields(held), fresh.title, str(target.repo)), fresh.header)
+            except KanbanError as err:
+                with contextlib.suppress(KanbanError):
+                    kanban.release(fresh.id, "faker-kit: the launch claim could not be recorded")
+                raise Refused(f"the unit card {fresh.id} for {unit} could not record the launch ({scrub(str(err))[:160]}), so no session was launched") from None
+            return run_id, fresh
+
+    def launch_record(self, target: Bot, kanban: Kanban, claim: tuple[int, Card], session: str) -> dict:
+        run_id, card = claim
         try:
             with Loop(self.home, target.name).locked():
-                try:
-                    claimed = hold(kanban, card, session)
-                except KanbanError:
-                    self.mark_unclaimed(kanban, card, session, str(target.repo))
-                    raise
                 fresh = kanban.find_card(card.key or "")
                 if fresh is not None and fresh.header is not None:
-                    changes = {"Run": f"{claimed['run_id']} session {session}", **extra}
-                    kanban.edit_body_if_changed(fresh.id, refresh_text(fresh.header.with_fields(changes), fresh.title, str(target.repo)), fresh.header)
+                    recorded = fresh.header.with_fields({"Run": f"{run_id} session {session}", "Launch-failed": None})
+                    kanban.edit_body_if_changed(fresh.id, refresh_text(recorded, fresh.title, str(target.repo)), fresh.header)
                     with contextlib.suppress(KanbanError):
                         self.refresh_parent_work(kanban, fresh, str(target.repo))
-                return claimed
+                return {"card": card.id, "claim": "claimed", "run_id": run_id}
         except KanbanError as err:
             return {"card": card.id, "claim": "refused", "detail": scrub(str(err))[:160], "fix": "faker-kit loop check, then faker-kit loop reconcile"}
-
-    @staticmethod
-    def mark_unclaimed(kanban: Kanban, card: Card, session: str, repo: str) -> None:
-        with contextlib.suppress(KanbanError):
-            fresh = kanban.find_card(card.key or "")
-            if fresh is not None and fresh.header is not None:
-                kanban.edit_body_if_changed(fresh.id, refresh_text(fresh.header.with_fields({"Run": f"{PENDING_RUN} session {session}"}), fresh.title, repo), fresh.header)
 
     @staticmethod
     def refresh_parent_work(kanban: Kanban, unit: Card, repo: str) -> None:
@@ -1319,8 +1360,33 @@ class Kit:
             state = "merged" if detail.get("merged_at") else "closed" if detail.get("state") == "closed" else "open"
             tracked.append({"unit": unit, "number": number, "url": f"https://github.com/{gh.repo}/pull/{number}", "state": state,
                             "draft": bool(detail.get("draft")), "head": head if SHA.match(head) else "",
-                            "items": self.review_news(bot, unit, cards, f"https://github.com/{gh.repo}/pull/{number}")})
+                            "items": self.review_news(bot, unit, cards, f"https://github.com/{gh.repo}/pull/{number}"),
+                            **({"problems": self.pr_problems(gh, detail, number, head)} if state == "open" and SHA.match(head) else {})})
         return {"tracked": tracked, "requests": self.requests_needing_owner(bot, gh.repo), "notices": self.session_notices(bot, self.review_cards(bot))}
+
+    def pr_problems(self, gh: Gh, detail: dict, number: int, head: str) -> dict:
+        problems: dict = {"changes_requested": [], "ci": None, "conflict": None, "unreadable": []}
+        try:
+            author = str((detail.get("user") or {}).get("login") or "").lower()
+            problems["changes_requested"] = [{"reviewer": re.sub(r"[^A-Za-z0-9_\[\]-]", "?", item.reviewer)[:40], "automated": item.automated, "at": item.opened}
+                                             for item in changes_requested(number, author, gh.reviews(number), self.now())]
+        except Refused:
+            problems["unreadable"].append("reviews")
+        try:
+            runs, statuses, head_runs = gh.check_runs(head), gh.statuses(head), gh.head_runs(head)
+            state = self.ci_state(gh, head, runs, statuses, head_runs)
+            if state.kind == "failed" or state.stuck:
+                counted, counted_statuses = gated_checks(runs, statuses, head_runs, gh.repo)
+                failed = [r.get("completed_at") for r in counted if r.get("status") == "completed" and str(r.get("conclusion") or "").lower() not in PASSING_CONCLUSIONS]
+                failed += [s.get("updated_at") for s in counted_statuses if str(s.get("state") or "").lower() not in ("success", "pending")]
+                times = [at for at in map(review_instant, failed) if at is not None]
+                problems["ci"] = {"kind": state.kind, "detail": "" if state.kind == "billing_blocked" else state.detail,
+                                  "at": max(times) if times and state.kind in ("failed", "billing_blocked") else None}
+        except Refused:
+            problems["unreadable"].append("checks")
+        if conflicting(detail.get("mergeable") if isinstance(detail.get("mergeable"), bool) else None, str(detail["mergeable_state"]) if isinstance(detail.get("mergeable_state"), str) else None):
+            problems["conflict"] = True
+        return problems
 
     def requests_needing_owner(self, bot: Bot, repo: str) -> list[dict]:
         if not cutover(self.home):
