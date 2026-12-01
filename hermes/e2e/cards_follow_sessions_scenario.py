@@ -46,6 +46,7 @@ def cards_follow_sessions_scenario(run: Run) -> None:
     bots = run.team / "bots.yaml"
     bots.write_text(bots.read_text().replace("bots:\n", f"bots:\n  {CHIEF}:\n    role: chief\n", 1))
     (run.hermes / "profiles" / CHIEF).mkdir(parents=True, exist_ok=True)
+    run.update_gh(lambda state: state.update(pulls=[]))
     board = Board(run)
     ledger(run)
     gates = Gates(run)
