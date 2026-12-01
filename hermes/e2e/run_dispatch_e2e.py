@@ -4405,7 +4405,8 @@ def host_scenario(run: Run, work: Path) -> None:
              code == 0 and single(out) and err == "" and status["ok"] is True and status["code"] == "ok" and status["next"] is None
              and data["kit"] == {"installed_commit": ref, "latest_main_commit": ref, "behind": False, "source": str(source)}
              and data["gateway"] == {"reachable": True, "port": 8644} and data["github"] == {"state": "signed_in"}
-             and {k: v for k, v in row.items() if k not in ("events", "layers")} == {"project": "shop", "bot": BOT, "repo": REPO, "routes_loaded": True, "public_path_live": True, "reason": None}
+             and {k: v for k, v in row.items() if k not in ("events", "layers", "event_layers")}
+             == {"project": "shop", "bot": BOT, "repo": REPO, "routes_loaded": True, "public_path_live": True, "reason": None}
              and row["events"] == dict.fromkeys([*PR_EVENTS, "issues"], "not delivered") and sorted(row["layers"]) == ["delivery", "route", "wake"]
              and json.dumps(tree(h.hermes), sort_keys=True) == before and not any(hermes_writes(hermes_calls(h.hermes)).values()), out[:300])
 
@@ -4469,7 +4470,8 @@ def host_scenario(run: Run, work: Path) -> None:
              and events_of(silent) == dict.fromkeys(everything, "unverifiable")
              and events_of(cut_public) == dict.fromkeys(everything, "not delivered")
              and events_of(one_local_404) == {event: ("not delivered" if event == "check_run" else "delivered") for event in everything}
-             and set(registered["data"]["projects"][0]) == {"project", "bot", "repo", "routes_loaded", "public_path_live", "reason", "events", "layers"}, json.dumps(events_of(lacking)))
+             and set(registered["data"]["projects"][0]) == {"project", "bot", "repo", "routes_loaded", "public_path_live", "reason", "events", "layers", "event_layers"},
+             json.dumps(events_of(lacking)))
     h.update_gh(lambda st: st.update({"gh_auth": "not_signed_in"}))
     _c, _o, _e, no_github = host("status")
     h.update_gh(lambda st: st.pop("gh_auth", None))
@@ -4889,6 +4891,7 @@ def scenario_hot_load(c: Ctx) -> None:
     hot_load.hot_load_scenario(c.run("hot-load"), PROFILE_MACHINE_YAML)
     hot_load.fallback_scenario(c.run("hot-load-fallback"), PROFILE_MACHINE_YAML, AGENT_TURN, BOOTSTRAP)
     hot_load.layers_scenario(c.run("hot-load-layers"), PROFILE_MACHINE_YAML, AGENT_TURN, BOOTSTRAP)
+    hot_load.events_scenario(c.run("hot-load-events"), PROFILE_MACHINE_YAML)
 
 
 def scenario_refresh_claude(c: Ctx) -> None:

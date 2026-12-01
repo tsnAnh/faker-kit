@@ -103,7 +103,7 @@ from faker_kit_guard.policy import (
     parse_policy,
 )
 from faker_kit_guard.t3code import SECRET_SHAPES
-from faker_kit_hooks import Answered, stale_events, verdict
+from faker_kit_hooks import EVENT_LAYERS, Answered, repair_step, stale_events, verdict
 from faker_kit_host import GITHUB_CODES, Tool, clean, envelope, reconcile_tunnel, run_tool
 from faker_kit_import import GITHUB_REPO, ImportRefused
 from faker_kit_import import prepare as prepare_import
@@ -2767,7 +2767,7 @@ class Kit:
     def probe_project(self, machine: Machine, project: Project, secret: str, gateway_up: bool) -> dict:
         row: dict = {"project": project.project, "bot": project.bot, "repo": project.repo, "routes_loaded": False, "public_path_live": None, "reason": None}
         route = next(iter(routes(project.bot)))
-        row["events"] = self.probe_events(project.bot, project.repo, machine.webhook_url, secret, gateway_up)
+        row["events"], row["event_layers"] = self.probe_event_layers(project.bot, project.repo, machine.webhook_url, secret, gateway_up)
         jobs = self.job_state(project.bot)
         row["layers"] = self.hook_layers(project.bot, [], row["events"], jobs, True, False)
         if not secret:
@@ -3055,17 +3055,23 @@ class Kit:
         base = (machine.webhook_url if machine else None) or ""
         hooks = self.webhooks(base, [(p.bot, p.repo) for p in machine.projects]) if machine and base else []
         layers: dict[str, dict] = {}
-        for item in (machine.projects if machine and base and self.gateway_answers() else ()):
+        repairs: dict[str, str] = {}
+        up = bool(machine and base) and self.gateway_answers()
+        for item in (machine.projects if machine and base and up else ()):
             mine = [h for h in hooks if h["url"].startswith(route_url(base, item.bot, ""))]
-            self.load_routes(item.bot, mine, False)
+            loaded, _, _ = self.load_routes(item.bot, mine, False)
+            repairs[item.project] = loaded
             secret = parse_env_file(self.root / ".env").get(secret_env(item.bot), "")
             _, layers[item.project], _ = self.verify_hooks(item.bot, item.repo, mine, base, secret, False, self.profiles.github_login(self.profiles.home(item.bot), self.machine_login()))
         if config:
             self.keep_machine(config)
         self.profiles.register_update_step()
-        broken = [f"{project} {line}" for project, found in layers.items() for line in self.hook_failures(found)]
-        return {"projects": projects, "refreshed": refreshed, "skills": skills, "webhooks": hooks, **({"layers": layers} if layers else {}),
-                **({"hook_failures": broken} if broken else {}), **({"failed_projects": failed} if failed else {})}
+        broken = [f"{project} {line}; {repair_step(line)}" for project, found in layers.items() for line in self.hook_failures(found)]
+        unverified = [f"{p.project} gateway: not answering, so no hook was verified; step left: the owner starts the gateway (`hermes -p default gateway restart`), then `faker-kit refresh`"
+                      for p in (machine.projects if machine and base and not up else ())]
+        broken += [f"{project} route: hot-load did not take ({loaded}); {repair_step('route')}" for project, loaded in repairs.items() if not loaded.startswith("hot")]
+        return {"projects": projects, "refreshed": refreshed, "skills": skills, "webhooks": hooks, **({"layers": layers} if layers else {}), **({"hot_loaded": repairs} if repairs else {}),
+                **({"hook_failures": broken} if broken else {}), **({"hooks_unverified": unverified} if unverified else {}), **({"failed_projects": failed} if failed else {})}
 
     def webhooks(self, base_url: str, projects: list[tuple[str, str]], github: bool = True) -> list[dict]:
         listener = ("platforms", "webhook")
@@ -3133,14 +3139,18 @@ class Kit:
         return self.post(url, headers, body)
 
     def probe_events(self, bot: str, repo: str, base_url: str | None, secret: str, gateway_up: bool) -> dict[str, str]:
+        return self.probe_event_layers(bot, repo, base_url, secret, gateway_up)[0]
+
+    def probe_event_layers(self, bot: str, repo: str, base_url: str | None, secret: str, gateway_up: bool) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
         made = routes(bot)
         sent = {event: name for name, route in made.items() for event in route["events"]}
         if not secret or not gateway_up:
-            return dict.fromkeys(sent, "unverifiable")
+            return dict.fromkeys(sent, "unverifiable"), {event: dict.fromkeys(EVENT_LAYERS, "unverifiable") for event in sent}
         registered = self.hook_events(repo)
         body = json.dumps({"zen": "faker-kit event probe", PROBE_FIELD: True}).encode()
         public: dict[str, tuple[str, int | str]] = {}
         verdicts: dict[str, str] = {}
+        layered: dict[str, dict[str, str]] = {}
         for event, name in sent.items():
             answers = [(event, self.probe_post(f"{self.listener_base()}/p/{bot}/webhooks/{name}", event, secret, body))]
             if base_url:
@@ -3149,6 +3159,9 @@ class Kit:
                 answers.append(public[name])
             judged = [verdict(a, event) for sent_event, a in answers if sent_event == event and isinstance(a, int) and 200 <= a < 300]
             refused = next((v for v in judged if not v.accepted), None)
+            layered[event] = {"github": "unverifiable" if registered is None else ("delivered" if event in registered.get(name, set()) else "not delivered"),
+                              "gateway": self.layer_state(answers[0][1], event),
+                              "public": self.layer_state(answers[1][1], answers[1][0]) if base_url else "unverifiable"}
             if any(isinstance(a, int) and not 200 <= a < 300 for _, a in answers):
                 verdicts[event] = "not delivered"
             elif refused:
@@ -3159,7 +3172,13 @@ class Kit:
                 verdicts[event] = "unverifiable"
             else:
                 verdicts[event] = "delivered"
-        return verdicts
+        return verdicts, layered
+
+    @staticmethod
+    def layer_state(answer: int | str, event: str) -> str:
+        if not isinstance(answer, int):
+            return "unverifiable"
+        return "delivered" if verdict(answer, event).accepted else "not delivered"
 
     def job_state(self, bot: str) -> dict:
         code, text = self.tool(["hermes", "-p", bot, "cron", "list", "--all"], 60)
@@ -3531,6 +3550,8 @@ def main(argv: list[str] | None = None, run: Runner = run_gh, cloud: Cloud | Non
     if isinstance(out, dict) and out.get("failed_projects"):
         print("faker-kit: install finished, but " + "; ".join(f"project {f['project']} ({f['repo']}): {f['error']}" for f in out["failed_projects"]), file=sys.stderr)
         return EXIT_PARTIAL
+    if isinstance(out, dict) and out.get("hooks_unverified"):
+        print("\n".join(f"faker-kit: webhook {line}" for line in out["hooks_unverified"]), file=sys.stderr)
     if isinstance(out, dict) and out.get("hook_failures"):
         print("\n".join(f"faker-kit: webhook {line}" for line in out["hook_failures"]), file=sys.stderr)
         return EXIT_HOOKS

@@ -7,6 +7,8 @@ ACCEPTED = 202
 FILTERED = "filter"
 NOT_LISTED = "the loaded route does not list"
 NOT_FILTERED = "the loaded route has no probe filter, so the probe started a run"
+EVENT_LAYERS = ("github", "gateway", "public")
+RESTART_STEP = "the owner runs `hermes -p default gateway restart`, then `faker-kit refresh`"
 
 
 class Answered(int):
@@ -53,3 +55,11 @@ def verdict(answer: int | str, event: str) -> Verdict:
 
 def stale_events(events: dict[str, str]) -> bool:
     return any(state.startswith((f"ignored: {NOT_LISTED}", f"ignored: {NOT_FILTERED}")) for state in events.values())
+
+
+def repair_step(line: str) -> str:
+    if NOT_LISTED in line:
+        return f"step left: {RESTART_STEP}"
+    if line.startswith("wake:"):
+        return "step left: `faker-kit refresh` registers the job once and re-verifies"
+    return "step left: fix the cause above, then `faker-kit refresh` re-verifies"
