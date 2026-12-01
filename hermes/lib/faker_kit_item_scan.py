@@ -192,7 +192,8 @@ def item_listing(cards: list[Card], project: str | None) -> list[dict]:
         fields = card.header.fields
         rows.append({"card": card.id, "key": card.key, "state": "archived" if card.archived else fields.get("State"), "class": fields.get("Item"), "pr": fields.get("PRs"),
                      "unit": fields.get("Unit"), "source": fields.get("Source"), "reviewer": fields.get("Reviewer"), "kind": fields.get("Reviewer-kind"), "where": fields.get("Where", ""),
-                     "steered": steer_record(card.header) is not None})
+                     "steered": steer_record(card.header) is not None,
+                     **({"text": card.header.text, "claimed_resolved": fields.get("Claimed") == "resolved"} if fields.get("Source") == "summary" else {})})
     return sorted(rows, key=lambda r: (str(r["pr"]), str(r["key"])))
 
 

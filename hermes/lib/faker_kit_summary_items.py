@@ -143,32 +143,33 @@ def scan_text(text: str, origin: str) -> list[Raw]:
 
 
 def resolutions(body: str) -> list[str]:
-    covered = []
+    claims = []
     for line in body.splitlines():
         found = re.match(r"\A\s*(?:[-*+]\s+)?(?:\*\*)?(?:resolved|resolves|resolution|answered|answer|decision|addressed)(?:\*\*)?\s*:\s*(.+)\Z", line, re.I)
         if found:
-            covered.append(normalize(found.group(1)))
-    return covered
+            claims.append(line.strip())
+    return claims
 
 
-def covered_by(text: str, resolved: list[str], titles: list[str]) -> bool:
+def claim_for(text: str, claims: list[str], titles: list[str]) -> str:
     mine = normalize(text)
     if len(mine) < MIN_COVER_CHARS:
-        return False
-    return any(len(other) >= MIN_COVER_CHARS and (mine in other or other in mine) for other in [*resolved, *(normalize(t) for t in titles)])
+        return ""
+    for claim in [*claims, *titles]:
+        other = normalize(claim)
+        if len(other) >= MIN_COVER_CHARS and (mine in other or other in mine):
+            return claim
+    return ""
 
 
-def extract(unit: str, pr: int, url: str, summary: str, body: str, titles: list[str], now: float) -> tuple[list[Item], list[dict]]:
-    resolved = resolutions(body)
+def extract(unit: str, pr: int, url: str, summary: str, body: str, titles: list[str], now: float) -> list[Item]:
+    claims = resolutions(body)
     items: dict[str, Item] = {}
-    skipped: list[dict] = []
     for origin, text in (("closing summary", summary), ("pull request body", body)):
         for raw in scan_text(text, origin):
             ident = ident_of(unit, raw.line)
             if ident in items:
                 continue
-            if raw.cls != NOTE and covered_by(raw.line, resolved, titles):
-                skipped.append({"ident": ident, "class": raw.cls, "reason": "the pull request body's resolution line or a later commit title already answers it", "quote": raw.line[:120]})
-                continue
-            items[ident] = Item(SOURCE_SUMMARY, raw.cls, ident, pr, "", False, raw.where, quoted(raw.line), url, now)
-    return list(items.values()), skipped
+            claimed = claim_for(raw.line, claims, titles) if raw.cls != NOTE else ""
+            items[ident] = Item(SOURCE_SUMMARY, raw.cls, ident, pr, "", False, raw.where, quoted(raw.line), url, now, quoted(claimed) if claimed else "")
+    return list(items.values())

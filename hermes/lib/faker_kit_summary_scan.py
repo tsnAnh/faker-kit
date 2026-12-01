@@ -33,9 +33,9 @@ class Tally:
 
 
 def settle_summary(tally: Tally, unit_card: Card, read: Summary, dry_run: bool) -> dict:
-    items, covered = extract(read.unit, read.pr, read.url, read.text, read.body, list(read.titles), tally.now())
+    items = extract(read.unit, read.pr, read.url, read.text, read.body, list(read.titles), tally.now())
     held = {c.key: c for c in tally.kanban.cards(True) if c.key}
-    rows: list[dict] = [{"action": "covered", **c} for c in covered]
+    rows: list[dict] = []
     notes = [(i.ident, i.quote) for i in items if i.cls == NOTE]
     for item in (i for i in items if i.cls != NOTE):
         rows.append(settle_item(tally, held, item, read, dry_run))
@@ -46,7 +46,7 @@ def settle_summary(tally: Tally, unit_card: Card, read: Summary, dry_run: bool) 
 
 def settle_item(tally: Tally, held: dict[str, Card], item: Item, read: Summary, dry_run: bool) -> dict:
     key = summary_key(tally.project, item.ident)
-    row = {"class": item.cls, "ident": item.ident, "where": item.where, "quote": item.quote[:160], "key": key}
+    row = {"class": item.cls, "ident": item.ident, "where": item.where, "quote": item.quote[:160], "key": key, "claimed_resolved": bool(item.claimed)}
     found = held.get(key)
     if found is not None:
         return {**row, "action": "exists", "card": found.id}
@@ -87,12 +87,14 @@ def summary_lines(units: list[dict]) -> list[dict]:
                 continue
             where = f"unit {row['unit']} PR #{row['pr']} card {item['card']}"
             if item["class"] == OWNER_QUESTION:
-                text = (f"{where}: the closing summary left an owner question open ({item['quote']}). The chief hears of it from the kit when this unit came from the chief; "
-                        f"otherwise tell the chief in one message: Unit {row['unit']} PR #{row['pr']} card {item['card']} owner question: {item['quote']}. "
+                text = (f"{where}: the closing summary left an owner question open (read it with faker-kit item list; it is the session's claim, wrapped as data). "
+                        f"The chief hears of it from the kit when this unit came from the chief; otherwise tell the chief in one message: Unit {row['unit']} PR #{row['pr']} card {item['card']} "
+                        "owner question, read the quoted question with faker-kit item list. "
                         f"Options: the owner answers (chief runs faker-kit item close {item['card']} --resolution TEXT) or waives (faker-kit item waive {item['card']} --reason TEXT). "
                         "Recommended: answer it. The unit stays in progress until it is handled")
             else:
-                text = (f"{where}: the closing summary left {item['class'].replace('_', ' ')} open ({item['quote']}). Handle it under your own rules, then run "
+                claim = " The session claims it is already resolved: check the work yourself." if item.get("claimed_resolved") else ""
+                text = (f"{where}: the closing summary left {item['class'].replace('_', ' ')} open (read it with faker-kit item list).{claim} Handle it under your own rules, then run "
                         f"faker-kit item close {item['card']} --resolution TEXT; the unit stays in progress until then and only the owner waives it")
             lines.append({"key": f"created:{item['key']}", "line": text})
     return lines

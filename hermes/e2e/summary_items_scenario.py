@@ -162,7 +162,8 @@ def summary_scenario(run: Run) -> None:
     run.step("summary items: each card carries its quote verbatim, source summary, unit and pull request, and a title that starts with the action needed",
              all(q in bodies for q in quotes) and all("Source: summary" in t["body"] and "Unit: sum-all" in t["body"] and "PRs: 31" in t["body"] for t in texts.values())
              and sorted(t["title"].split(" on #31")[0] for t in texts.values()) == ["Answer the owner question", "Do the follow-up", "Do the follow-up", "Do the follow-up",
-                                                                                      "Verify what was left unverified"],
+                                                                                      "Verify what was left unverified"]
+             and all(re.fullmatch(r"[A-Z][A-Za-z -]+ on #31 \(sum-all\) \[[0-9a-f]{12}\]", t["title"]) and not any(q[:18] in t["title"] for q in quotes) for t in texts.values()),
              json.dumps(sorted(t["title"][:60] for t in texts.values())))
     unit_body = board.body(key("sum-all"))
     noted = re.findall(r"^Summary note \(([0-9a-f]{12})\): the csv separator is a comma\.$", unit_body, re.M)
@@ -189,9 +190,14 @@ def summary_scenario(run: Run) -> None:
     run.update_gh(lambda state: state.setdefault("pull_commits", {}).__setitem__("32", [commit, older]))
     covered = summary("sum-cover")
     rows = {r["quote"].split("\n")[0][:40]: r["action"] for r in covered["items"] if "quote" in r}
-    run.step("summary items: a line the pull request body's Resolved line or a later commit title already answers is covered and makes no card, while a slightly different "
-             "line and one answered only by an earlier commit are created",
-             sorted(r["action"] for r in covered["items"]) == ["covered", "covered", "created", "created"] and len(cards("sum-cover")) == 2, json.dumps(rows))
+    claimed = sorted(r["quote"][:30] for r in covered["items"] if r.get("claimed_resolved"))
+    cover_cards = cards("sum-cover")
+    cover_text = "\n".join(task(r["card"])["body"] for r in cover_cards)
+    run.step("summary items: a line the pull request body's Resolved line or a later commit title matches still makes its card, flagged as claimed resolved with the claim quoted as data "
+             "in the card, and a line only an earlier commit matches is not flagged",
+             sorted(r["action"] for r in covered["items"]) == ["created"] * 4 and len(cover_cards) == 4 and len(claimed) == 2
+             and sum(1 for r in cover_cards if r["claimed_resolved"]) == 2 and cover_text.count("The session claims this is already resolved") == 2
+             and "<untrusted" in cover_text and "now added to the readme" in cover_text, json.dumps(rows))
 
     says(35, "Closing summary:\n\n**Skipped**\n- Delete the legacy export path.\n")
     says(36, "Closing summary:\n\n**Open questions**\n- Should exports expire after thirty days?\n")
@@ -234,6 +240,23 @@ def summary_scenario(run: Run) -> None:
     released = json_of(project("loop", "reconcile"))
     run.step("reconcile: with the item closed the next reconcile merges the unit the normal way",
              "sum-land" in released["entries"]["merged"] and state_of("sum-land") == "merged", json.dumps(released["entries"]["merged"]))
+
+    land(32)
+    stuck = json_of(project("loop", "reconcile"))
+    cover_waiting = next((r for r in stuck["entries"]["waiting_on_units"] if r["id"] == "sum-cover"), {})
+    run.step("reconcile: a merged pull request whose body and commit titles claim every item resolved still leaves the unit in progress, because the claims never close an item",
+             sorted(cover_waiting.get("items", [])) == sorted(r["card"] for r in cards("sum-cover")) and "sum-cover" not in stuck["entries"]["merged"]
+             and state_of("sum-cover") not in ("merged", "done"), json.dumps(stuck["entries"]["waiting_on_units"])[:300])
+    for flagged in [r for r in cards("sum-cover") if r["claimed_resolved"]]:
+        assert project("item", "close", flagged["card"], "--resolution", "checked the readme and the settings page, the work is there")[0] == 0
+    partial = json_of(project("loop", "reconcile"))
+    run.step("item close: closing only the claimed items by a project bot with a recorded resolution does not release the unit while the other items are open",
+             "sum-cover" not in partial["entries"]["merged"] and len(cards("sum-cover")) == 2, json.dumps(partial["entries"]["waiting_on_units"])[:200])
+    for rest in cards("sum-cover"):
+        assert project("item", "close", rest["card"], "--resolution", "done in a follow-up unit")[0] == 0
+    freed = json_of(project("loop", "reconcile"))
+    run.step("reconcile: only the recorded closes of every item release the unit, and it then merges the normal way",
+             cards("sum-cover") == [] and "sum-cover" in freed["entries"]["merged"] and state_of("sum-cover") == "merged", json.dumps(freed["entries"]["merged"]))
 
     ask_card = cards("sum-ask")[0]["card"]
     refused = project("item", "close", ask_card, "--resolution", "I decided it myself")
@@ -293,6 +316,10 @@ def summary_scenario(run: Run) -> None:
     run.step("news: an owner question a closing summary left open reaches the chief's news rows with the card, the options and a recommendation",
              len(lines) == 1 and gate_card[0]["card"] in lines[0] and "owner question" in lines[0] and "faker-kit item waive" in lines[0] and "Recommended: answer it" in lines[0],
              json.dumps(row)[:300])
+    listed_ask = next(r for r in listing() if r["card"] == gate_card[0]["card"])
+    run.step("news: the chief's line and the gate's line hold no text the session wrote, the card title is a neutral phrase and item id, and the quote is read in the wrapped card text",
+             "archived orders" not in lines[0] and "archived orders" not in "\n".join(first_tick.stdout.splitlines()) and "archived orders" not in task(gate_card[0]["card"])["title"]
+             and "archived orders" in listed_ask["text"] and "<untrusted" in listed_ask["text"], lines[0][:200])
 
     run.step("summary items: nothing above wrote to GitHub, started a session or merged", gh_writes() == written and claude_calls(run) == claude and not run.merged(),
              f"writes={gh_writes() - written} claude={claude_calls(run) - claude}")
