@@ -20,6 +20,9 @@ STATUS_LINE = re.compile(r"HTTP/\S+\s+([0-9]{3})")
 
 Runner = Callable[..., str]
 
+THREADS_QUERY = ("query($owner: String!, $name: String!, $number: Int!, $after: String) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { "
+                 "reviewThreads(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { id isResolved isOutdated path line "
+                 "comments(first: 1) { nodes { databaseId url body createdAt author { login __typename } } } } } } } }")
 READY_MUTATION = "mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) { pullRequest { isDraft } } }"
 
 
@@ -245,6 +248,25 @@ class Gh:
 
     def reviews(self, number: int) -> list[dict]:
         return self.pages(f"repos/{self.repo}/pulls/{int(number)}/reviews")
+
+    def review_comments(self, number: int) -> list[dict]:
+        return self.pages(f"repos/{self.repo}/pulls/{int(number)}/comments")
+
+    def review_threads(self, number: int) -> list[dict]:
+        owner, _, name = self.repo.partition("/")
+        threads: list[dict] = []
+        after = ""
+        for _ in range(PAGE_LIMIT):
+            args = ["api", "graphql", "-f", f"query={THREADS_QUERY}", "-F", f"owner={owner}", "-F", f"name={name}", "-F", f"number={int(number)}", *(["-F", f"after={after}"] if after else [])]
+            try:
+                page = json.loads(self.run(args))["data"]["repository"]["pullRequest"]["reviewThreads"]
+                nodes, more, after = page["nodes"], bool(page["pageInfo"]["hasNextPage"]), str(page["pageInfo"].get("endCursor") or "")
+            except (ValueError, KeyError, TypeError):
+                raise Refused(f"GitHub did not answer the review threads of #{int(number)} in the expected shape") from None
+            threads.extend(node for node in nodes if isinstance(node, dict))
+            if not more or not after:
+                return threads
+        raise Refused(f"more than {PAGE_LIMIT * PAGE_SIZE} review threads on #{int(number)}")
 
     def check_runs(self, head: str) -> list[dict]:
         return self.pages(f"repos/{self.repo}/commits/{head}/check-runs", key="check_runs")
