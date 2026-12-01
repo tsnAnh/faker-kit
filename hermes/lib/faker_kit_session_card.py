@@ -13,7 +13,8 @@ STORED = re.compile(re.escape(SECTION_TITLE) + r"\nRead at (\S+) at head (\S+)\n
 STEERED = re.compile(re.escape(STEER_TITLE) + r" asked session (\S+) at (\S+) for a closing summary\.")
 FOLLOWUP_TITLE = "Conflict follow-up:"
 FOLLOWUP = re.compile(r"(?m)^" + re.escape(FOLLOWUP_TITLE) + r" head ([0-9a-f]{40}) (\S+)$")
-
+CI_FOLLOWUP_TITLE = "CI follow-up:"
+CI_FOLLOWUP = re.compile(r"(?m)^" + re.escape(CI_FOLLOWUP_TITLE) + r" head ([0-9a-f]{40}) (\S+)$")
 
 NOTE_LINE = re.compile(r"(?m)^Summary note \(([0-9a-f]{12})\): .*$")
 
@@ -23,7 +24,7 @@ def appended(text: str, section: str) -> str:
 
 
 def carry_sections(old: str, new: str) -> str:
-    for found in (STORED.search(old), STORED_PACKET.search(old), STEERED.search(old), *FOLLOWUP.finditer(old), *NOTE_LINE.finditer(old)):
+    for found in (STORED.search(old), STORED_PACKET.search(old), STEERED.search(old), *FOLLOWUP.finditer(old), *CI_FOLLOWUP.finditer(old), *NOTE_LINE.finditer(old)):
         if found and found.group(0) not in new:
             new = appended(new, found.group(0))
     return new
@@ -58,6 +59,14 @@ def conflict_followups(header: Header) -> tuple[tuple[str, str], ...]:
 
 def with_conflict_followup(header: Header, head: str, at: str) -> Header:
     return replace(header, text=appended(header.text, f"{FOLLOWUP_TITLE} head {head} {at}"))
+
+
+def ci_followups(header: Header) -> tuple[tuple[str, str], ...]:
+    return tuple((found.group(1), found.group(2)) for found in CI_FOLLOWUP.finditer(header.text))
+
+
+def with_ci_followup(header: Header, head: str, at: str) -> Header:
+    return replace(header, text=appended(header.text, f"{CI_FOLLOWUP_TITLE} head {head} {at}"))
 
 
 def with_notes(header: Header, notes: list[tuple[str, str]]) -> Header | None:

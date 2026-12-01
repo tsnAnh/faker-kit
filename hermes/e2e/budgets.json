@@ -61,6 +61,7 @@
   "routing": 12.0,
   "runner": 10.0,
   "session-conflicts": 10.0,
+  "session-ci": 12.0,
   "session-summary": 8.0,
   "summary-items": 7.0,
   "t3code": 9.0,

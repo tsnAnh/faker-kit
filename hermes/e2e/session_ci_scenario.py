@@ -1,0 +1,205 @@
+from __future__ import annotations
+
+import json
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from ci_classification_scenario import PAYMENTS
+from kanban_scenario import BOT, CHIEF, PROJECT, Board, ledger
+from session_summary_scenario import claude_calls, writes
+
+if TYPE_CHECKING:
+    from run_dispatch_e2e import Run
+
+SESSION = "session_01E2Eabc"
+FOOTER = "---- faker-kit machine fields (read by the kit, do not edit) ----"
+DISPATCH_SKILL = Path(__file__).resolve().parent.parent / "skills" / "dispatch" / "SKILL.md"
+WORDING = "for a failure the code caused, the kit steers the owning session once per head from the gate with no model turn"
+POSTED = "2026-10-01T01:00:00Z"
+SUMMARY = "Closing summary:\nDone: the change.\nSkipped: nothing.\nOpen questions: none.\nBlockers: none."
+
+
+def sha(number: int, version: int = 0) -> str:
+    return f"{number:030x}{version:010x}"
+
+
+def ci_scenario(run: Run, check_run: Callable[..., dict], workflow_run: Callable[..., dict], ci_path: str) -> None:
+    bots = run.team / "bots.yaml"
+    bots.write_text(bots.read_text().replace("bots:\n", f"bots:\n  {CHIEF}:\n    role: chief\n", 1))
+    run.clock = time.time()
+    board = Board(run)
+    ledger(run)
+    author = run.pull(0, "")["author"]
+
+    def project(*argv: str) -> tuple[int, str, str]:
+        return run.kit(*argv, bot=BOT)
+
+    def key(unit: str) -> str:
+        return f"faker-kit:{PROJECT}:{unit}"
+
+    def stamp(minutes_ago: int) -> str:
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(run.clock - minutes_ago * 60))
+
+    def ago(minutes: float) -> str:
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(run.clock - minutes * 60))
+
+    def add_text(unit: str, line: str) -> None:
+        board.edit_card(key(unit), body=board.body(key(unit)).replace(f"\n\n{FOOTER}", f"\n{line}\n\n{FOOTER}", 1))
+
+    def add_footer(unit: str, line: str) -> None:
+        board.edit_card(key(unit), body=board.body(key(unit)).rstrip("\n") + f"\n{line}")
+
+    def sent() -> list[dict]:
+        return [json.loads(line) for line in run.claude_log.read_text().splitlines()] if run.claude_log.exists() else []
+
+    def pass_over(*argv: str) -> dict[int, dict]:
+        done = project("session", "ci", *argv)
+        return {row["pr"]: row for row in json.loads(done[1])["ci"]} if done[0] == 0 else {}
+
+    def suite(number: int) -> int:
+        return (200 + number) * 100
+
+    def failing(number: int, name: str = "build") -> dict:
+        return {**check_run(name, suite(number), "failure"), "id": number}
+
+    def put(gh: dict, number: int, head: str, runs: list[dict]) -> None:
+        gh["check_runs"][head] = runs
+        branch = next(p["branch"] for p in gh["pulls"] if p["number"] == number)
+        gh["runs"][f"{200 + number}{head[-2:]}"] = workflow_run(head, path=ci_path, pulls=((number, "main"),), run_id=200 + number, branch=branch)
+
+    assert run.kit("loop", "migrate", "--apply", bot=CHIEF)[0] == 0
+    assert project("loop", "migrate", "--apply")[0] == 0
+
+    cases: list[tuple[int, str, dict, str | None]] = [
+        (51, "red-code", {}, SESSION), (52, "red-billing", {}, SESSION), (53, "red-never-started", {}, SESSION), (54, "red-queued", {}, SESSION),
+        (55, "red-silent", {}, SESSION), (56, "red-third", {}, SESSION), (57, "red-t3", {}, None), (58, "late-2", {}, SESSION), (59, "red-unlabeled", {"labels": []}, SESSION),
+        (60, "red-no-session", {}, None), (61, "red-inside-window", {}, SESSION), (62, "green-code", {}, SESSION), (63, "red-draft", {"draft": True}, SESSION),
+        (64, "red-running-over", {}, SESSION),
+    ]
+    run.update_gh(lambda state: state["pulls"].extend({**run.pull(n, sha(n)), "body": f"Unit: {unit}\n\nChange for {unit}", "branch": f"claude/{unit}", **extra}
+                                                      for n, unit, extra, _ in cases))
+    run.update_gh(lambda state: state.setdefault("pr_comments", {}))
+    billing = {**check_run("check", suite(52), "failure"), "id": 8052, "started_at": ago(0.05), "completed_at": ago(0), "output": {"annotations_count": 1}}
+    queued = {**check_run("check", suite(54), "", "queued"), "id": 8054, "created_at": ago(31)}
+    running = {**check_run("check", suite(64), "", "in_progress"), "id": 8064, "started_at": ago(361)}
+
+    def seed(state: dict) -> None:
+        for number in (51, 55, 56, 57, 58, 59, 60, 61, 63):
+            put(state, number, sha(number), [failing(number)])
+        put(state, 52, sha(52), [billing])
+        state["annotations"]["8052"] = [{"message": PAYMENTS}]
+        state["check_runs"][sha(53)] = []
+        state.setdefault("commit_dates", {})[sha(53)] = ago(31)
+        put(state, 54, sha(54), [queued])
+        put(state, 64, sha(64), [running])
+        put(state, 62, sha(62), [check_run("check", suite(62), "success")])
+    run.update_gh(seed)
+    for number, unit, _, session in cases:
+        assert project("loop", "unit", unit, "--title", f"Visitors see change {number}", "--pr", str(number))[0] == 0
+        if session:
+            add_footer(unit, f"Session: https://claude.ai/code/{session}")
+    add_footer("red-t3", "Backend: t3code")
+    add_footer("red-t3", "Thread: thread-7")
+    add_text("red-silent", f"CI follow-up: head {sha(55)} {stamp(46)}")
+    add_text("red-third", f"CI follow-up: head {sha(56, 8)} {stamp(300)}")
+    add_text("red-third", f"CI follow-up: head {sha(56, 9)} {stamp(120)}")
+    add_text("late-2", f"CI follow-up: head {sha(58)} {stamp(46)}")
+    add_text("red-inside-window", f"CI follow-up: head {sha(61)} {stamp(5)}")
+
+    named = project("session", "ci", "12")
+    chief = run.kit("session", "ci", bot=CHIEF)
+    run.step("session ci: only a project bot runs it and it takes no pull request or unit", named[0] == 1 and "takes no unit" in named[2] and chief[0] == 1 and "not one of its commands" in chief[2],
+             (named[2] + chief[2]).strip())
+
+    mutations, before_claude, before_writes = board.mutations(), claude_calls(run), len(writes(run))
+    rows = pass_over("--dry-run")
+    wants = {51: "would steer", 52: "none", 53: "none", 54: "none", 55: "would replace", 56: "tell-owner", 57: "would steer", 58: "tell-owner", 59: "none", 60: "tell-owner",
+             61: "none", 62: "none", 63: "would steer", 64: "none"}
+    got = {n: rows.get(n, {}).get("action") for n in wants}
+    run.step("session ci --dry-run: a code failure is followed up (draft or ready, session or T3 thread), a silent one after the window is handed to the bot to replace, "
+             "a third failing head and a unit with no session "
+             "or already a replacement go to the owner; billing, never started, queued, green, unlabeled and a follow-up inside the window start nothing",
+             got == wants and rows[51]["failing"] == ["build"], json.dumps(got) + json.dumps({n: rows.get(n, {}).get("reason") for n in (51, 55)}))
+    run.step("session ci --dry-run: sends no message, starts no session, edits no card and writes nothing to GitHub",
+             claude_calls(run) == before_claude and board.mutations() == mutations and len(writes(run)) == before_writes, f"calls={claude_calls(run) - before_claude}")
+    reasons = {n: rows[n].get("reason", "") for n in (52, 53, 54, 59, 64)}
+    run.step("session ci: billing, a head that never started, a queued run and a run past its time limit are named as what they are and start nothing",
+             "billing_blocked" in reasons[52] and "never_started" in reasons[53] and "queued_over_threshold" in reasons[54] and "running_over_limit" in reasons[64]
+             and "not labeled" in reasons[59], json.dumps(reasons))
+
+    live = pass_over()
+    calls = sent()[before_claude:]
+    steers = [c for c in calls if c["argv"][:2] == ["-p", "--cloud"]]
+    starts = [c for c in calls if c["argv"][:2] != ["-p", "--cloud"]]
+    run.step("session ci: each red code failure gets exactly one claude -p --cloud message to its own unit's session, and the card records the head",
+             sorted(n for n, row in live.items() if row.get("action") == "steered") == [51, 63] and len(steers) == 2 and all(c["argv"][2].endswith(SESSION) for c in steers)
+             and f"CI follow-up: head {sha(51)} " in board.body(key("red-code")) and f"CI follow-up: head {sha(63)} " in board.body(key("red-draft")), json.dumps(live[51]))
+    text = steers[0]["argv"][3]
+    run.step("session ci: the message names the pull request and its failing checks, says fix on the existing branch, rerun and push, opens nothing new, and carries no pull request text",
+             text == "PR #51 has failing checks: build. Read the failing logs, fix the cause on your existing branch, rerun the checks you ran and push. Do not open a new pull request or branch."
+             and "Change for" not in text, text[:200])
+    t3 = live[57]
+    run.step("session ci: a T3 unit is steered with its thread message path, recorded once, and no claude session is touched for it",
+             t3["action"] == "steer-t3" and t3["call"]["tool"] == "mcp__t3code__t3_thread_send" and t3["call"]["args"]["threadId"] == "thread-7"
+             and t3["call"]["args"]["message"].startswith("PR #57 has failing checks: build.") and f"CI follow-up: head {sha(57)} " in board.body(key("red-t3")) and "thread-7" in t3["line"],
+             json.dumps(t3)[:300])
+    second = live[55]
+    run.step("session ci: a head still red after the window with no new push starts no session and closes no card: the gate line tells the bot to replace the unit once, with the real close and "
+             "unit commands, the branch and the failing checks, and a unit that already is a replacement goes to the owner instead",
+             second["action"] == "replace" and second["unit"] == "red-silent" and not starts and "claude/red-silent" in second["line"] and "build" in second["line"]
+             and "faker-kit loop close red-silent --as superseded" in second["line"] and "faker-kit loop unit red-silent-2" in second["line"]
+             and board.by_key()[key("red-silent")]["status"] != "archived" and key("red-silent-2") not in board.by_key() and live[58]["action"] == "tell-owner",
+             json.dumps(second)[:400])
+    run.step("session ci: the owner lines are the same as in the dry run and nothing was sent or started for them",
+             {n: live[n].get("line") for n in (56, 58, 60)} == {n: rows[n]["line"] for n in (56, 58, 60)} and live[56]["line"] == f"PR #56 has failing checks again after 2 follow-ups, head {sha(56)}"
+             and live[60]["line"].endswith(f"no session to ask, head {sha(60)}"), json.dumps(live[56]))
+
+    mutations, before_claude = board.mutations(), claude_calls(run)
+    again = pass_over()
+    run.step("session ci: a second tick on the same heads sends nothing, starts nothing and edits nothing",
+             claude_calls(run) == before_claude and board.mutations() == mutations and again[51]["decision"] == "none" and again[55]["line"] == live[55]["line"],
+             json.dumps(again[55])[:200])
+    before_claude, mutations = claude_calls(run), board.mutations()
+    assert project("loop", "close", "red-silent", "--as", "superseded", "--reason", "failing checks, no push after the follow-up; replaced by red-silent-2")[0] == 0
+    assert project("loop", "unit", "red-silent-2", "--title", "Visitors see change 55", "--pr", "55")[0] == 0
+    add_footer("red-silent-2", f"Session: https://claude.ai/code/{SESSION}")
+    replaced = pass_over()
+    run.step("session ci: after the bot replaces the unit with the commands in the line, the replacement is the unit that owns the pull request: it is followed up once and never replaced again",
+             replaced[55]["action"] == "steered" and f"CI follow-up: head {sha(55)} " in board.body(key("red-silent-2")) and claude_calls(run) == before_claude + 1,
+             json.dumps(replaced[55])[:300])
+    before_claude = claude_calls(run)
+
+    run.update_gh(lambda state: (next(p for p in state["pulls"] if p["number"] == 51).update(head=sha(51, 1)),
+                                 put(state, 51, sha(51, 1), [check_run("check", suite(51), "", "in_progress")])))
+    pending = pass_over()
+    run.step("session ci: a new head whose checks are pending starts nothing", pending[51]["action"] == "none" and claude_calls(run) == before_claude, json.dumps(pending[51]))
+    run.update_gh(lambda state: put(state, 51, sha(51, 1), [failing(51)]))
+    again_red = pass_over()
+    run.step("session ci: a new head that is red again gets one more follow-up", again_red[51]["action"] == "steered" and claude_calls(run) == before_claude + 1, json.dumps(again_red[51]))
+    run.update_gh(lambda state: (next(p for p in state["pulls"] if p["number"] == 51).update(head=sha(51, 2)),
+                                 put(state, 51, sha(51, 2), [failing(51)])))
+    third = pass_over()
+    run.step("session ci: a third failing head goes to the owner and sends nothing", third[51]["action"] == "tell-owner" and "after 2 follow-ups" in third[51]["line"]
+             and claude_calls(run) == before_claude + 1, json.dumps(third[51]))
+
+    def draft(number: int, unit: str, green: bool) -> None:
+        head = sha(number, 5)
+
+        def change(gh: dict) -> None:
+            gh["pulls"].append({**run.pull(number, head), "draft": True, "body": f"Unit: {unit}\n\nChange for {unit}", "branch": f"claude/{unit}"})
+            put(gh, number, head, [check_run("check", suite(number), "success" if green else "failure")])
+            gh["pr_comments"][str(number)] = [{"user": {"login": author}, "body": SUMMARY, "created_at": POSTED}]
+        run.update_gh(change)
+        assert project("loop", "unit", unit, "--title", f"Visitors see change {number}", "--pr", str(number))[0] == 0
+        add_footer(unit, f"Session: https://claude.ai/code/{SESSION}")
+
+    draft(70, "finished-green", True)
+    ready = project("loop", "ready")
+    marked = json.loads(ready[1]).get("marked", []) if ready[0] == 0 else []
+    run.step("session ci: a finished unit's green draft pull request is marked ready by loop ready with nobody asking, the call the gate makes every tick before session ci",
+             [r["pr"] for r in marked] == [70] and run.gh_now()["ready_calls"][-1:] == [70], ready[1].strip()[-700:])
+    skill = DISPATCH_SKILL.read_text()
+    run.step("the dispatch skill says once that the kit reads checks after the conflict state, steers once per head, tells the bot to replace once, and names the gate's line",
+             skill.count(WORDING) == 1 and "`faker-kit session ci:`" in skill, f"{skill.count(WORDING)} occurrence(s)")

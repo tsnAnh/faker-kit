@@ -141,6 +141,21 @@ def conflict_lines() -> tuple[dict[str, str], set[str] | None]:
     return found, {key for key in open_keys if isinstance(key, str)}
 
 
+def ci_lines() -> tuple[dict[str, str], set[str] | None]:
+    try:
+        done = subprocess.run([gate.WRAPPER, "session", "ci"], env=gate.child_env(), capture_output=True, text=True, timeout=gate.TIMEOUT_SECONDS, check=False)
+        report = json.loads(done.stdout) if done.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        report = None
+    rows = report.get("ci") if isinstance(report, dict) else None
+    open_keys = report.get("open") if isinstance(report, dict) else None
+    if not isinstance(rows, list) or not isinstance(open_keys, list):
+        return {"could-not-run": "faker-kit session ci could not run this tick; run faker-kit session ci"}, None
+    found = {f"{row['pr']}:{row['head']}:{row['action']}": f"faker-kit session ci: {row['line']}" for row in rows
+             if isinstance(row, dict) and isinstance(row.get("line"), str) and isinstance(row.get("pr"), int) and isinstance(row.get("head"), str) and isinstance(row.get("action"), str)}
+    return found, {key for key in open_keys if isinstance(key, str)}
+
+
 def item_lines() -> dict[str, str]:
     try:
         done = subprocess.run([gate.WRAPPER, "item", "scan"], env=gate.child_env(), capture_output=True, text=True, timeout=gate.TIMEOUT_SECONDS, check=False)
@@ -213,6 +228,12 @@ def main() -> None:
     kept = {key for key in told_conflicts if still_open is None or key in still_open} | set(flagged)
     if kept != told_conflicts:
         write_told(kept, "conflicts")
+    red, ci_open = ci_lines()
+    told_ci = read_told("ci")
+    ci = [line for key, line in red.items() if key not in told_ci]
+    kept_ci = {key for key in told_ci if ci_open is None or key.rsplit(":", 1)[0] in ci_open} | set(red)
+    if kept_ci != told_ci:
+        write_told(kept_ci, "ci")
     reviewed = item_lines()
     told_items = read_told("items")
     fresh_items = [line for key, line in reviewed.items() if key not in told_items]
@@ -230,7 +251,7 @@ def main() -> None:
     cards, findings = card_check()
     ready = f"faker-kit pickup: {len(fresh_picks)} ready unit card(s) to pick up" if fresh_picks else None
     news = (news or undelivered or cards or (fresh_requests[0] if fresh_requests else None) or (refusals[0] if refusals else None) or (fresh_ready[0] if fresh_ready else None)
-            or (conflicts[0] if conflicts else None) or (fresh_items[0] if fresh_items else None) or (fresh_summaries[0] if fresh_summaries else None) or ready)
+            or (conflicts[0] if conflicts else None) or (ci[0] if ci else None) or (fresh_items[0] if fresh_items else None) or (fresh_summaries[0] if fresh_summaries else None) or ready)
     told_pending = read_told("pending")
     notices = [line for key, line in pending.items() if key not in told_pending]
     wake = gate.tick(JOB, lines, time.time(), news, summaries=True, stuck=gate.stuck_units(time.time(), findings))
@@ -253,6 +274,7 @@ def main() -> None:
         *notices,
         *fresh_ready,
         *conflicts,
+        *ci,
         *fresh_items,
         *fresh_summaries,
         *fresh_picks,
