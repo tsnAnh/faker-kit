@@ -6,7 +6,7 @@ from pathlib import Path
 
 from faker_kit_cards import CHIEF_KEY, completion_pending, hold, part_entry, refresh_work, unit_key
 from faker_kit_gh import scrub
-from faker_kit_items import CLASS_WORDS
+from faker_kit_items import CLASS_WORDS, SOURCE_SUMMARY
 from faker_kit_items import by_unit as items_by_unit
 from faker_kit_kanban import EXTERNAL, Card, EvidenceRow, Header, Kanban, KanbanError
 from faker_kit_loop import CLOSED, Loop
@@ -29,6 +29,15 @@ PENDING_RUN = "pending"
 def review_summary(waiting: list[Card]) -> str:
     rows = [c.header.fields for c in waiting if c.header]
     return "; ".join(f"card {c.id} {CLASS_WORDS.get(f.get('Item', ''), 'item')} from {f.get('Reviewer', '?')} on PR #{f.get('PRs', '?')}" for c, f in zip(waiting, rows, strict=False))
+
+
+def summary_items_summary(waiting: list[Card]) -> str:
+    rows = [c.header.fields for c in waiting if c.header]
+    return "; ".join(f"card {c.id} {CLASS_WORDS.get(f.get('Item', ''), 'item')} on PR #{f.get('PRs', '?')}" for c, f in zip(waiting, rows, strict=False))
+
+
+def is_summary_item(card: Card) -> bool:
+    return card.header is not None and card.header.fields.get("Source") == SOURCE_SUMMARY
 
 
 def open_card(card: Card) -> bool:
@@ -192,7 +201,13 @@ def check(kanban: Kanban, role: str, project: str | None, open_units: dict[tuple
                    as_bot(card, RECONCILE, role))
             return
         if fields.get("Kind") == "unit":
-            waiting = reviewing.get((fields.get("Project", ""), card.slug))
+            held = reviewing.get((fields.get("Project", ""), card.slug)) or []
+            summaries = [c for c in held if is_summary_item(c)]
+            waiting = [c for c in held if not is_summary_item(c)]
+            if summaries:
+                report("summary_item_open", card, subject, f"{len(summaries)} item(s) the closing summary left open: {summary_items_summary(summaries)}; the unit stays in progress",
+                       "handle each, then faker-kit item close <card> --resolution TEXT (the project bot for follow-up work and missing verification; the chief records the owner's answer "
+                       "to an owner question); only the owner waives one, through the chief: faker-kit item waive <card> --reason TEXT")
             if waiting:
                 report("review_open", card, subject, f"{len(waiting)} review item(s) open: {review_summary(waiting)}",
                        "the owning session addresses each item and the reviewer approves or resolves the thread (the kit closes the item on its next faker-kit item scan); "

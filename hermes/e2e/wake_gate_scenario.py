@@ -48,6 +48,7 @@ SHORT_STDERR = 500
 READY_QUIET = {"dry_run": False, "result": "unchanged", "marked": [], "failed": [], "lines": []}
 CONFLICTS_QUIET = {"dry_run": False, "open": [], "conflicts": []}
 ITEMS_QUIET = {"dry_run": False, "items": [], "skipped": [], "lines": []}
+SUMMARIES_QUIET = {"dry_run": False, "units": [], "lines": []}
 RECONCILE_QUIET = {"mode": "apply", "read": 0, "entries": {"merged": [], "closed": [], "unchanged": [], "published": [], "unreadable": [], "refused": [],
                                                            "completion_pending": [], "stale_blocked": []}}
 
@@ -167,6 +168,7 @@ class Gates:
         self.program("session-conflicts", json.dumps(CONFLICTS_QUIET))
         self.program("merge---pending", json.dumps({"requests": [], "notices": []}))
         self.program("item-scan", json.dumps(ITEMS_QUIET))
+        self.program("item-summaries", json.dumps(SUMMARIES_QUIET))
 
     def calls(self) -> list[str]:
         log = self.fake / "calls.log"
@@ -294,8 +296,8 @@ class Gates:
         step("the babysit gate's first tick with a pull request open wakes the agent with the issues JSON and the status lines as its Script Output, after one faker-kit issues and one status",
              self.woke(first, NOT_RECORDED) and first.stdout.splitlines()[1:6] == ["faker-kit issues:", issues_json([]), "faker-kit status:", *STATUS]
              and first.stdout.splitlines()[6].startswith("Closing summaries to read: unit csv (#1, head aaaaaaa, ready)") and len(first.stdout.splitlines()) == 7
-             and self.calls() == ["issues", "merge --pending", "loop reconcile", "loop ready", "session conflicts", "item scan", "pickup status --no-job", "status", "news", "loop check", "loop show"],
-             self.say(first))
+             and self.calls() == ["issues", "merge --pending", "item summaries", "loop reconcile", "loop ready", "session conflicts", "item scan", "pickup status --no-job", "status", "news",
+                                  "loop check", "loop show"], self.say(first))
         step("it stores the status fingerprint and the wake time as an owner-only file, with no temp file left beside it",
              set(stored) == {"fingerprint", "woke_at", "retries", "pulls", "asked", "units", "stuck"} and stored["asked"] == [f"csv|{'a' * 40}|ready"]
              and stored["retries"] == 0 and stored["stuck"] == []

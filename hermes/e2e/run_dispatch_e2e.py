@@ -57,6 +57,7 @@ import review_items_scenario
 import routing_scenario
 import session_conflicts_scenario
 import session_summary_scenario
+import summary_items_scenario
 import t3code_scenario
 import tooling_scenario
 import wake_gate_scenario
@@ -315,6 +316,8 @@ if args[0] == "api":
         answer(state["pull_files"].get(route.split("/")[-2], [{"filename": "README.md"}]))
     elif route.startswith(prefix + "/pulls/") and route.endswith("/reviews"):
         answer(state["reviews"].get(route.split("/")[-2], []))
+    elif route.startswith(prefix + "/pulls/") and route.endswith("/commits"):
+        answer(state.get("pull_commits", {}).get(route.split("/")[-2], []))
     elif route.startswith(prefix + "/pulls/") and route.endswith("/comments"):
         read_fails("review_comments")
         answer(state.get("review_comments", {}).get(route.split("/")[-2], []))
@@ -4838,6 +4841,7 @@ SCENARIOS: dict[str, Callable[[Ctx], None]] = {
     "parallel-units": lambda c: parallel_units_scenario.parallel_units_scenario(c.run()),
     "session-summary": lambda c: session_summary_scenario.session_scenario(c.run()),
     "review-items": lambda c: review_items_scenario.reviews_scenario(c.run()),
+    "summary-items": lambda c: summary_items_scenario.summary_scenario(c.run()),
     "session-conflicts": lambda c: session_conflicts_scenario.conflicts_scenario(c.run()),
     "pending-merge": lambda c: pending_merge_scenario.pending_merge_scenario(c.run(), open_gates, OwnerBed),
     "merged-gates": lambda c: merged_gates_scenario.merged_gates_scenario(c.run(), open_gates),
