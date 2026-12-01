@@ -25,9 +25,10 @@ ENV_REF = re.compile(r"\$\{([A-Za-z0-9_]+)\}")
 
 
 class PalReader:
-    def __init__(self, home: Path, reads_dynamic: bool = True) -> None:
+    def __init__(self, home: Path, reads_dynamic: bool = True, pauses_job_after: int | None = None) -> None:
         self.home = home
         self.reads_dynamic = reads_dynamic
+        self.pauses_job_after = pauses_job_after
         self.hits: list[tuple[str, int | str]] = []
         self.seen: set[tuple[str, str, str]] = set()
         self.fired: list[tuple[str, str, str]] = []
@@ -129,6 +130,9 @@ class PalReader:
         ledger[named[0]["id"]] = {"runs": count, "last_run": f"{datetime.now().astimezone().isoformat(timespec='seconds')}  ok #{count}"}
         (folder / "last-runs.json").write_text(json.dumps(ledger, sort_keys=True))
         self.fired.append((profile, named[0]["id"], event))
+        if self.pauses_job_after is not None and sum(1 for p, _, _ in self.fired if p == profile) >= self.pauses_job_after:
+            named[0]["enabled"] = False
+            (folder / "jobs.json").write_text(json.dumps(jobs, sort_keys=True))
 
     def __call__(self, url: str, headers: dict[str, str], body: bytes) -> int | str:
         result = self.answer(url, headers, body)
@@ -309,6 +313,15 @@ def layers_scenario(run: Run, machine_yaml: str, agent_turn: dict[str, str], boo
     run.step("the same stale gateway under the owner's shell is restarted once, the kit's routes load, every event is accepted, and add-project exits 0 with all three layers ok",
              code == 0 and stale.restarts() == restarts + 1 and states(healed) == dict(zip(names, ("ok",) * 3, strict=True)) and healed["events_reloaded"].startswith("restart")
              and set(healed["events"].values()) == {"delivered"} and healed["hook_failures"] == [], json.dumps(healed.get("events"))[:200])
+
+    overloaded = PalReader(run.hermes, pauses_job_after=4)
+    resumes_before = sum("resume" in call for call in calls_of(run))
+    code, probed, err = run_add(overloaded)
+    babysit = next(job for job in json.loads(jobs_file.read_text()) if job["name"] == "faker-kit-babysit")
+    run.step("when the gateway pauses the babysit job under the burst of probe deliveries, add-project resumes that job through cron resume,"
+             " reports the wake layer ok, and exits 0 instead of leaving it paused while pull request events keep arriving",
+             code == 0 and babysit["enabled"] is True and sum("resume" in call for call in calls_of(run)) == resumes_before + 1 and states(probed)["wake"] == "ok"
+             and probed["hook_failures"] == [], json.dumps([code, babysit["enabled"], probed.get("layers", {}).get("wake"), err.strip()[:160]]))
 
     bystander = run.hermes / "profiles" / "bystander"
     bystander.mkdir(parents=True, exist_ok=True)
