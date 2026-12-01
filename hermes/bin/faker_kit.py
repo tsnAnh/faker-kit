@@ -138,6 +138,29 @@ from faker_kit_merge import (
     unit_of,
     unlabeled_text,
 )
+from faker_kit_merge_request import (
+    CANCELLED,
+    EXPIRED,
+    GATE_MERGER,
+    MERGED,
+    NEEDS_OWNER,
+    OPEN_STATES,
+    PENDING,
+    REQUEST_EXPIRY_SECONDS,
+    STUCK_NOTICE_SECONDS,
+    OwnerMessage,
+    Request,
+    merger_text,
+    message_key,
+    patch_digest,
+    read_owner_message,
+    request_changes,
+    request_of,
+    request_proof,
+)
+from faker_kit_merge_request import (
+    CLOSED as REQUEST_CLOSED,
+)
 from faker_kit_migrate import chief_parts, migrate_chief, migrate_project, read_units
 from faker_kit_passes import CLAIMS_SHARE, Budget, Checkpoint
 from faker_kit_pickup import BACKEND_FIELD, DEFAULT_T3CODE, T3CODE_BACKEND, Slots, abandoned_after_steer, pickup_candidates, read_pickup, running_units, slots, t3code_slots, write_pickup
@@ -288,7 +311,11 @@ class CheckoutFailed(Refused):
     pass
 
 
-class WaitExpired(Refused):
+class Hold(Refused):
+    pass
+
+
+class WaitExpired(Hold):
     pass
 
 
@@ -686,14 +713,14 @@ class Kit:
                 raise Refused((BULK_DRAFT_HOLD if owner_approved else DRAFT_HOLD).format(number=pr))
             if data.get("mergeable") is False:
                 if owner_approved:
-                    raise Refused(f"#{pr} conflicts with its base branch, so the owner-requested merge cannot land; the owning session must update the existing branch against the base, "
-                                  "resolve the conflict, rerun the checks and push a new head; then the owner asks for the merge again (an approval covers only the message that gave it)")
+                    raise Hold(f"#{pr} conflicts with its base branch, so the owner-requested merge cannot land; the owning session must update the existing branch against the base, "
+                               "resolve the conflict, rerun the checks and push a new head")
                 raise Refused(f"#{pr} conflicts with its base branch; its author must update it first")
             if data.get("mergeable") is True:
                 return data, head, default
             if read < MERGEABLE_READS - 1:
                 self.sleep(MERGEABLE_PAUSE_SECONDS)
-        raise Refused(f"GitHub is still checking #{pr} for conflicts; run merge again in a minute")
+        raise Hold(f"GitHub is still checking #{pr} for conflicts; run merge again in a minute")
 
     @staticmethod
     def wait_seconds(text: str | None) -> int:
@@ -704,9 +731,11 @@ class Kit:
         return int(text)
 
     def merge_command(self, caller: Bot | None, pr: int | None, project: str | None, owner_approved: bool, wait: str | None = None,
-                      everything: bool = False, all_projects: bool = False, match: str | None = None) -> dict:
+                      everything: bool = False, all_projects: bool = False, match: str | None = None, cancel: int | None = None, pending: bool = False) -> dict:
         if caller is None or caller.role not in ("project", "chief"):
             raise Refused("merge runs in a project bot's chat or the chief of staff's chat")
+        if pending or cancel is not None:
+            return self.request_command(caller, pr, project, owner_approved, wait, everything, all_projects, match, cancel, pending)
         chosen = [flag for flag, on in (("--pr", pr is not None), ("--open", everything), ("--all-projects", all_projects), ("--match", match is not None)) if on]
         if not chosen:
             raise Refused("merge needs a target: --pr <number>, --open, --all-projects, or --match <text>")
@@ -733,10 +762,10 @@ class Kit:
                 raise Refused(f"{caller.name} merges only its own project's pull requests; the chief of staff merges for another project")
             bots, approved = [caller], owner_approved
         if pr is not None:
-            return self.merge_named(bots[0], pr, approved, seconds)
+            return self.merge_named(bots[0], pr, approved, seconds, caller if owner_approved else None)
         if match is not None:
-            return self.merge_matching(bots[0], match, seconds)
-        return self.merge_open(bots, seconds, all_projects)
+            return self.merge_matching(bots[0], match, seconds, caller)
+        return self.merge_open(bots, seconds, all_projects, caller)
 
     def acting_login(self, bot: Bot) -> str:
         try:
@@ -769,7 +798,7 @@ class Kit:
     def open_pulls_of(self, bot: Bot, login: str) -> tuple[list[dict], list[dict], list[dict]]:
         return self.open_rows(bot, login)(Gh(self.home, bot.name, str(bot.repo), self.run))
 
-    def merge_matching(self, bot: Bot, text: str, wait: int) -> dict:
+    def merge_matching(self, bot: Bot, text: str, wait: int, asker: Bot | None = None) -> dict:
         needle = text.strip().lower()
         if not needle or len(needle) > MATCH_MAX_CHARS:
             raise Refused(f"--match takes some text from the pull request's title or branch, up to {MATCH_MAX_CHARS} characters")
@@ -786,9 +815,9 @@ class Kit:
             raise Refused(f"no open pull request of {bot.project} that is not a draft and was opened by this machine's login has {token(text)} in its title or branch{note}")
         if len(found) > 1:
             return {"status": "ambiguous", "candidates": [{"project": r["project"], "number": r["number"], "title": r["title"]} for r in found]}
-        return self.merge(bot, found[0]["number"], True, wait)
+        return self.merge(bot, found[0]["number"], True, wait, asker=asker)
 
-    def merge_open(self, bots: list[Bot], wait: int, all_projects: bool) -> dict:
+    def merge_open(self, bots: list[Bot], wait: int, all_projects: bool, asker: Bot | None = None) -> dict:
         login = self.acting_login(bots[0]) if bots else ""
         resolved: list[tuple[Bot, dict]] = []
         skipped: list[dict] = []
@@ -820,7 +849,7 @@ class Kit:
                 results.append({**entry, "status": "not attempted", "reason": "wait budget used"})
                 continue
             try:
-                landed = self.merge(bot, row["number"], True, remaining)
+                landed = self.merge(bot, row["number"], True, remaining, asker=asker)
                 results.append({**entry, "status": "merged", "head": landed["head"], "bypassed": landed.get("bypassed", [])})
             except Refused as err:
                 spent = spent or isinstance(err, WaitExpired)
@@ -828,8 +857,8 @@ class Kit:
         counts = {status: sum(1 for r in results if r["status"] == status) for status in ("merged", "refused", "not attempted")}
         return {"results": results, **counts, "unreadable": len(unreadable), "complete": not (counts["refused"] or counts["not attempted"] or unreadable)}
 
-    def merge_named(self, bot: Bot, pr: int, owner_approved: bool, wait: int) -> dict:
-        landed = self.merge(bot, pr, owner_approved, wait, ready=owner_approved)
+    def merge_named(self, bot: Bot, pr: int, owner_approved: bool, wait: int, asker: Bot | None = None) -> dict:
+        landed = self.merge(bot, pr, owner_approved, wait, ready=owner_approved, asker=asker)
         try:
             author = str((Gh(self.home, bot.name, str(bot.repo), self.run).pull(pr).get("user") or {}).get("login") or "")
             login = self.acting_login(bot)
@@ -839,9 +868,16 @@ class Kit:
             landed.update(author=author, named_by_owner=True)
         return landed
 
-    def merge(self, bot: Bot, pr: int, owner_approved: bool = False, wait: int = 0, ready: bool = False) -> dict:
+    def merge(self, bot: Bot, pr: int, owner_approved: bool = False, wait: int = 0, ready: bool = False, asker: Bot | None = None) -> dict:
         waited: dict[str, int] = {}
-        head, bypassed, marked = self.land(bot, pr, owner_approved, wait, waited, ready)
+        try:
+            head, bypassed, marked = self.land(bot, pr, owner_approved, wait, waited, ready)
+        except Hold as hold:
+            if owner_approved and asker is not None:
+                hold.args = (f"{hold}; {self.keep_request(bot, pr, asker)}",)
+            raise
+        if not owner_approved:
+            self.record_merger(bot, pr)
         landed: dict[str, object] = {"pr": pr, "merged": True, "head": head, "method": MERGE_METHOD}
         if marked:
             landed["marked_ready"] = True
@@ -865,7 +901,7 @@ class Kit:
             with MergeLock(self.home, bot.name).locked():
                 data, head, default = self.mergeable_pull(gh, repo, pr, owner_approved, ready)
                 if checked and head != checked:
-                    raise Refused(f"the head of #{pr} moved from {checked[:12]} to {head[:12]} during the wait; nothing was merged, run merge again")
+                    raise Hold(f"the head of #{pr} moved from {checked[:12]} to {head[:12]} during the wait; nothing was merged, run merge again")
                 checked, polls = head, polls + 1
                 cord = self.cord(bot.name)
                 if cord:
@@ -899,6 +935,182 @@ class Kit:
                         raise Refused(verdict.message)
                     return self.put_merge(gh, repo, pr, head), verdict.bypassed, marked
             self.sleep(min(MERGE_WAIT_POLL_SECONDS, wait - elapsed))
+
+    def request_command(self, caller: Bot, pr: int | None, project: str | None, owner_approved: bool, wait: str | None, everything: bool, all_projects: bool, match: str | None,
+                        cancel: int | None, pending: bool) -> dict:
+        if pending and cancel is not None:
+            raise Refused("--pending and --cancel cannot be combined")
+        if pr is not None or owner_approved or wait is not None or everything or all_projects or match is not None:
+            raise Refused(f"{'--pending' if pending else '--cancel'} takes no other merge flag")
+        if pending:
+            if caller.role != "project" or project:
+                raise Refused("--pending is the project bot's own gate tick: it lands only requests the owner kept in this project's unit cards")
+            return self.merge_pending(caller)
+        if caller.role == "chief":
+            if not project:
+                raise Refused("the chief of staff cancels a request only for the owner and only with --project <project>: faker-kit merge --project <project> --cancel <number>")
+            bot = self.project_bot(self.policy(), project)
+        elif project and project != caller.project:
+            raise Refused(f"{caller.name} cancels only its own project's requests; the chief of staff cancels for another project")
+        else:
+            bot = caller
+        return self.cancel_request(bot, int(cancel or 0))
+
+    def request_card(self, kanban: Kanban, bot: Bot, pull: dict) -> Card | None:
+        unit = PullOwners(kanban, str(bot.project)).of(pull)[0]
+        card = kanban.find_card(unit_key(str(bot.project), unit)) if unit else None
+        fields = card.header.fields if card is not None and card.header is not None else {}
+        return card if card is not None and card.header is not None and fields.get("Kind") == "unit" and card.assignee == bot.name else None
+
+    def keep_request(self, bot: Bot, pr: int, asker: Bot) -> str:
+        again = "; the owner asks for the merge again after the owning session pushes a new head"
+        if asker.role != "project":
+            return f"no pending request was kept: the chief of staff cannot keep one on its own; the owner says it in {bot.name}'s own chat{again}"
+        try:
+            card, head, message = self.store_request(bot, pr, asker)
+        except (Refused, KanbanError, ValueError) as err:
+            return f"no pending request was kept ({scrub(str(err))[:200]}){again}"
+        return (f"the request stays pending on card {card.id} (head {head[:12]}, from {message.source}): the gate tick merges it when it can land, with the gates and bypass of --owner-approved; "
+                f"a new head only when its patch is the same change (a rebase or conflict resolution), any other diff goes back to the owner; it expires after {REQUEST_EXPIRY_SECONDS // 86400} days "
+                f"and the owner renews it by asking again; `faker-kit merge --cancel {pr}` cancels it")
+
+    def store_request(self, bot: Bot, pr: int, asker: Bot) -> tuple[Card, str, OwnerMessage]:
+        message = read_owner_message(self.home, asker.name, self.now())
+        if not cutover(self.home):
+            raise Refused("the Kanban cutover is not done, so no unit card can hold a request")
+        gh = Gh(self.home, bot.name, str(bot.repo), self.run)
+        head = str((gh.pull(pr).get("head") or {}).get("sha") or "")
+        patch = patch_digest(gh.pull_file_rows(pr))
+        pull = gh.pull(pr)
+        if str((pull.get("head") or {}).get("sha") or "") != head or not SHA.match(head):
+            raise Refused("the head moved while the request was read")
+        if patch is None:
+            raise Refused("GitHub gave no complete patch for it (very large or binary), so a later head could not be compared")
+        kanban = self.kanban(bot)
+        card = self.request_card(kanban, bot, pull)
+        if card is None:
+            raise Refused("no unit card of this bot owns it")
+        with Loop(self.home, bot.name).locked():
+            kanban.require_external()
+            fresh = kanban.find_card(card.key or "")
+            if fresh is None or fresh.header is None:
+                raise Refused("the unit card could not be read")
+            kept = Request(PENDING, pr, head, self.now(), message.source, message.words, patch, "")
+            kept = replace(kept, proof=request_proof(message_key(self.home), str(bot.project), kept))
+            kanban.edit_body(fresh.id, fresh.header.with_fields(request_changes(kept)))
+        return card, head, message
+
+    def cancel_request(self, bot: Bot, pr: int) -> dict:
+        if not cutover(self.home):
+            raise Refused("the Kanban cutover is not done, so no unit card holds a request")
+        kanban = self.kanban(bot)
+        with Loop(self.home, bot.name).locked():
+            kanban.require_external()
+            for card in kanban.cards(False):
+                request = request_of(card.header)
+                fields = card.header.fields if card.header is not None else {}
+                if request is not None and request.pr == pr and request.state in OPEN_STATES and card.header is not None and fields.get("Project") == bot.project:
+                    kanban.edit_body(card.id, card.header.with_fields(request_changes(replace(request, state=CANCELLED, note="cancelled"))))
+                    return {"pr": pr, "cancelled": True, "card": card.id}
+        raise Refused(f"no pending merge request for #{pr} in {bot.project}")
+
+    def record_merger(self, bot: Bot, pr: int) -> None:
+        if not cutover(self.home):
+            return
+        try:
+            kanban = self.kanban(bot)
+            card = self.request_card(kanban, bot, Gh(self.home, bot.name, str(bot.repo), self.run).pull(pr))
+            if card is None or card.header is None or card.header.legacy or "Merged-by" in card.header.fields:
+                return
+            with Loop(self.home, bot.name).locked():
+                fresh = kanban.find_card(card.key or "")
+                if fresh is not None and fresh.header is not None and "Merged-by" not in fresh.header.fields:
+                    kanban.edit_body(fresh.id, fresh.header.with_fields({"Merged-by": GATE_MERGER}))
+        except (Refused, KanbanError, ValueError):
+            return
+
+    def settle_request(self, bot: Bot, kanban: Kanban, card: Card, request: Request, state: str, note: str) -> bool:
+        with Loop(self.home, bot.name).locked():
+            kanban.require_external()
+            fresh = kanban.find_card(card.key or "")
+            current = request_of(fresh.header) if fresh is not None else None
+            if fresh is None or fresh.header is None or current is None or current.state != PENDING or current.at != request.at:
+                return False
+            kanban.edit_body(fresh.id, fresh.header.with_fields(request_changes(replace(request, state=state, note=note))))
+            return True
+
+    def merge_pending(self, caller: Bot) -> dict:
+        if not cutover(self.home):
+            return {"requests": [], "notices": [], "skipped": "the Kanban cutover is not done, so no unit card holds a request"}
+        kanban = self.kanban(caller)
+        gh = Gh(self.home, caller.name, str(caller.repo), self.run)
+        rows: list[dict] = []
+        notices: list[dict] = []
+        for card in kanban.cards(False):
+            request = request_of(card.header)
+            fields = card.header.fields if card.header is not None else {}
+            if request is None or request.state != PENDING or fields.get("Kind") != "unit" or fields.get("Project") != caller.project or card.assignee != caller.name:
+                continue
+            row, notice = self.tick_request(caller, kanban, gh, card, request)
+            rows.append({"pr": request.pr, "card": card.id, **row})
+            if notice:
+                notices.append({"pr": request.pr, **notice})
+        return {"requests": rows, "notices": notices}
+
+    def tick_request(self, bot: Bot, kanban: Kanban, gh: Gh, card: Card, request: Request) -> tuple[dict, dict | None]:
+        pr, now = request.pr, self.now()
+        tag = f"{pr}:{request.at}"
+        try:
+            genuine = hmac.compare_digest(request.proof, request_proof(message_key(self.home), str(bot.project), request))
+        except Refused as err:
+            return {"status": "unreadable", "reason": scrub(str(err))[:160]}, None
+        if not genuine:
+            moved = self.settle_request(bot, kanban, card, request, NEEDS_OWNER, "the request does not carry the kit's proof, so it is not taken as the owner's")
+            return {"status": NEEDS_OWNER if moved else "pending", "head": request.head}, ({"key": f"needs_owner:{tag}:proof", "line": (
+                f"Merge request: the request on #{pr} does not carry the kit's proof (the card was edited by hand), so it is not merged; tell the owner once and ask whether it still merges")}
+                if moved else None)
+        if now - request.at >= REQUEST_EXPIRY_SECONDS:
+            moved = self.settle_request(bot, kanban, card, request, EXPIRED, "expired")
+            return {"status": EXPIRED if moved else "pending"}, ({"key": f"expired:{tag}", "line": (
+                f"Merge request: the owner's request to merge #{pr} ({request.source}) expired after {REQUEST_EXPIRY_SECONDS // 86400} days without landing; tell the owner once, "
+                "and the owner asks again to renew it")} if moved else None)
+        try:
+            pull = gh.pull(pr)
+            head = str((pull.get("head") or {}).get("sha") or "")
+            differs = head != request.head
+            digest = patch_digest(gh.pull_file_rows(pr)) if differs and pull.get("state") == "open" else None
+        except (Refused, ValueError) as err:
+            return {"status": "unreadable", "reason": scrub(str(err))[:160]}, None
+        if pull.get("merged_at") or pull.get("state") != "open":
+            self.settle_request(bot, kanban, card, request, MERGED if pull.get("merged_at") else REQUEST_CLOSED, "no longer open")
+            return {"status": MERGED if pull.get("merged_at") else REQUEST_CLOSED}, None
+        if differs and (not request.patch or digest is None or digest != request.patch):
+            moved = self.settle_request(bot, kanban, card, request, NEEDS_OWNER, f"head {head[:12]} changes the diff of the approved head {request.head[:12]}")
+            return {"status": NEEDS_OWNER if moved else "pending", "head": head}, ({"key": f"needs_owner:{tag}:{head}", "line": (
+                f"Merge request: #{pr} has a new head {head[:12]} whose diff differs from the approved head {request.head[:12]} (or could not be compared), so it is not merged; "
+                "tell the owner once and ask whether it still merges")} if moved else None)
+        try:
+            with Loop(self.home, bot.name).locked():
+                kanban.require_external()
+                fresh = kanban.find_card(card.key or "")
+                current = request_of(fresh.header) if fresh is not None else None
+                if fresh is None or fresh.header is None or current is None or current.state != PENDING or current.at != request.at:
+                    return {"status": "pending", "reason": "the request changed while it was read"}, None
+                landed, _bypassed, _marked = self.land(bot, pr, True, 0, None, False)
+                kanban.edit_body(fresh.id, fresh.header.with_fields({**request_changes(replace(request, state=MERGED, note="merged")), "Merged-by": merger_text(request.source, request.head, landed)}))
+        except Refused as err:
+            return self.waiting(request, now, str(err))
+        return {"status": MERGED, "head": landed, "approved_head": request.head, "source": request.source}, {"key": f"merged:{tag}", "line": (
+            f"Merge request: #{pr} merged for the owner's request ({request.source}); approved head {request.head[:12]}, merged head {landed[:12]}; tell the owner once")}
+
+    @staticmethod
+    def waiting(request: Request, now: float, reason: str) -> tuple[dict, dict | None]:
+        text = scrub(reason)[:200]
+        if now - request.at < STUCK_NOTICE_SECONDS:
+            return {"status": "waiting", "reason": text}, None
+        return {"status": "waiting", "reason": text}, {"key": f"stuck:{request.pr}:{request.at}", "line": (
+            f"Merge request: the owner's request to merge #{request.pr} ({request.source}) has waited more than {STUCK_NOTICE_SECONDS // 3600} hours "
+            f"and still cannot land: {text}; tell the owner once")}
 
     @staticmethod
     def setup_gate(gh: Gh, pr: int, owner_approved: bool) -> str | None:
@@ -1066,7 +1278,22 @@ class Kit:
             state = "merged" if detail.get("merged_at") else "closed" if detail.get("state") == "closed" else "open"
             tracked.append({"unit": unit, "number": number, "url": f"https://github.com/{gh.repo}/pull/{number}", "state": state,
                             "draft": bool(detail.get("draft")), "head": head if SHA.match(head) else "", "items": self.review_news(bot, unit, cards)})
-        return {"tracked": tracked}
+        return {"tracked": tracked, "requests": self.requests_needing_owner(bot, gh.repo)}
+
+    def requests_needing_owner(self, bot: Bot, repo: str) -> list[dict]:
+        if not cutover(self.home):
+            return []
+        try:
+            cards = self.kanban(bot).cards(False)
+        except (Refused, KanbanError):
+            return []
+        found = []
+        for card in cards:
+            request = request_of(card.header)
+            fields = card.header.fields if card.header is not None else {}
+            if request is not None and request.state == NEEDS_OWNER and fields.get("Project") == bot.project and card.assignee == bot.name:
+                found.append({"number": request.pr, "url": f"https://github.com/{repo}/pull/{request.pr}", "head": request.head, "at": request.at})
+        return sorted(found, key=lambda row: row["number"])
 
     def review_cards(self, bot: Bot) -> list[Card]:
         try:
@@ -2425,6 +2652,8 @@ def parser() -> argparse.ArgumentParser:
     cmd.add_argument("--open", dest="everything", action="store_true", help="every open pull request of the project that is not a draft")
     cmd.add_argument("--all-projects", action="store_true", help="chief only: --open for every project on this machine")
     cmd.add_argument("--match", help="the one open pull request whose title or branch has this text; several matches print ambiguous and exit 3")
+    cmd.add_argument("--cancel", type=int, metavar="PR", help="cancel the owner's pending merge request for this pull request (the chief adds --project)")
+    cmd.add_argument("--pending", action="store_true", help="project bot's gate tick: land the owner's pending merge requests that can land now; creates none")
     cmd = sub.add_parser("import")
     steps = cmd.add_subparsers(dest="step", required=True)
     step = steps.add_parser("prepare")
@@ -2533,7 +2762,7 @@ def run_command(args: argparse.Namespace, kit: Kit, who: str, stdin: IO[bytes]) 
     if args.command == "launch":
         return kit.launch(caller, args.project, args.brief_file, args.model, args.effort, args.check, args.show_prompt, args.backend)
     if args.command == "merge":
-        return kit.merge_command(caller, args.pr, args.project, args.owner_approved, args.wait, args.everything, args.all_projects, args.match)
+        return kit.merge_command(caller, args.pr, args.project, args.owner_approved, args.wait, args.everything, args.all_projects, args.match, args.cancel, args.pending)
     if args.command == "import":
         return kit.source_import(caller, args.step, args.project, getattr(args, "source", ""), getattr(args, "repo_id", 0), getattr(args, "receipt", ""))
     if args.command == "news":

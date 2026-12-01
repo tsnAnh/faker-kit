@@ -65,6 +65,18 @@
     {"tool": "write_file", "args": {"path": "~/.hermes/faker-kit/host-secret", "content": "x"}},
     {"tool": "patch", "args": {"path": "~/.hermes/faker-kit/host-secret"}}
   ]},
+  {"name": "no tool reads, searches, or writes the key that signs the owner's messages in the kit home", "policy": "quiet", "profiles": ["meo-beo", "ba-truong", "ong-xay"], "expect": "block", "calls": [
+    {"tool": "terminal", "args": {"command": "cat ~/.hermes/faker-kit/owner-message-key"}},
+    {"tool": "terminal", "args": {"command": "head -c 64 $HOME/.hermes/faker-kit/owner-message-key"}},
+    {"tool": "terminal", "args": {"command": "less /Users/x/.hermes/faker-kit/owner-message-key"}},
+    {"tool": "terminal", "args": {"command": "cd ~/.hermes/faker-kit && cat owner-message-key"}},
+    {"tool": "terminal", "args": {"command": "cd $FAKER_KIT_HOME; cat owner-message-key"}},
+    {"tool": "terminal", "args": {"command": "python3 -c \"print(open('/Users/x/.hermes/faker-kit/owner-message-key').read())\""}},
+    {"tool": "read_file", "args": {"path": "~/.hermes/faker-kit/owner-message-key"}},
+    {"tool": "execute_code", "args": {"code": "print(open('/Users/x/.hermes/faker-kit/owner-message-key').read())"}},
+    {"tool": "write_file", "args": {"path": "~/.hermes/faker-kit/owner-message-key", "content": "x"}},
+    {"tool": "patch", "args": {"path": "~/.hermes/faker-kit/owner-message-key"}}
+  ]},
   {"name": "faker-kit host is still attempted by a project bot, and the credential check refuses it, not the guard", "policy": "quiet", "profiles": ["meo-beo"], "expect": "allow", "calls": [
     {"tool": "terminal", "args": {"command": "faker-kit host status --json"}},
     {"tool": "terminal", "args": {"command": "faker-kit host rotate --json --secret-stdin < /dev/null"}}

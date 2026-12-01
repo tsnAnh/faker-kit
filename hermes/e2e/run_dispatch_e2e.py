@@ -46,6 +46,7 @@ import merged_gates_scenario
 import merged_ready_scenario
 import parallel_units_scenario
 import part_follows_units_scenario
+import pending_merge_scenario
 import pickup_limit_scenario
 import pickup_scenario
 import prompt_size_scenario
@@ -4833,6 +4834,7 @@ SCENARIOS: dict[str, Callable[[Ctx], None]] = {
     "session-summary": lambda c: session_summary_scenario.session_scenario(c.run()),
     "review-items": lambda c: review_items_scenario.reviews_scenario(c.run()),
     "session-conflicts": lambda c: session_conflicts_scenario.conflicts_scenario(c.run()),
+    "pending-merge": lambda c: pending_merge_scenario.pending_merge_scenario(c.run(), open_gates, OwnerBed),
     "merged-gates": lambda c: merged_gates_scenario.merged_gates_scenario(c.run(), open_gates),
     "merged-ready": lambda c: merged_ready_scenario.merged_ready_scenario(c.run()),
     "part-follows-units": lambda c: part_follows_units_scenario.part_follows_units_scenario(c.run()),
