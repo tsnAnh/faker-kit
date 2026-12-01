@@ -1154,7 +1154,7 @@ class Gates:
         self.reset()
         self.reset_news()
         base = next(pull for pull in self.run.gh_now()["pulls"] if pull["state"] == "open")
-        numbers = {"review": 61, "ci": 62, "merge": 63}
+        numbers = {"recent": 61, "late": 62, "conflict": 63, "billing": 64, "silent": 65}
         urls = {kind: f"https://github.com/acme/shop/pull/{number}" for kind, number in numbers.items()}
         units = self.gates.parent / "briefs" / self.bot / "units.tsv"
         units.parent.mkdir(parents=True, exist_ok=True)
@@ -1173,7 +1173,7 @@ class Gates:
 
         def review(login: str, verdict: str, ago: float, ident: int) -> dict:
             return {"id": ident, "user": {"login": login, "type": "Bot" if login.endswith("[bot]") else "User"}, "state": verdict,
-                    "submitted_at": stamp(ago), "body": injected, "html_url": f"https://github.com/acme/shop/pull/61#pullrequestreview-{ident}"}
+                    "submitted_at": stamp(ago), "body": injected, "html_url": f"https://github.com/acme/shop/pull/{ident}#pullrequestreview-{ident}"}
 
         def put(kind: str, letter: str, runs: list[dict], reviews: list[dict] | None = None, mergeable: bool | None = True, notes: dict | None = None, pushed: float = 60) -> str:
             head, number = letter * 40, numbers[kind]
@@ -1195,43 +1195,39 @@ class Gates:
         def note(kind: str, text: str) -> str:
             return f"Chief news: unit unit-{kind} pull request #{numbers[kind]} {urls[kind]} {text}"
 
-        quiet_review = put("review", "1", green, [review("claude[bot]", "CHANGES_REQUESTED", 60, 501)])
-        red = put("ci", "2", [failing(91, 400, 30)], notes={"91": [{"message": "AssertionError: 1 != 2 " + injected}]})
-        conflict = put("merge", "3", green, mergeable=False)
+        def requested(kind: str, head: str, late: bool = False) -> str:
+            return note(kind, f"has changes requested by claude[bot] (an automated reviewer) on head {head[:7]}" + (" (found on the fallback tick, no delivery arrived)." if late else "."))
+
+        recent = put("recent", "1", green, [review("claude[bot]", "CHANGES_REQUESTED", 60, 501)], mergeable=None)
+        stale = [review("claude[bot]", "CHANGES_REQUESTED", 90 * 60, 502)]
+        old_one = put("late", "2", [failing(91, 400, 30)], stale, notes={"91": [{"message": "AssertionError: 1 != 2 " + injected}]})
+        conflict = put("conflict", "3", green, mergeable=False)
+        billing = put("billing", "4", [failing(92, 3, 1)], notes={"92": [{"message": "The job was not started because recent account payments have failed. " + injected}]})
+        silent = put("silent", "5", [], [review("claude[bot]", "CHANGES_REQUESTED", 30, 503)], pushed=31 * 60)
         self.tick(BABYSIT)
         first = lines()
-        self.tick(BABYSIT)
-        step("problem news: on one read, an automated reviewer's CHANGES_REQUESTED, a real test failure and a conflict each give exactly one note, none carries review or check text, "
-             "none says it came from the fallback tick, and the same read again adds nothing",
-             sorted(first) == sorted([note("review", f"has changes requested by claude[bot] (an automated reviewer) on head {quiet_review[:7]}."), note("ci", f"CI is red on head {red[:7]}."),
-                                      note("merge", f"conflicts with its base branch on head {conflict[:7]}.")])
-             and lines() == first and not any(injected in line or "AssertionError" in line for line in lines()), json.dumps(lines()))
-        newer = put("review", "4", green, [review("claude[bot]", "CHANGES_REQUESTED", 90 * 60, 501)])
-        billing = put("ci", "5", [failing(92, 3, 1)], notes={"92": [{"message": "The job was not started because recent account payments have failed. " + injected}]})
-        put("merge", "6", green, mergeable=None)
-        before = len(lines())
-        self.tick(BABYSIT)
-        step("problem news: a new head gives a new note, a review found long after it happened says the fallback tick found it, billing is its own class and not red with no quoted cause, "
-             "and a merge state GitHub has not computed gives no conflict note",
-             lines()[before:] == [note("review", f"has changes requested by claude[bot] (an automated reviewer) on head {newer[:7]} (found on the fallback tick, no delivery arrived)."),
-                                  note("ci", f"CI is billing blocked on head {billing[:7]}.")] and not any("payments" in line for line in lines()), json.dumps(lines()[before:]))
-        put("review", "4", green, [review("claude[bot]", "CHANGES_REQUESTED", 90 * 60, 501), review("claude[bot]", "APPROVED", 30, 502)])
-        put("ci", "7", [], pushed=31 * 60)
-        put("merge", "8", green)
+        step("problem news: on one read, an automated reviewer's CHANGES_REQUESTED shortly after it happened, a real test failure, a conflict, billing and a head with no run give exactly one "
+             "note each of their own class; billing is not red and quotes no cause; a merge state GitHub has not computed gives no conflict note; none carries review or check text; "
+             "only the review found 90 minutes late says the fallback tick found it",
+             sorted(first) == sorted([requested("recent", recent), requested("late", old_one, True), note("late", f"CI is red on head {old_one[:7]}."),
+                                      note("conflict", f"conflicts with its base branch on head {conflict[:7]}."), note("billing", f"CI is billing blocked on head {billing[:7]}."),
+                                      requested("silent", silent), note("silent", f"CI is never started (no check run 31 min after the push) on head {silent[:7]}.")])
+             and not any(injected in line or "AssertionError" in line or "payments" in line for line in first), json.dumps(first))
         self.run.update_gh(lambda state: state.__setitem__("fail_reads", ["reviews"]))
         read = subprocess.run([str(self.wrapper), "news"], env={**self.env, "HERMES_HOME": str(self.profile)}, capture_output=True, text=True, timeout=120, check=False)
         self.run.update_gh(lambda state: state.__setitem__("fail_reads", []))
         tracked = json.loads(read.stdout).get("tracked", []) if read.returncode == 0 else []
         step("problem news: with reviews unreadable the real faker-kit news still answers and marks each open pull request's reviews unreadable instead of dropping it",
-             len(tracked) >= 3 and all(row["problems"]["unreadable"] == ["reviews"] and row["problems"]["changes_requested"] == [] for row in tracked if row["state"] == "open"),
+             len(tracked) >= 5 and all(row["problems"]["unreadable"] == ["reviews"] and row["problems"]["changes_requested"] == [] for row in tracked if row["state"] == "open"),
              (read.stdout or read.stderr)[:300])
+        newer = put("late", "6", green, stale)
+        put("silent", "5", [], [review("claude[bot]", "CHANGES_REQUESTED", 30, 503), review("claude[bot]", "APPROVED", 10, 504)], pushed=31 * 60)
         before = len(lines())
         self.tick(BABYSIT)
-        cleared = [key for key in self.news_state().get("cleared", []) if key.endswith(f"|changes requested|{newer}|claude[bot]")]
-        step("problem news: an approval by the same reviewer clears its note quietly (recorded, said nowhere), a head with no check run 31 minutes after the push gives its own "
-             "never-started note, and a passing head gives none",
-             lines()[before:] == [note("ci", f"CI is never started (no check run 31 min after the push) on head {'7' * 7}.")] and len(cleared) == 1,
-             json.dumps(lines()[before:]) + json.dumps(self.news_state())[:300])
+        cleared = [key for key in self.news_state().get("cleared", []) if key.endswith(f"|changes requested|{silent}|claude[bot]")]
+        step("problem news: a second read changes nothing for the same heads (review, conflict, billing, no run), a new head with the review still standing gives a new note, and an approval by "
+             "the same reviewer clears its note quietly, recorded in the state and said nowhere",
+             lines()[before:] == [requested("late", newer, True)] and len(cleared) == 1, json.dumps(lines()[before:]) + json.dumps(self.news_state())[:300])
         self.run.update_gh(lambda state: state.__setitem__("pulls", [row for row in state["pulls"] if row["number"] not in numbers.values()]))
         if held is None:
             units.unlink()
