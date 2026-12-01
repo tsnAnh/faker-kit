@@ -6,14 +6,13 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from faker_kit_card_watch import ENDED_THREADS
 from faker_kit_cards import CardLoop, Merged, bound_pr_url, complete_card, completion_pending, let_go, park_card, part_entry, part_key, waiting_reason
 from faker_kit_gh import Refused, scrub
 from faker_kit_items import blocking
 from faker_kit_kanban import Card, Kanban, KanbanError
 from faker_kit_loop import CLOSED, DEFAULT_OUTCOME, Loop
 from faker_kit_merge_request import MERGED_BY_GITHUB
-from faker_kit_passes import Budget, Checkpoint, Reach
+from faker_kit_passes import Budget, Checkpoint, Reach, out_of_time
 from faker_kit_refusals import Refusals
 from faker_kit_text import refresh
 
@@ -277,7 +276,7 @@ def part_units(kanban: Kanban, part: Card, cards: list[Card], part_id: int) -> t
 def found_prs(card: Card, discover: Discover | None) -> tuple[int, ...]:
     fields = card.header.fields if card.header else {}
     thread = fields.get("Thread-state")
-    if discover is None or thread == "running" or (card.status == "running" and thread not in ENDED_THREADS):
+    if discover is None or thread == "running":
         return ()
     return tuple(sorted(discover().get((fields.get("Project", ""), card.slug), ())))
 
@@ -341,12 +340,15 @@ class CardPass:
         self.kanban, self.cards, self.kind, self.repos, self.budget, self.checkpoint, self.discover = kanban, cards, kind, repos, budget, checkpoint, discover
         self.by_key = {c.key: c for c in cards if c.key}
         self.todo = checkpoint.order(candidate_cards(cards, kind, project, owner))
+        if kind == "unit" and discover is not None:
+            shipped = discover()
+            self.todo.sort(key=lambda c: (c.header.fields.get("Project", ""), c.slug) not in shipped if c.header else True)
         checkpoint.keep_only(self.todo)
         self.reach = Reach(candidates=len(self.todo))
 
     def items(self) -> Iterator[Tracked]:
         for index, card in enumerate(self.todo):
-            if self.budget.spent():
+            if out_of_time(self.budget, self.reach.reached + len(self.reach.unread)):
                 self.reach.unreached = tuple(c.id for c in self.todo[index:])
                 return
             try:

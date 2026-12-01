@@ -211,9 +211,9 @@ class Gh:
             raise Refused(f"gh api returned no object for {path}")
         return data
 
-    def pages(self, path: str, params: dict[str, str] | None = None, key: str | None = None, done: Callable[[list[dict]], bool] | None = None) -> list[dict]:
+    def pages(self, path: str, params: dict[str, str] | None = None, key: str | None = None, done: Callable[[list[dict]], bool] | None = None, newest: int | None = None) -> list[dict]:
         items: list[dict] = []
-        for number in range(1, PAGE_LIMIT + 1):
+        for number in range(1, (newest or PAGE_LIMIT) + 1):
             query = urllib.parse.urlencode({**(params or {}), "per_page": str(PAGE_SIZE), "page": str(number)})
             body, more = self.page(f"{path}?{query}")
             data = json.loads(body)
@@ -223,6 +223,8 @@ class Gh:
             items.extend(row for row in rows if isinstance(row, dict))
             if not more or not rows or (done and done(items)):
                 return items
+        if newest:
+            return items
         raise Refused(f"more than {PAGE_LIMIT * PAGE_SIZE} items at {path}")
 
     def pull(self, number: int) -> dict:

@@ -206,7 +206,7 @@ from faker_kit_metrics import Options as MetricsOptions
 from faker_kit_metrics import metrics_summary, parse_moment, run_metrics
 from faker_kit_migrate import chief_parts, migrate_chief, migrate_project, read_units
 from faker_kit_packet import PacketError, answered, owner_decisions_line, parse_packet, with_answer
-from faker_kit_passes import CLAIMS_SHARE, Budget, Checkpoint
+from faker_kit_passes import CLAIMS_SHARE, WATCH_SHARE, Budget, Checkpoint
 from faker_kit_pickup import BACKEND_FIELD, DEFAULT_T3CODE, T3CODE_BACKEND, Slots, abandoned_after_steer, pickup_candidates, read_pickup, running_units, slots, t3code_slots, write_pickup
 from faker_kit_profiles import Profiles
 from faker_kit_prompt import brief_notice, describe, prompt_of
@@ -233,6 +233,7 @@ from faker_kit_touches import TOUCHES_FIELD, overlap_refusal, parse_touches
 from faker_kit_units import SESSION_URL
 from install_config import InstallError, config_set, hermes, mapping, value_at
 
+RECENT_CLOSED_PAGES = 3
 BRIEF_START = "/faker-mode"
 OWNER_DECISIONS_LINE = re.compile(r"^OWNER DECISIONS:[ \t]*\S", re.M)
 CHANGES_LINE = re.compile(r"^CHANGES:[ \t]*(.*?)[ \t]*$", re.M)
@@ -1838,7 +1839,7 @@ class Kit:
             writes = True
         budget = budget or Budget.start(self.monotonic)
         cards = kanban.cards(True)
-        watched = self.watch_sessions(caller, kanban, cards, budget) if writes and caller.role == "project" else None
+        watched = self.watch_sessions(caller, kanban, cards, budget.share(WATCH_SHARE)) if writes and caller.role == "project" else None
         if watched and any(row.get("wrote") for row in watched):
             cards = kanban.cards(True)
         is_chief = caller.role == "chief"
@@ -1908,7 +1909,7 @@ class Kit:
         for project, repo in sorted(self.role_repos(caller).items()):
             gh = Gh(self.home, caller.name, repo, self.run)
             try:
-                pulls = [*gh.pages(f"repos/{repo}/pulls", {"state": "closed", "sort": "updated", "direction": "desc"}), *self.open_pulls_of_repo(caller, repo)]
+                pulls = [*gh.pages(f"repos/{repo}/pulls", {"state": "closed", "sort": "updated", "direction": "desc"}, newest=RECENT_CLOSED_PAGES), *self.open_pulls_of_repo(caller, repo)]
             except (Refused, ValueError):
                 continue
             for pull in pulls:

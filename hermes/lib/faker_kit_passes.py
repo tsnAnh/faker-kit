@@ -11,6 +11,8 @@ from faker_kit_kanban import Card
 PASS_BUDGET_SECONDS = 25.0
 LOOP_BUDGET_ENV = "FAKER_KIT_PASS_BUDGET_SECONDS"
 CLAIMS_SHARE = 0.8
+WATCH_SHARE = 0.4
+MIN_CARDS = 3
 
 
 def pass_seconds() -> float:
@@ -19,6 +21,10 @@ def pass_seconds() -> float:
     except ValueError:
         return PASS_BUDGET_SECONDS
     return seconds if seconds > 0 else PASS_BUDGET_SECONDS
+
+
+def out_of_time(budget: Budget | None, done: int) -> bool:
+    return budget is not None and done >= MIN_CARDS and budget.spent()
 
 
 @dataclass(frozen=True)
