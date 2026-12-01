@@ -17,7 +17,6 @@ import sys
 import time
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
 from types import TracebackType
@@ -1183,7 +1182,7 @@ class Kit:
             raise Refused("only the chief of staff stores the owner's answer; send the chief the question with options and a recommended answer")
         if not ident or not question:
             raise Refused('--answer needs --id <question id> and --question "<the question the owner answered>"')
-        today = datetime.fromtimestamp(self.now(), timezone.utc).date().isoformat()
+        today = time.strftime("%Y-%m-%d", time.gmtime(self.now()))
         try:
             packet = with_answer(packet, ident, question, answer, {k: v for k, v in source.items() if v is not None}, today)
         except PacketError as err:
