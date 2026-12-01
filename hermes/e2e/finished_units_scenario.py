@@ -114,7 +114,7 @@ def finished_units_scenario(run: Run) -> None:
     after = gates.tick("faker-kit-babysit-gate.py", BOT)
     run.step("finished units 1: a completed T3 thread with no pull request is scheduled with the status `thread completed, no PR: needs a verdict`, holds no run, is told to the bot, "
              "and the next gate tick does not claim it again",
-             nopr.get("result") == "needs_verdict" and card("t3-nopr")["status"] == "scheduled" and "thread completed, no PR: needs a verdict" in scheduled_reason("t3-nopr")
+             nopr.get("result") == "needs_verdict" and card("t3-nopr")["status"] == "scheduled" and "thread completed, no PR: needs a verdict; read the thread, then faker-kit loop close" in scheduled_reason("t3-nopr")
              and live_runs("t3-nopr") == [] and "tell" in nopr and after.returncode == 0 and card("t3-nopr")["status"] == "scheduled", json.dumps(nopr)[:300])
     failed = json_of(project("loop", "thread", "t3-failed", "--state", "failed"))
     run.step("finished units 1: a failed thread records the state and parks the card, never ready",

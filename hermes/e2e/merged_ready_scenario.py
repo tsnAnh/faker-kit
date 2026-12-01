@@ -86,7 +86,7 @@ def merged_ready_scenario(run: Run) -> None:
         slots = json_of(project("pickup", "status", "--no-job"))
         seen.append(str(row.get("classification")))
         run.step(f"merged ready 1: Kanban refusing completion ({mode}) leaves the merged card scheduled and never ready, with a Status line naming the reason, no claim, and no pickup slot",
-                 card("gate-a")["status"] == "scheduled" and status_line("gate-a").startswith("Status: merged, waiting for Kanban acceptance: " + wanted)
+                 card("gate-a")["status"] == "scheduled" and status_line("gate-a").startswith("Status: merged, waiting for Kanban acceptance: " + wanted) and "nothing to do, the kit retries on every babysit tick" in status_line("gate-a")
                  and board.open_claims(key("gate-a")) == [] and "State: merged" in board.body(key("gate-a")) and slots.get("running") == running_cards() and row.get("classification") == wanted,
                  json.dumps({"status": card("gate-a")["status"], "line": status_line("gate-a"), "running": slots.get("running"), "row": row.get("classification")}))
         mark = len(board.verbs())
