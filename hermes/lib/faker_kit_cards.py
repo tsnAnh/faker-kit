@@ -324,7 +324,8 @@ class CardLoop:
         raise LoopError("could not reserve a part id; run the handoff again")
 
     def update(self, part_id: int, state: str | None, prs: list[int], waits_on: str | None, reported: bool, now: float, evidence: list[str] | None = None,
-               head: Callable[[str, list[int]], str | None] | None = None, extra: dict[str, str | None] | None = None) -> dict:
+               head: Callable[[str, list[int]], str | None] | None = None, extra: dict[str, str | None] | None = None,
+               history: str | None = None) -> dict:
         check_update(state, prs, waits_on)
         parse_card_evidence(evidence or [])
         with self.locked():
@@ -337,7 +338,10 @@ class CardLoop:
             changed = apply_update(entry, part_id, state, prs, waits_on, reported, now, {s: stage_ref(p) for s, p in payloads.items()})
             deferred = bool(payloads) and not self.record(card, payloads)
             work = work_line(self.kanban, card, {c.id: c for c in self.kanban.cards(False)})
-            fresh = refresh(entry_header(changed, card.header).with_fields({"Work": work, **(extra or {})}), card.title, self.repos.get(entry["project"]))
+            header = entry_header(changed, card.header).with_fields({"Work": work, **(extra or {})})
+            if history and ("History", history) not in header.repeated:
+                header = header.with_fields({}, (*header.repeated, ("History", history)))
+            fresh = refresh(header, card.title, self.repos.get(entry["project"]))
             self.kanban.edit_body_if_changed(card.id, fresh, card.header)
             if changed["state"] != entry["state"] and changed["state"] in ("abandoned", "taken-back"):
                 let_go(self.kanban, card, f"faker-kit: part {part_id} is {changed['state']}")

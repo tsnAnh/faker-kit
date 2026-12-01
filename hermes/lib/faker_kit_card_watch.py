@@ -6,6 +6,8 @@ from pathlib import Path
 
 from faker_kit_cards import CHIEF_KEY, completion_pending, hold, part_entry, refresh_work, unit_key
 from faker_kit_gh import scrub
+from faker_kit_items import CLASS_WORDS
+from faker_kit_items import by_unit as items_by_unit
 from faker_kit_kanban import EXTERNAL, Card, EvidenceRow, Header, Kanban, KanbanError
 from faker_kit_loop import CLOSED, Loop
 from faker_kit_passes import Budget, Checkpoint, Reach
@@ -19,6 +21,11 @@ READY = "faker-kit loop ready"
 LIVE_PARTS = ("in-progress", "ready-to-merge")
 RECONCILE = "faker-kit loop reconcile"
 PENDING_RUN = "pending"
+
+
+def review_summary(waiting: list[Card]) -> str:
+    rows = [c.header.fields for c in waiting if c.header]
+    return "; ".join(f"card {c.id} {CLASS_WORDS.get(f.get('Item', ''), 'item')} from {f.get('Reviewer', '?')} on PR #{f.get('PRs', '?')}" for c, f in zip(waiting, rows, strict=False))
 
 
 def open_card(card: Card) -> bool:
@@ -111,6 +118,7 @@ def check(kanban: Kanban, role: str, project: str | None, open_units: dict[tuple
     scope = None if role == "chief" else project
     cards = kanban.cards(False)
     by_id = {c.id: c for c in cards}
+    reviewing = items_by_unit(cards)
     known = {(c.header.fields.get("Project", ""), c.slug) for c in cards if c.header and unit_card(c, None)}
     findings: list[dict] = []
     sweeps = role != "chief" and kanban.board().dispatch_mode == EXTERNAL
@@ -151,6 +159,11 @@ def check(kanban: Kanban, role: str, project: str | None, open_units: dict[tuple
                    as_bot(card, RECONCILE, role))
             return
         if fields.get("Kind") == "unit":
+            waiting = reviewing.get((fields.get("Project", ""), card.slug))
+            if waiting:
+                report("review_open", card, subject, f"{len(waiting)} review item(s) open: {review_summary(waiting)}",
+                       "the owning session addresses each item and the reviewer approves or resolves the thread (the kit closes the item on its next faker-kit item scan); "
+                       "only the owner waives one, through the chief: faker-kit item waive <card> --reason TEXT")
             if role == "project" and bot and project and needs_brief(card, bot, project) and not live_unit(card, open_units):
                 report("needs_brief", card, subject, "ready, but only a title and no owner decisions, so pickup never launches it", "ask the chief for a brief or owner decisions", False)
                 return
