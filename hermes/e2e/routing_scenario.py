@@ -101,7 +101,7 @@ def routing_scenario(run: Run, routing: ModuleType) -> None:
                 or (found is not None and found not in notice) or (assumed and not all(form in notice for form in forms[:2] + forms[2:4])) or (assumed and "incident-<key>.md" not in notice)
                 or (not assumed and found is None and notice)):
             wrong.append(f"{name}: {err[:160] or json.dumps(printed)[:200]}")
-    run.step("needs-mac-test routing: a missing, empty, malformed or doubled line no longer refuses: the launch goes on as no (or as the first line), prints the choice in routing and a notice with the exact form",
+    run.step("needs-mac-test routing: a missing, empty, malformed or doubled line goes on as no (or the first line) with the choice in routing and a notice with the form",
              not wrong and claude_calls(run) == before + sum(1 for _, backend, _, _ in cases.values() if backend == "claude"), wrong[0] if wrong else f"{len(cases)} launches")
 
     kit_held(run)
@@ -110,7 +110,7 @@ def routing_scenario(run: Run, routing: ModuleType) -> None:
     code2, forced, err2 = launch(run, "mismatch-yes.md", "NEEDS-MAC-TEST: yes SwiftUI settings screen", flags=("--backend", "t3code"))
     code3, plain, err3 = launch(run, "mismatch-yes.md", "NEEDS-MAC-TEST: yes SwiftUI settings screen")
     code4, other, err4 = launch(run, "mismatch-value.md", "NEEDS-MAC-TEST: no docs only", flags=("--backend", "codex"))
-    run.step("needs-mac-test routing: --backend t3code on a brief that says no, or any other --backend value, is ignored with a notice naming the line that decides and the unit launches on cloud; on a yes brief it changes nothing",
+    run.step("needs-mac-test routing: --backend t3code on a no brief or another --backend value is ignored with a notice and the unit launches on cloud; on a yes brief it changes nothing",
              code == 0 and cloud(mismatched) and "--backend t3code ignored" in str(mismatched.get("notice")) and "NEEDS-MAC-TEST: no, docs only" in str(mismatched.get("notice"))
              and "Claude Code cloud" in str(mismatched.get("notice")) and code4 == 0 and cloud(other) and "--backend codex ignored" in str(other.get("notice"))
              and claude_calls(run) == before + 2

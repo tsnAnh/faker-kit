@@ -137,7 +137,7 @@ def brief_refusals(run: Run, bot: str) -> None:
         ("a brief with no OWNER DECISIONS line", run.brief("undecided.md", "/faker-mode\n\nGOAL: add a toggle.\n", decided=False), "OWNER DECISIONS"),
         ("a brief whose CHANGES line says none",
          run.brief("research.md", "/faker-mode\n\nGOAL: research ad performance and write a report.\nCHANGES: none: research and a written report\n", changes=False), "changes no repository"),
-        ("a brief whose CHANGES line says research", run.brief("research-only.md", "/faker-mode\n\nGOAL: research ad performance.\nCHANGES: research ad performance\n", changes=False), "changes no repository"),
+        ("a brief whose CHANGES line says research", run.brief("research-only.md", "/faker-mode\n\nGOAL: research ads.\nCHANGES: research ad performance\n", changes=False), "changes no repository"),
         ("a brief over the length limit", run.brief("long.md", "/faker-mode\nOWNER DECISIONS: none: x\nCHANGES: repository: x\n" + "x" * 60_000), "longer than 60000"),
         ("a brief outside the bot's briefs folder", elsewhere, "briefs"),
         ("a brief that is a symlink", link, "links"),
@@ -467,7 +467,8 @@ def override_cases(run: Run, host: Host, bot: str, real: float) -> None:
     run.step("t3code override: a t3code object read from dispatch.json is validated, and one with no project is not enough", cap[0] and over[0], f"{cap[1]} | {over[1]}")
     code, no_brief, err = prepare(run, "override-no-brief.md", unit + "NEEDS-MAC-TEST: no e2e fixture\n", bot, *flag)
     run.step("t3code override: --backend t3code on a no brief is ignored with a notice and the unit launches on Claude Code cloud",
-             code == 0 and no_brief.get("backend") == "claude" and "--backend t3code ignored" in str(no_brief.get("notice")) and "runs the unit on Claude Code cloud" in str(no_brief.get("notice")), err or json.dumps(no_brief)[:200])
+             code == 0 and no_brief.get("backend") == "claude" and "--backend t3code ignored" in str(no_brief.get("notice")) and
+             "runs the unit on Claude Code cloud" in str(no_brief.get("notice")), err or json.dumps(no_brief)[:200])
 
     dispatch(run, GOOD)
     code, with_flag, err = prepare(run, "pal-unit.md", unit, bot, *flag)

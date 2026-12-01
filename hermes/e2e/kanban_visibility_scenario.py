@@ -163,6 +163,9 @@ def visibility_scenario(run: Run) -> None:
     run.step("visibility case 2: the align dry run lists the Work text each part card would show and writes nothing",
              plan.get("dry_run") is True and plan.get("count", 0) >= 30 and board.mutations() == mutations
              and {"card": ready_parts[0], "part": "faker-kit:chief:100", "work": f"in progress: unit work-0 running (card {running_units[0]})"} in plan["changes"], f"{plan.get('count')} planned")
+    bare = chief("loop", "align")
+    run.step("visibility case 2: align with neither flag runs --dry-run, says so and writes nothing",
+             bare[0] == 0 and "ran --dry-run, which changes nothing" in str(json_of(bare).get("notice")) and board.mutations() == mutations, bare[2].strip() or str(json_of(bare).get("notice")))
     applied = json_of(chief("loop", "align", "--apply"))
     again = json_of(chief("loop", "align", "--apply"))
     run.step("visibility case 2: align --apply writes the Status text on each part card, and a second apply changes nothing",
