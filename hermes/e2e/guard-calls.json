@@ -1425,5 +1425,29 @@
     {"tool": "terminal", "args": {"command": "gh api -X PUT repos/acme/shop/pulls/1/reviews/2/dismissals -f message=x"}},
     {"tool": "terminal", "args": {"command": "gh api -X POST repos/acme/shop/check-runs -f name=ci"}},
     {"tool": "mcp__t3code__request_secret", "args": {"name": "token"}}
+  ]},
+  {"name": "refusals whose text has no quote, escape or hash are still refused when the scan reads it without a shell lexer", "policy": "quiet", "profiles": ["meo-beo", "ong-xay", "chanh-van"], "expect": "block", "message": "blocked for every bot", "calls": [
+    {"tool": "terminal", "args": {"command": "gh\tapi\t-X\tPOST\trepos/acme/shop/statuses/abc"}},
+    {"tool": "terminal", "args": {"command": "echo hi;gh api -X POST repos/acme/shop/statuses/abc"}},
+    {"tool": "terminal", "args": {"command": "true&&gh api -X POST repos/acme/shop/statuses/abc"}},
+    {"tool": "terminal", "args": {"command": "echo x||gh api -X POST repos/acme/shop/statuses/abc"}},
+    {"tool": "terminal", "args": {"command": "echo hi\r\ngh api -X POST repos/acme/shop/statuses/abc"}},
+    {"tool": "terminal", "args": {"command": "env FOO=1 gh api -X POST repos/acme/shop/statuses/abc"}},
+    {"tool": "terminal", "args": {"command": "sudo -u root gh api -X POST repos/acme/shop/statuses/abc"}},
+    {"tool": "terminal", "args": {"command": "timeout 5 gh api -X POST repos/acme/shop/statuses/abc"}},
+    {"tool": "terminal", "args": {"command": "bash <<EOF\ngh api -X POST repos/acme/shop/statuses/abc\nEOF"}},
+    {"tool": "terminal", "args": {"command": "echo x|bash"}},
+    {"tool": "terminal", "args": {"command": "echo x|sudo bash"}},
+    {"tool": "terminal", "args": {"command": "echo x|env bash"}},
+    {"tool": "terminal", "args": {"command": "x|sh"}},
+    {"tool": "terminal", "args": {"command": "echo x|xargs bash"}},
+    {"tool": "terminal", "args": {"command": "echo x |& bash"}}
+  ]},
+  {"name": "a refusal that hides the program behind a quote or an escape is still refused, because that text leaves the scan fast path", "policy": "quiet", "profiles": ["meo-beo", "ong-xay", "chanh-van"], "expect": "block", "message": "blocked for every bot", "calls": [
+    {"tool": "terminal", "args": {"command": "g\\h api -X POST repos/acme/shop/statuses/abc"}},
+    {"tool": "terminal", "args": {"command": "\"gh\" api -X POST repos/acme/shop/statuses/abc"}},
+    {"tool": "terminal", "args": {"command": "'gh' api -X POST repos/acme/shop/statuses/abc"}},
+    {"tool": "terminal", "args": {"command": "echo x | \"bash\""}},
+    {"tool": "terminal", "args": {"command": "echo x | ba\\sh"}}
   ]}
 ]

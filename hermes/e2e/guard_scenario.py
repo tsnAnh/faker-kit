@@ -646,6 +646,88 @@ def linked_folders(host: Host) -> None:
     host.step("guard: links that stay inside the folder, plain files, git, and lock removal in a checkout are not blocked", all(v is None for v in allowed), ", ".join(action(v) for v in allowed))
 
 
+QUOTING = re.compile(r"""['"\\#]""")
+FAST_PATH_MUTATIONS = (
+    ("a tab no longer splits a plain command", r'PLAIN_WORDS = re.compile(r"[^ \t\r\n]+")', r'PLAIN_WORDS = re.compile(r"[^ \r\n]+")'),
+    ("a pipe no longer ends a plain word", r'PLAIN_TOKENS = re.compile(r"[^ \t\r();<>|&\n]+|[();<>|&\n]+")', r'PLAIN_TOKENS = re.compile(r"[^ \t\r();<>&\n]+|[();<>&\n]+")'),
+    ("a backslash no longer leaves the fast path", r"""SHELL_QUOTING = re.compile(r"['\"\\#]")""", r"""SHELL_QUOTING = re.compile(r"['\"#]")"""),
+    ("a single quote no longer leaves the fast path", r"""SHELL_QUOTING = re.compile(r"['\"\\#]")""", r"""SHELL_QUOTING = re.compile(r"[\"\\#]")"""),
+    ("a double quote no longer leaves the fast path", r"""SHELL_QUOTING = re.compile(r"['\"\\#]")""", r"""SHELL_QUOTING = re.compile(r"['\\#]")"""),
+)
+CASE_PROBE = r"""
+import importlib.util, json, os, sys
+from pathlib import Path
+target, cases, profiles = Path(sys.argv[1]), json.loads(Path(sys.argv[2]).read_text()), Path(sys.argv[3])
+spec = importlib.util.spec_from_file_location("hermes_plugins_faker_kit_guard", target / "__init__.py", submodule_search_locations=[str(target)])
+module = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = module
+sys.dont_write_bytecode = True
+spec.loader.exec_module(module)
+hooks = {}
+class Context:
+    def register_hook(self, hook, callback):
+        hooks[hook] = callback
+module.register(Context())
+out = []
+for n, case in enumerate(cases):
+    os.environ["HERMES_HOME"] = str(profiles / case["profile"])
+    out.append(hooks["pre_tool_call"](tool_name="terminal", args={"command": case["command"]}, session_id=f"s{n}", turn_id=f"s{n}:t1"))
+print(json.dumps(out))
+"""
+
+
+def refusal_cases(plain_only: bool) -> list[dict]:
+    return [{"group": group["name"], "policy": group["policy"], "profile": group["profiles"][0], "command": call["args"]["command"], "message": group.get("message", "")}
+            for group in json.loads(CORPUS.read_text()) if group["expect"] == "block"
+            for call in group["calls"] if call["tool"] == "terminal" and not (plain_only and QUOTING.search(call["args"]["command"]))]
+
+
+def refusal_verdicts(root: Path, cases: list[dict], edit: tuple[str, str] | None) -> list[dict | None]:
+    home = root / "home"
+    team = home / ".hermes" / "faker-kit"
+    profiles = home / ".hermes" / "profiles"
+    plugin = profiles / "meo-beo" / "plugins" / "faker_kit_guard"
+    shutil.copytree(HERMES / "plugin" / "faker_kit_guard", plugin, ignore=shutil.ignore_patterns("__pycache__"))
+    team.mkdir(parents=True)
+    for bot in ("ong-xay", "chanh-van", "sep-crm"):
+        (profiles / bot).mkdir(parents=True)
+    if edit is not None:
+        source = plugin / "policy.py"
+        text = source.read_text()
+        assert text.count(edit[0]) == 1, f"the guard no longer holds {edit[0]!r} once; re-derive the mutation from the current code"
+        source.write_text(text.replace(*edit))
+    (team / "bots.yaml").write_text(BOTS_YAML)
+    sample = GUARD_TEMPLATE.read_text().replace("  - OWNER-LOGIN", "  - Codertocat")
+    verdicts: list[dict | None] = [None] * len(cases)
+    for policy in ("quiet", "ask"):
+        chosen = [n for n, case in enumerate(cases) if case["policy"] == policy]
+        (team / "guard.yaml").write_text(sample if policy == "ask" else sample.replace("ask_owner: true", "ask_owner: false"))
+        (root / f"{policy}.json").write_text(json.dumps([cases[n] for n in chosen]))
+        done = subprocess.run([sys.executable, "-I", "-c", CASE_PROBE, str(plugin), str(root / f"{policy}.json"), str(profiles)],
+                              env={"HOME": str(home), "FAKER_KIT_HOME": str(team), "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"},
+                              capture_output=True, text=True, timeout=120, check=True)
+        for n, verdict in zip(chosen, json.loads(done.stdout), strict=True):
+            verdicts[n] = verdict
+    return verdicts
+
+
+def unrefused(cases: list[dict], verdicts: list[dict | None]) -> list[dict]:
+    return [case for case, verdict in zip(cases, verdicts, strict=True) if not blocked(verdict, case["message"])]
+
+
+def fast_path_refusals(host: Host) -> None:
+    plain, every = refusal_cases(True), refusal_cases(False)
+    base = host.root / "fast-path"
+    held = unrefused(plain, refusal_verdicts(base / "plain", plain, None))
+    host.step(f"guard: each of the {len(plain)} refusals with no quote, escape or hash in the command ({len({case['group'] for case in plain})} corpus groups) is still refused on the scan fast path",
+              bool(plain) and not held, f"{len(held)} allowed" + (f", first: {held[0]['command'][:80]!r}" if held else ""))
+    control = unrefused(every, refusal_verdicts(base / "control", every, None))
+    for n, (name, old, new) in enumerate(FAST_PATH_MUTATIONS):
+        leaked = unrefused(every, refusal_verdicts(base / f"mutant-{n}", every, (old, new)))
+        host.step(f"guard: the refusal steps fail when the fast path is broken: {name}", not control and bool(leaked),
+                  f"{len(leaked)} of {len(every)} refusals allowed" + (f", first: {leaked[0]['command'][:60]!r} in {leaked[0]['group'][:50]!r}" if leaked else ""))
+
+
 def guard_scenario(root: Path, step: Step, record: Record) -> None:
     host = Host(root, step, record)
     host.policy()
@@ -670,3 +752,4 @@ def guard_scenario(root: Path, step: Step, record: Record) -> None:
     no_pyyaml(host)
     scan_limits(host)
     speed(host)
+    fast_path_refusals(host)
