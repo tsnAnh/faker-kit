@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
@@ -29,6 +30,8 @@ def unit_body(unit: str, part: int | None = None) -> str:
              *([f"Part: {part}"] if part else []), "Added: 1.0", "Updated: 1.0"]
     return "\n".join([f"Unit {unit}", "", FOOTER, *lines])
 
+LIVENESS = ("no_push", "silent_session", "replace", "finished_no_output")
+
 
 def visibility_scenario(run: Run) -> None:
     bots = run.team / "bots.yaml"
@@ -54,7 +57,10 @@ def visibility_scenario(run: Run) -> None:
         return [f for f in found if kind is None or f["class"] == kind]
 
     def lines_for(result: tuple[int, str, str], ident: str) -> list[str]:
-        return [f["line"] for f in findings(result) if ident in f["line"]]
+        return [f["line"] for f in findings(result) if ident in f["line"] and f["class"] not in LIVENESS]
+
+    def code_of(result: tuple[int, str, str]) -> int:
+        return 4 if any(f["needs_action"] and f["class"] not in LIVENESS for f in findings(result)) else 0
 
     def change(edit: Callable[[dict], object]) -> None:
         data = board.state()
@@ -72,6 +78,7 @@ def visibility_scenario(run: Run) -> None:
     mockup_key = f"faker-kit:{PROJECT}:kanban-visual-mockup"
     mockup = board.add_card(mockup_key, "kanban-visual-mockup", unit_body("kanban-visual-mockup"))
     run.update_gh(lambda st: st["pulls"].append({**run.pull(153, head_of(153)), "draft": True, "body": "Unit: kanban-visual-mockup\n\nmockup"}))
+    run.update_gh(lambda st: st.setdefault("commit_dates", {}).update({head_of(153): time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(run.clock))}))
     case1 = project("loop", "check")
     named = lines_for(case1, mockup)
     run.step("visibility case 1: a ready unit card with no run while its draft PR #153 is open is named by loop check (card, unit, what it saw, fix) and the check exits 4",
@@ -104,12 +111,12 @@ def visibility_scenario(run: Run) -> None:
     run.clock += 7 * HOUR
     swept = project("loop", "check")
     run.step("visibility lifecycle: with an hour left the sweep in loop check heartbeats the live unit's claim back to 8 hours (heartbeat has no --ttl; the kit sets the TTL env), quietly",
-             swept[0] == 0 and lines_for(swept, card(key)["id"]) == [] and live_runs(key)[0]["claim_expires"] == run.clock + TTL
+             code_of(swept) == 0 and lines_for(swept, card(key)["id"]) == [] and live_runs(key)[0]["claim_expires"] == run.clock + TTL
              and [r["id"] for r in live_runs(key)] == [shown.get("run_id")], json.dumps(live_runs(key)))
     run.clock += TTL - 15 * 60
     late_sweep = project("loop", "check")
     run.step("visibility lifecycle: a claim within 30 minutes of expiry is listed with the extension the sweep made, and does not count as needing action",
-             late_sweep[0] == 0 and any("was 15m from expiry; extended to 480m" in line for line in lines_for(late_sweep, card(key)["id"])), json.dumps(lines_for(late_sweep, card(key)["id"])))
+             code_of(late_sweep) == 0 and any("was 15m from expiry; extended to 480m" in line for line in lines_for(late_sweep, card(key)["id"])), json.dumps(lines_for(late_sweep, card(key)["id"])))
     run.clock += TTL + 60
     stale = project("loop", "check")
     run.step("visibility lifecycle: a claim no pass kept alive goes stale in Kanban; loop check names the card as live with no run and exits 4, never silently",
@@ -164,6 +171,9 @@ def visibility_scenario(run: Run) -> None:
     run.step("visibility case 2: the align dry run lists the Work text each part card would show and writes nothing",
              plan.get("dry_run") is True and plan.get("count", 0) >= 30 and board.mutations() == mutations
              and {"card": ready_parts[0], "part": "faker-kit:chief:100", "work": f"in progress: unit work-0 running (card {running_units[0]})"} in plan["changes"], f"{plan.get('count')} planned")
+    bare = chief("loop", "align")
+    run.step("visibility case 2: align with neither flag runs --dry-run, says so and writes nothing",
+             bare[0] == 0 and "ran --dry-run, which changes nothing" in str(json_of(bare).get("notice")) and board.mutations() == mutations, bare[2].strip() or str(json_of(bare).get("notice")))
     applied = json_of(chief("loop", "align", "--apply"))
     again = json_of(chief("loop", "align", "--apply"))
     run.step("visibility case 2: align --apply writes the Status text on each part card, and a second apply changes nothing",

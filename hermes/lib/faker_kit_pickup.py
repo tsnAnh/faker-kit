@@ -128,7 +128,8 @@ class Slots:
         kind = "T3 Code unit cards" if self.t3code else "unit cards"
         limits = "T3 Code limits" if self.t3code else "pickup limits"
         return (f"launching {unit} would exceed the {limits}, so nothing was launched: {self.project} runs {len(self.in_project)} of {self.per_project} {kind} ({named(self.in_project)}), "
-                f"{len(self.everywhere)} of {self.total} in total ({named(self.everywhere)}); free slots: 0. Launch again when a running unit card finishes; "
+                f"{len(self.everywhere)} of {self.total} in total ({named(self.everywhere)}); free slots: 0. "
+                "Run faker-kit launch --brief-file again for this unit when a running card finishes, no need to ask the owner; "
                 "a card whose pull request already merged frees its slot on the next faker-kit loop reconcile")
 
 

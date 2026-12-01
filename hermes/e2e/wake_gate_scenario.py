@@ -26,7 +26,7 @@ CHANGED = "the status changed"
 NOTICE_REASON = "a faker-kit notice printed"
 HEARTBEAT_REASON = "six hours passed since this gate last woke the agent while a pull request is open"
 LAST_GONE = "the last open pull request merged or closed"
-STUCK_REASON = "a unit has no pull request past its timebox"
+STUCK_REASON = "a unit session shows no push or status past its expected time, or finished"
 RUN_FAILED = "the job's previous run after the last wake did not finish ok"
 SHAPE = "faker-kit loop --all printed an unexpected report shape"
 NO_PRS_PART = {"id": 1, "project": "shop", "state": "waiting", "waits_on": None}
@@ -297,7 +297,7 @@ class Gates:
              self.woke(first, NOT_RECORDED) and first.stdout.splitlines()[1:6] == ["faker-kit issues:", issues_json([]), "faker-kit status:", *STATUS]
              and first.stdout.splitlines()[6].startswith("Closing summaries to read: unit csv (#1, head aaaaaaa, ready)") and len(first.stdout.splitlines()) == 7
              and self.calls() == ["issues", "merge --pending", "item summaries", "loop reconcile", "loop ready", "session conflicts", "item scan", "pickup status --no-job", "status", "news",
-                                  "loop check", "loop show"], self.say(first))
+                                  "session probe --due", "loop check"], self.say(first))
         step("it stores the status fingerprint and the wake time as an owner-only file, with no temp file left beside it",
              set(stored) == {"fingerprint", "woke_at", "retries", "pulls", "asked", "units", "stuck"} and stored["asked"] == [f"csv|{'a' * 40}|ready"]
              and stored["retries"] == 0 and stored["stuck"] == []
@@ -507,7 +507,7 @@ class Gates:
         broken_again = self.tick(BABYSIT)
         step("ready gate: a loop ready that cannot run prints one line once, the rest of the tick still runs, and the next tick is quiet",
              wakes(broken.stdout) and "faker-kit loop ready could not check the draft unit pull requests this tick" in broken.stdout and "loop check" in self.calls()
-             and "loop show" in self.calls() and self.silent(broken_again), self.say(broken))
+             and "session probe --due" in self.calls() and self.silent(broken_again), self.say(broken))
         failed = {**READY_QUIET, "failed": [{"pr": 6, "unit": "csv-three", "head": "f" * 12, "reason": "GitHub refused"}]}
         self.program("loop-ready", json.dumps(failed))
         refused = self.tick(BABYSIT)
@@ -551,7 +551,8 @@ class Gates:
         told = self.tick(BABYSIT)
         twice = self.tick(BABYSIT)
         step("pickup gate: a unit blocked after its one steer is reported once and then stays quiet",
-             wakes(told.stdout) and "unit stuck-unit (card t_44) was blocked" in told.stdout and self.silent(twice), self.say(told))
+             wakes(told.stdout) and "unit stuck-unit (card t_44) was blocked" in told.stdout and self.silent(twice)
+             and "faker-kit loop close stuck-unit --as superseded" in told.stdout and "faker-kit loop unit stuck-unit-2" in told.stdout, self.say(told))
         self.program("loop-reconcile", json.dumps(RECONCILE_QUIET))
         self.program("pickup-status")
         self.reset()
@@ -705,7 +706,7 @@ class Gates:
         lists = self.hermes_lists()
         opening = self.tick(BABYSIT)
         step("with no pull request open, no issue, and no notice the first tick is quiet, with no first-run wake, and records the empty status so the next pull request counts as a change",
-             self.silent(opening) and self.state(BABYSIT)["fingerprint"] == fingerprint_of([NO_PULLS]) and self.calls()[-4:] == ["status", "news", "loop check", "loop show"]
+             self.silent(opening) and self.state(BABYSIT)["fingerprint"] == fingerprint_of([NO_PULLS]) and self.calls()[-4:] == ["status", "news", "session probe --due", "loop check"]
              and self.hermes_lists() == lists, self.say(opening))
         self.set_woke_at(BABYSIT, time.time() - 7 * 60 * 60)
         kept = self.snapshot(BABYSIT)
@@ -758,55 +759,62 @@ class Gates:
 
     def stuck_units(self) -> None:
         step = self.run.step
-        session = "https://claude.ai/code/session_01E2Eabc"
-        line = "Unit without a pull request past its timebox: csv-export"
+        session = "session_01E2Eabc"
+        day = time.strftime("%Y-%m-%d", time.gmtime())
 
-        def unit(name: str = "csv-export", **fields: object) -> dict:
-            return {"unit": name, "card": "9", "state": "in-progress", "prs": [], "part": None, "outcome": "merged", "closed": False,
-                    "added": time.time() - 4 * 60 * 60, "sessions": [session], "steered": False, **fields}
+        def finding(name: str = "csv-export", cls: str = "no_push", sess: str = session, **fields: object) -> dict:
+            return {"class": cls, "card": "9", "unit": name, "session": sess, "wake_key": f"{name}|{sess}|{cls}", "daily": cls != "finished_no_output", "needs_action": True,
+                    "line": f"9 unit {name}: {cls}: no pull request or branch commit since launch for 4.0 h, last push none, session {sess}; fix: steer once", **fields}
+
+        def line_of(row: dict) -> str:
+            return f"faker-kit loop check: {row['line']}"
 
         def tick_with(rows: list[dict], status: list[str]) -> subprocess.CompletedProcess[str]:
             self.serve(status)
-            self.program("loop", json.dumps({"units": rows}))
+            self.program("loop-check", json.dumps({"findings": rows}), 4 if rows else 0)
             return self.tick(BABYSIT)
 
         self.reset()
         self.set_last_run(None)
         opening = tick_with([], [NO_PULLS])
-        step("a tick with no pull request open and no unit past its timebox stays quiet and stores an empty stuck list", self.silent(opening) and self.state(BABYSIT)["stuck"] == [], self.say(opening))
-        woke = tick_with([unit()], [NO_PULLS])
-        step("a unit card with a session, no pull request, added four hours ago wakes the agent once with one line naming the unit, and the gate records the unit and session",
-             self.woke(woke, STUCK_REASON) and woke.stdout.splitlines()[-1] == line and woke.stdout.count("Unit without a pull request") == 1
-             and self.state(BABYSIT)["stuck"] == [f"csv-export|{session}"] and self.calls()[-1] == "loop show", self.say(woke))
+        step("a tick with no pull request open and no flagged unit stays quiet and stores an empty stuck list", self.silent(opening) and self.state(BABYSIT)["stuck"] == [], self.say(opening))
+        woke = tick_with([finding()], [NO_PULLS])
+        step("a unit loop check flags as no_push wakes the agent once with loop check's own line, and the gate records unit, session, class and day",
+             self.woke(woke, STUCK_REASON) and woke.stdout.splitlines()[-1] == line_of(finding()) and woke.stdout.count("no_push:") == 1
+             and self.state(BABYSIT)["stuck"] == [f"csv-export|{session}|no_push|{day}"] and self.calls()[-1] == "loop check", self.say(woke))
         kept = self.snapshot(BABYSIT)
-        again = tick_with([unit()], [NO_PULLS])
-        step("the same tick again prints nothing and writes nothing", self.silent(again) and self.snapshot(BABYSIT) == kept, self.say(again))
-        for name, rows in (("a unit already steered", [unit(steered=True)]), ("a unit under three hours", [unit(added=time.time() - 2 * 60 * 60)]),
-                           ("a unit with a pull request", [unit(prs=[7])]), ("a closed unit", [unit(closed=True)]), ("a folded unit", [unit(state="folded", closed=True)]),
-                           ("a unit with no session", [unit(sessions=[])]), ("a unit with no recorded start", [unit(added=None)])):
+        again = tick_with([finding()], [NO_PULLS])
+        step("the same flag again the same day prints nothing and writes nothing", self.silent(again) and self.snapshot(BABYSIT) == kept, self.say(again))
+        replaced = tick_with([finding(cls="replace")], [NO_PULLS])
+        step("the same unit moving to replace is a new class and wakes once", self.woke(replaced, STUCK_REASON)
+             and replaced.stdout.splitlines()[-1] == line_of(finding(cls="replace")), self.say(replaced))
+        done = tick_with([finding(cls="finished_no_output")], [NO_PULLS])
+        step("a unit recorded as finished with no output wakes once and its key carries no day, so it is never told twice",
+             self.woke(done, STUCK_REASON) and f"csv-export|{session}|finished_no_output" in self.state(BABYSIT)["stuck"], self.say(done))
+        for name, rows in (("a finding of another class", [finding(cls="live_not_running", needs_action=False)]), ("a finding with no wake key", [{**finding(), "wake_key": None}]),
+                           ("no finding", [])):
             self.reset()
             quiet = tick_with(rows, [NO_PULLS])
-            step(f"{name} wakes nothing and prints no line", self.silent(quiet) and "stuck" in self.state(BABYSIT) and self.state(BABYSIT)["stuck"] == [], self.say(quiet))
-        for name, out, code in (("an unreadable board", "", 1), ("a board report that is not JSON", "not json", 0), ("a report with no unit list", json.dumps({"parts": []}), 0)):
+            step(f"{name} wakes nothing and prints no line", self.silent(quiet) and self.state(BABYSIT)["stuck"] == [], self.say(quiet))
+        for name, out, code in (("an unreadable board", "", 1), ("a board report that is not JSON", "not json", 0), ("a report with no finding list", json.dumps({"parts": []}), 0)):
             self.reset()
             self.serve([NO_PULLS])
-            self.program("loop", out, code)
+            self.program("loop-check", out, code)
             broken = self.tick(BABYSIT)
-            step(f"{name} changes nothing and does not wake", self.silent(broken) and self.state(BABYSIT)["stuck"] == [], self.say(broken))
+            step(f"{name} sends no stuck line and keeps the stuck list empty", self.state(BABYSIT)["stuck"] == [] and "no_push" not in broken.stdout, self.say(broken))
         self.reset()
-        first = tick_with([unit()], STATUS)
+        first = tick_with([finding()], STATUS)
         step("with pull requests open the first tick keeps its ordinary reason and the line follows the usual lines once",
-             self.woke(first, NOT_RECORDED) and first.stdout.splitlines()[-1] == line and first.stdout.count("Unit without a pull request") == 1, self.say(first))
+             self.woke(first, NOT_RECORDED) and first.stdout.splitlines()[-1] == line_of(finding()) and first.stdout.count("no_push:") == 1, self.say(first))
         self.set_woke_at(BABYSIT, time.time() - 7 * 60 * 60)
-        beat = tick_with([unit()], STATUS)
-        step("the heartbeat wake six hours later does not repeat the line", self.woke(beat, HEARTBEAT_REASON) and "Unit without a pull request" not in beat.stdout
-             and self.state(BABYSIT)["stuck"] == [f"csv-export|{session}"], self.say(beat))
-        later = tick_with([unit(), unit("login-fix", sessions=["https://claude.ai/code/session_01E2Edef"])], STATUS)
-        step("a second unit past its timebox on a quiet tick with pull requests open wakes with only its own line",
-             self.woke(later, STUCK_REASON) and later.stdout.splitlines()[-1] == "Unit without a pull request past its timebox: login-fix"
-             and later.stdout.count("Unit without a pull request") == 1, self.say(later))
+        beat = tick_with([finding()], STATUS)
+        step("the heartbeat wake six hours later does not repeat the line", self.woke(beat, HEARTBEAT_REASON) and "no_push:" not in beat.stdout
+             and self.state(BABYSIT)["stuck"] == [f"csv-export|{session}|no_push|{day}"], self.say(beat))
+        later = tick_with([finding(), finding("login-fix", sess="session_01E2Edef")], STATUS)
+        step("a second flagged unit on a quiet tick with pull requests open wakes with only its own line",
+             self.woke(later, STUCK_REASON) and later.stdout.splitlines()[-1] == line_of(finding("login-fix", sess="session_01E2Edef")) and later.stdout.count("no_push:") == 1, self.say(later))
         retired = tick_with([], STATUS)
-        step("units that leave the board wake nothing and the recorded pairs stay, so a repeat never prints", self.silent(retired) and len(self.state(BABYSIT)["stuck"]) == 2, self.say(retired))
+        step("units that leave the board wake nothing and the recorded keys stay, so a repeat never prints", self.silent(retired) and len(self.state(BABYSIT)["stuck"]) == 2, self.say(retired))
 
     def failed_runs(self, lines: list[str]) -> None:
         step = self.run.step
@@ -1196,6 +1204,15 @@ class Gates:
         step("a settled receipt on the next event wake marks the note sent and nothing stays pending",
              settled[-1]["settled"] is True and settled[-1]["output"] == "Chief news: unit csv-two pull request #3 https://github.com/acme/shop/pull/3 opened.\n"
              and self.news_state()["pending"] == [] and "3|opened|" in self.news_state()["sent"], json.dumps(self.news_state()))
+        notice = {"key": "finished|csv|session_01Gate", "line": "faker-kit notice: csv: finished, PR #1 open, 3 commit(s)"}
+        before = len(self.deliveries())
+        self.program("news", json.dumps({"tracked": [], "notices": [notice]}))
+        self.tick(BABYSIT)
+        after = self.deliveries()
+        self.tick(BABYSIT)
+        step("session news: a finished-session notice from faker-kit news reaches the chief once through the chief-news state, keyed by unit and session, and the next tick sends nothing more",
+             len(after) == before + 1 and after[-1]["output"] == notice["line"] + "\n" and "session|finished|csv|session_01Gate" in self.news_state()["sent"]
+             and len(self.deliveries()) == before + 1, json.dumps(self.news_state())[:300])
         item = {"key": "faker-kit:shop:item-review-4-cr-1", "class": "changes_requested", "reviewer": "alice", "why": "a person requested changes"}
         fourth = {**row, "number": 4, "url": "https://github.com/acme/shop/pull/4", "unit": "csv-three", "items": [item]}
         self.program("news", json.dumps({"tracked": [fourth]}))

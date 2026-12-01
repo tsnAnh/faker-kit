@@ -441,7 +441,9 @@ def kanban_scenario(run: Run, loop_store: type, loop_error: type[Exception]) -> 
              json.dumps({k: shown.get(k) for k in ("parts_open", "cards_to_create", "unmapped")}))
     both = chief("loop", "migrate")
     neither = chief("loop", "migrate", "--dry-run", "--apply")
-    run.step("kanban: migrate needs exactly one of --dry-run or --apply", both[0] == 1 and neither[0] == 1 and "exactly one" in both[2] and "exactly one" in neither[2], both[2].strip())
+    run.step("kanban: migrate with neither flag runs --dry-run and says so, and with both flags still refuses",
+             both[0] == 0 and "ran --dry-run, which changes nothing" in str(json_of(both).get("notice")) and board.mutations() == 0 and not marker.exists()
+             and neither[0] == 1 and "exactly one" in neither[2], both[2].strip() or str(json_of(both).get("notice")))
     pdry = json_of(project("loop", "migrate", "--dry-run"))
     run.step("kanban: a project bot's dry run counts open and closed units, the unit that serves a part, and unmapped rows, and writes nothing",
              pdry.get("units_open") == 2 and pdry["units_closed"] == 2 and pdry["cards_to_create"] == 2 and pdry["links_to_make"] == 1

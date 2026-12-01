@@ -83,38 +83,44 @@ def routing_scenario(run: Run, routing: ModuleType) -> None:
     held.write_text(kept_guard)
     remove_dispatch(run)
 
-    before, kept = claude_calls(run), len(records(run, "meo-beo"))
+    before = claude_calls(run)
     wrong = []
     cases = {
-        "a missing line": ((), "found: no NEEDS-MAC-TEST: line"),
-        "an empty line": (("NEEDS-MAC-TEST:",), "found: NEEDS-MAC-TEST: \n"),
-        "an answer that is not yes or no": (("NEEDS-MAC-TEST: maybe docs only",), "found: NEEDS-MAC-TEST: maybe docs only"),
-        "a no with no reason": (("NEEDS-MAC-TEST: no",), "found: NEEDS-MAC-TEST: no"),
-        "a yes with no reason": (("NEEDS-MAC-TEST: yes   ",), "found: NEEDS-MAC-TEST: yes"),
-        "an answer glued to its reason": (("NEEDS-MAC-TEST: no-docs",), "found: NEEDS-MAC-TEST: no-docs"),
-        "two lines": (("NEEDS-MAC-TEST: no docs", "NEEDS-MAC-TEST: yes screen"), "found 2 NEEDS-MAC-TEST: lines"),
+        "a missing line": ((), "claude", "NEEDS-MAC-TEST line missing or not yes or no, assumed no", "found: no NEEDS-MAC-TEST: line"),
+        "an empty line": (("NEEDS-MAC-TEST:",), "claude", "assumed no", "found: NEEDS-MAC-TEST: ;"),
+        "an answer that is not yes or no": (("NEEDS-MAC-TEST: maybe docs only",), "claude", "assumed no", "found: NEEDS-MAC-TEST: maybe docs only"),
+        "a no with no reason": (("NEEDS-MAC-TEST: no",), "claude", "NEEDS-MAC-TEST: no, no reason given", None),
+        "a yes with no reason": (("NEEDS-MAC-TEST: yes   ",), "t3code", "NEEDS-MAC-TEST: yes, no reason given", None),
+        "two lines": (("NEEDS-MAC-TEST: no docs", "NEEDS-MAC-TEST: yes screen"), "claude", "NEEDS-MAC-TEST: no, docs", "2 NEEDS-MAC-TEST: lines; the first decides"),
     }
-    for name, (lines, found) in cases.items():
-        code, _, err = launch(run, "refused-line.md", *lines)
-        if code != 1 or not all(form in err for form in forms) or "incident-<key>.md" not in err or found.strip() not in err:
-            wrong.append(f"{name}: {err[:160]}")
-    run.step("needs-mac-test routing: a missing, empty, malformed, reason-less or doubled line refuses with the exact form, one example for each answer and the line it found, and starts nothing",
-             not wrong and claude_calls(run) == before and len(records(run, "meo-beo")) == kept, wrong[0] if wrong else f"{len(cases)} refusals")
+    for name, (lines, backend, reason, found) in cases.items():
+        code, printed, err = launch(run, "decided-line.md", *lines)
+        notice = str(printed.get("notice", ""))
+        assumed = "assumed no" in reason
+        if (code != 0 or printed.get("backend") != backend or reason not in str(printed.get("routing"))
+                or (found is not None and found not in notice) or (assumed and not all(form in notice for form in forms[:2] + forms[2:4])) or (assumed and "incident-<key>.md" not in notice)
+                or (not assumed and found is None and notice)):
+            wrong.append(f"{name}: {err[:160] or json.dumps(printed)[:200]}")
+    run.step("needs-mac-test routing: a missing, empty, malformed or doubled line goes on as no (or the first line) with the choice in routing and a notice with the form",
+             not wrong and claude_calls(run) == before + sum(1 for _, backend, _, _ in cases.values() if backend == "claude"), wrong[0] if wrong else f"{len(cases)} launches")
 
     kit_held(run)
-    code, _, err = launch(run, "mismatch-no.md", "NEEDS-MAC-TEST: no docs only", flags=("--backend", "t3code"))
+    before = claude_calls(run)
+    code, mismatched, err = launch(run, "mismatch-no.md", "NEEDS-MAC-TEST: no docs only", flags=("--backend", "t3code"))
     code2, forced, err2 = launch(run, "mismatch-yes.md", "NEEDS-MAC-TEST: yes SwiftUI settings screen", flags=("--backend", "t3code"))
     run.clock += 3601
     code3, plain, err3 = launch(run, "mismatch-yes.md", "NEEDS-MAC-TEST: yes SwiftUI settings screen")
-    run.step("needs-mac-test routing: --backend t3code on a brief that says no refuses naming the line that decides and the fix and starts nothing; on a yes brief it changes nothing",
-             code == 1 and "NEEDS-MAC-TEST: no, docs only" in err and "Claude Code cloud" in err and "--backend t3code" in err and "nothing started" in err and "drop --backend t3code" in err
-             and claude_calls(run) == before and len(records(run, "meo-beo")) == kept
+    code4, other, err4 = launch(run, "mismatch-value.md", "NEEDS-MAC-TEST: no docs only", flags=("--backend", "codex"))
+    run.step("needs-mac-test routing: --backend t3code on a no brief or another --backend value is ignored with a notice and the unit launches on cloud; on a yes brief it changes nothing",
+             code == 0 and cloud(mismatched) and "--backend t3code ignored" in str(mismatched.get("notice")) and "NEEDS-MAC-TEST: no, docs only" in str(mismatched.get("notice"))
+             and "Claude Code cloud" in str(mismatched.get("notice")) and code4 == 0 and cloud(other) and "--backend codex ignored" in str(other.get("notice"))
+             and claude_calls(run) == before + 2
              and code2 == 0 and code3 == 0 and mac(forced, MAPPED_PROJECT) and forced.get("call") == plain.get("call") and forced.get("routing") == plain.get("routing"),
-             err or err2 or err3 or json.dumps(forced)[:200])
+             err or err2 or err3 or err4 or json.dumps(forced)[:200])
     code, out, err = run.kit("launch", "--check", "--backend", "t3code", "--brief-file", str(brief(run, "mismatch-check.md", "NEEDS-MAC-TEST: no docs only")))
     report = json.loads(out) if out.strip() else {}
-    run.step("needs-mac-test routing: --check lists the mismatch with the other refusals and starts nothing", code == 0 and report.get("ok") is False and report.get("started") is False
-             and any("NEEDS-MAC-TEST: no, docs only" in problem for problem in report.get("problems", [])), out[:300] or err)
+    run.step("needs-mac-test routing: --check lists the ignored --backend as a notice, stays ok and starts nothing", code == 0 and report.get("ok") is True and report.get("started") is False
+             and "--backend t3code ignored" in str(report.get("notice")), out[:300] or err)
 
     dispatch(run, STALE_FILE)
     code, printed, err = launch(run, "incident-main-red.md")
