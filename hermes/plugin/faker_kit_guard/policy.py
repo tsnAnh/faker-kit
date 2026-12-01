@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import fnmatch
+import functools
 import hashlib
 import html
 import importlib.util
@@ -62,6 +63,10 @@ SEPARATORS = set(";&|()\n")
 MAX_WRAPPERS = 16
 MAX_COMMAND_CHARS = 200_000
 MAX_SHELL_DEPTH = 3
+SCAN_CACHE = 16
+SHELL_QUOTING = re.compile(r"['\"\\#]")
+PLAIN_WORDS = re.compile(r"[^ \t\r\n]+")
+PLAIN_TOKENS = re.compile(r"[^ \t\r();<>|&\n]+|[();<>|&\n]+")
 COMMAND_LIMIT_REASON = f"the command is longer than the guard scans ({MAX_COMMAND_CHARS:,} characters); split it into shorter commands"
 WRAPPER_LIMIT_REASON = f"more than {MAX_WRAPPERS} wrapper programs (env, command, xargs, ...) before the command; the guard cannot see the program"
 DEPTH_LIMIT_REASON = f"shell scripts nested deeper than {MAX_SHELL_DEPTH} levels; the guard cannot see the innermost command"
@@ -460,11 +465,18 @@ def scanned_text(tool_name: str, args: dict) -> list[str]:
     return strings(args)
 
 
-def split_words(text: str) -> list[str]:
+@functools.lru_cache(maxsize=SCAN_CACHE)
+def split_words_cached(text: str) -> tuple[str, ...]:
+    if not SHELL_QUOTING.search(text):
+        return tuple(PLAIN_WORDS.findall(text))
     try:
-        return shlex.split(text, comments=False)
+        return tuple(shlex.split(text, comments=False))
     except ValueError:
-        return [w.strip("'\"") for w in text.split()]
+        return tuple(w.strip("'\"") for w in text.split())
+
+
+def split_words(text: str) -> list[str]:
+    return list(split_words_cached(text))
 
 
 def unwrap(program: str, rest: list[str]) -> list[str]:
@@ -554,7 +566,12 @@ def arithmetic_closer(text: str, i: int, nested: bool, segment: list[str]) -> st
 
 
 def scan_shell(text: str) -> tuple[list[str], str]:
-    text = text or ""
+    segments, clean = scan_shell_cached(text or "")
+    return list(segments), clean
+
+
+@functools.lru_cache(maxsize=SCAN_CACHE)
+def scan_shell_cached(text: str) -> tuple[tuple[str, ...], str]:
     segments: list[str] = []
     current: list[str] = []
     clean: list[str] = []
@@ -682,7 +699,7 @@ def scan_shell(text: str) -> tuple[list[str], str]:
         next_boundary = not was_quoted and char in " \t<>("
         i += 1
     segments.append("".join(current))
-    return segments, "".join(clean)
+    return tuple(segments), "".join(clean)
 
 
 def shell_words(segment: str, keep_path: bool = False) -> list[str]:
@@ -725,14 +742,22 @@ def shell_commands(text: str, depth: int = 0, keep_path: bool = False) -> list[l
     return out
 
 
-def shell_tokens(command: str) -> list[str] | None:
+@functools.lru_cache(maxsize=SCAN_CACHE)
+def shell_tokens_cached(command: str) -> tuple[str, ...] | None:
+    if not SHELL_QUOTING.search(command):
+        return tuple(PLAIN_TOKENS.findall(command))
     lexer = shlex.shlex(command, posix=True, punctuation_chars="();<>|&\n")
     lexer.whitespace = " \t\r"
     lexer.whitespace_split = True
     try:
-        return list(lexer)
+        return tuple(lexer)
     except ValueError:
         return None
+
+
+def shell_tokens(command: str) -> list[str] | None:
+    tokens = shell_tokens_cached(command)
+    return None if tokens is None else list(tokens)
 
 
 def heredoc_delimiter(word: str) -> tuple[str | None, bool]:
