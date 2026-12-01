@@ -229,7 +229,9 @@ def kanban_backfill_scenario(run: Run) -> None:
     run.step("kanban backfill: a second apply changes nothing and issues no edit call", capplied2["changed"] == 0 and papplied2["changed"] == 0 and board.mutations() == mutations,
         json.dumps(papplied2["no_source"]))
     both = project("loop", "backfill")
-    run.step("kanban backfill: it needs exactly one of --dry-run or --apply", both[0] == 1 and "exactly one" in both[2], both[2].strip())
+    run.step("kanban backfill: with neither flag it runs --dry-run and says so, writes nothing, and with both flags it still refuses",
+             both[0] == 0 and "ran --dry-run, which changes nothing" in str(json_of(both).get("notice")) and board.mutations() == mutations
+             and project("loop", "backfill", "--dry-run", "--apply")[0] == 1, both[2].strip() or str(json_of(both).get("notice")))
 
 
 def kanban_close_scenario(run: Run) -> None:

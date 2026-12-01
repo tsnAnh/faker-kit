@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 from cards_follow_sessions_scenario import HOUR, Gates
 from kanban_scenario import BOT, CHIEF, DECISIONS, PROJECT, Board, commit_of, head_of, json_of, ledger
 from pickup_scenario import card_body, cron
+from session_liveness_scenario import liveness_steps
 from t3code_scenario import GOOD, dispatch
 
 if TYPE_CHECKING:
@@ -114,7 +115,8 @@ def finished_units_scenario(run: Run) -> None:
     after = gates.tick("faker-kit-babysit-gate.py", BOT)
     run.step("finished units 1: a completed T3 thread with no pull request is scheduled with the status `thread completed, no PR: needs a verdict`, holds no run, is told to the bot, "
              "and the next gate tick does not claim it again",
-             nopr.get("result") == "needs_verdict" and card("t3-nopr")["status"] == "scheduled" and "thread completed, no PR: needs a verdict" in scheduled_reason("t3-nopr")
+             nopr.get("result") == "needs_verdict" and card("t3-nopr")["status"] == "scheduled" and
+             "thread completed, no PR: needs a verdict; read the thread, then faker-kit loop close" in scheduled_reason("t3-nopr")
              and live_runs("t3-nopr") == [] and "tell" in nopr and after.returncode == 0 and card("t3-nopr")["status"] == "scheduled", json.dumps(nopr)[:300])
     failed = json_of(project("loop", "thread", "t3-failed", "--state", "failed"))
     run.step("finished units 1: a failed thread records the state and parks the card, never ready",
@@ -192,3 +194,4 @@ def finished_units_scenario(run: Run) -> None:
              sorted(loose) == sorted(CAUSES) and all({"count", "cards", "fix"} <= set(loose[c]) for c in CAUSES) and loose["stale"]["count"] == 1 and loose["stale"]["cards"]
              and loose["waiting_on_dependency"]["count"] == 1 and loose["waiting_on_cap"]["count"] == 0 and loose["truly_idle"]["count"] == 3
              and tight["waiting_on_cap"]["count"] == 1 and tight["truly_idle"]["count"] == 2 and owner_view["done_not_closed"]["count"] == 1, counts)
+    liveness_steps(run, board)

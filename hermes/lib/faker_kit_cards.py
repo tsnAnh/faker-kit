@@ -34,7 +34,7 @@ from faker_kit_merge import unit_of
 from faker_kit_packet import stored_packet, with_packet_text
 from faker_kit_refs import belongs_elsewhere, clean_phrase, ensure_prefix, find_ref, foreign, known_ref, next_ref, numbered, owner_of, with_ref
 from faker_kit_session_card import steered
-from faker_kit_text import WAITING_FOR_ACCEPTANCE, pull_numbers, refresh, summary_of
+from faker_kit_text import WAITING_FOR_ACCEPTANCE, WAITING_NOTE, pull_numbers, refresh, summary_of
 from faker_kit_units import brief_source, read_units, unit_index
 
 CHIEF_KEY = "chief"
@@ -410,7 +410,7 @@ class CardLoop:
                     self.kanban.evidence_add(card.id, run_id, STAGE_KIND[stage], payload)
             finally:
                 if borrowed and completion_pending(card):
-                    self.kanban.schedule(card.id, f"Status: {WAITING_FOR_ACCEPTANCE}stage evidence recorded, completion adds it on its own run")
+                    self.kanban.schedule(card.id, f"Status: {WAITING_FOR_ACCEPTANCE}stage evidence recorded, completion adds it on its own run{WAITING_NOTE}")
                 elif borrowed:
                     self.kanban.release(card.id, "faker-kit: stage evidence recorded, claim released; completion adds it again on its own run")
         except KanbanError as err:
@@ -573,7 +573,7 @@ def release_claim(kanban: Kanban, card_id: str) -> dict:
 
 def park_card(kanban: Kanban, card_id: str, reason: str, live_run: bool) -> dict:
     try:
-        kanban.schedule(card_id, f"Status: {WAITING_FOR_ACCEPTANCE}{reason}")
+        kanban.schedule(card_id, f"Status: {WAITING_FOR_ACCEPTANCE}{reason}{WAITING_NOTE}")
     except KanbanError as err:
         notice = f"Kanban would not schedule the card ({scrub(str(err))[:100]}); the old behaviour applies: the claim is released and the card returns to Ready"
         return {"schedule_unavailable": notice, **(release_claim(kanban, card_id) if live_run else {})}

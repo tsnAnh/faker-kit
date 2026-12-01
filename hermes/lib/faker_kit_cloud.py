@@ -10,6 +10,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import termios
 import threading
 import time
@@ -19,11 +20,19 @@ from pathlib import Path
 
 from faker_kit_claude_cli import claude_command
 from faker_kit_env import CLAUDE_CONFIG_DIR
+from faker_kit_gh import Refused
 
 SESSION = re.compile(r"https://claude\.ai/code/[A-Za-z0-9_-]+|\b(?:session|cse)_[A-Za-z0-9]{6,}\b")
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[PX^_][^\x1b]*\x1b\\|\x1b[ -/]*[0-~]")
 SESSION_ID = re.compile(r"https://claude\.ai/code/[A-Za-z0-9_-]+|(?:session|cse)_[A-Za-z0-9]{6,}")
 STEER_SECONDS = 120
+PROBE_SECONDS = 120
+PROBE_PROMPT = "Output a plain-text summary of this entire session history."
+PROBE_BUDGET_USD = "0.25"
+PROBE_TOOLS_DENIED = ("Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch", "Agent", "Task")
+PROBE_FLAGS = ("--tools", "--disallowedTools", "--permission-mode", "--strict-mcp-config", "--disable-slash-commands", "--setting-sources", "--no-session-persistence", "--max-budget-usd")
+PROBE_ENV_KEEP = ("PATH", "LANG")
+HELP_SECONDS = 30
 TRUST_QUESTION = re.compile(r"trust\s*this\s*folder", re.I)
 KEEP_SECONDS = 3 * 24 * 3600
 CHECKOUT = "repo"
@@ -127,6 +136,17 @@ def child_env() -> dict[str, str]:
     return {key: value for key, value in os.environ.items() if key != "CI"}
 
 
+def probe_env(home: Path) -> dict[str, str]:
+    kept = {key: os.environ[key] for key in PROBE_ENV_KEEP if key in os.environ}
+    config = os.environ.get(CLAUDE_CONFIG_DIR) or str(Path.home() / ".claude")
+    return {**kept, "HOME": str(home), "TMPDIR": str(home), CLAUDE_CONFIG_DIR: config}
+
+
+def probe_command(claude: str, session: str) -> list[str]:
+    return [claude, "--teleport", session.rsplit("/", 1)[-1], "--tools", "", "--disallowedTools", *PROBE_TOOLS_DENIED, "--permission-mode", "plan", "--strict-mcp-config",
+            "--disable-slash-commands", "--setting-sources", "", "--no-session-persistence", "--max-budget-usd", PROBE_BUDGET_USD, "-p", PROBE_PROMPT]
+
+
 def reap(proc: subprocess.Popen[bytes], timeout: float | None = None) -> None:
     with contextlib.suppress(subprocess.TimeoutExpired, OSError):
         proc.wait(timeout)
@@ -220,11 +240,21 @@ def write_log(log: Path, text: str, prompt: str) -> str:
     return safe
 
 
+def probe_lacking(claude: str, env: dict[str, str]) -> list[str]:
+    try:
+        text = subprocess.run([claude, "--help"], capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL, timeout=HELP_SECONDS).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return ["a readable --help"]
+    missing = [flag for flag in PROBE_FLAGS if not re.search(rf"(?<![\w-]){re.escape(flag)}(?![\w-])", text)]
+    return missing if missing or '"plan"' in text else ["--permission-mode plan"]
+
+
 @dataclass
 class Cloud:
     run_gh: Runner
     popen: Callable[..., subprocess.Popen[bytes]] = subprocess.Popen
     wait_seconds: float = 180.0
+    probe_seconds: float = PROBE_SECONDS
     sleep: Callable[[float], None] = time.sleep
     clock: Callable[[], float] = time.monotonic
     now: Callable[[], float] = field(default=time.time)
@@ -253,6 +283,32 @@ class Cloud:
             sent = False
         if not sent:
             raise CloudError(f"claude did not accept the message (exit {done.returncode})")
+
+    def probe(self, repo: str, session: str, scratch: Path) -> str:
+        if not SESSION_ID.fullmatch(session):
+            raise CloudError("a session to probe is named by its session_ id or its claude.ai/code link")
+        scratch.mkdir(mode=0o700, parents=True, exist_ok=True)
+        folder = Path(tempfile.mkdtemp(prefix="probe-", dir=scratch))
+        try:
+            clone, home, claude = folder / CHECKOUT, folder / "home", claude_command()
+            home.mkdir(mode=0o700)
+            env = probe_env(home)
+            lacking = probe_lacking(claude, env)
+            if lacking:
+                raise CloudError(f"the installed claude does not list {', '.join(lacking)}, and the probe never runs without its restrictions")
+            self.run_gh(["repo", "clone", repo, str(clone), "--", "--depth", "1", "--quiet"])
+            done = subprocess.run(probe_command(claude, session), cwd=clone, capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL, timeout=self.probe_seconds)
+        except subprocess.TimeoutExpired:
+            raise CloudError(f"claude did not answer within {self.probe_seconds:g} s") from None
+        except (OSError, Refused):
+            raise CloudError("the repository could not be cloned or claude did not run") from None
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+        if done.returncode != 0:
+            raise CloudError(f"claude exited {done.returncode}")
+        if not done.stdout.strip():
+            raise CloudError("claude printed no text")
+        return done.stdout
 
     def checkout(self, repo: str, path: Path) -> Path:
         if not (path / ".git").exists():
