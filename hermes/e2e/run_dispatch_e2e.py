@@ -52,6 +52,7 @@ import pickup_scenario
 import prompt_size_scenario
 import ready_scenario
 import refresh_scenario
+import repo_rename_scenario
 import requirements_packet_scenario
 import review_items_scenario
 import routing_scenario
@@ -245,7 +246,10 @@ if args[0] == "api":
             fail("gh: Bad credentials (HTTP 401)")
         answer({"login": state.get("login", "Codertocat")})
     elif route == prefix or (re.fullmatch(r"repos/[^/]+/[^/]+", route) and route[len("repos/"):] not in state.get("unreadable_repos", [])):
-        answer({"default_branch": "main", "full_name": route[len("repos/"):], "permissions": {"push": route[len("repos/"):] not in state.get("readonly_repos", [])}})
+        asked = route[len("repos/"):]
+        canonical = state.get("repo_aliases", {}).get(asked.lower(), asked)
+        answer({"id": state.get("repo_ids", {}).get(canonical.lower(), 1 + sum(map(ord, canonical.lower()))), "default_branch": "main", "full_name": canonical,
+                "permissions": {"push": asked not in state.get("readonly_repos", [])}})
     elif route == prefix + "/commits/main":
         answer({"sha": state["main_head"]})
     elif route.startswith(prefix + "/check-runs/") and route.endswith("/annotations"):
@@ -3539,6 +3543,7 @@ def profile_approval_scenario(run: Run, work: Path) -> None:
              and set(hooks) <= set(after_hooks) and {f"crm-bot-{kind}" for kind in ("issues", "pr")} <= set(routes_after)
              and {name: routes_after[name] for name in routes_before if name.startswith("crm-bot-")} == {name: routes_before[name] for name in routes_before if name.startswith("crm-bot-")},
              err.strip() or out[:200])
+    repo_rename_scenario.hook_rename_steps(other)
 
 
 def hermes_calls(home: Path) -> list[list[str]]:
