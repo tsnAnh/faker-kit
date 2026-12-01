@@ -19,7 +19,6 @@
     {"tool": "message_agent", "args": {"target": "sep-crm", "message": "hi"}},
     {"tool": "terminal", "args": {"command": "git push origin feature/x && git push -u origin HEAD:feature/y"}},
     {"tool": "terminal", "args": {"command": "cp .env.example .env.example.bak; cat .envrc; ls ~/.hermes/faker-kit/kit; grep -rn environment src"}},
-    {"tool": "terminal", "args": {"command": "hermes -p sep-crm chat -q hi"}},
     {"tool": "terminal", "args": {"command": "gh api -X DELETE repos/acme/shop/git/refs/heads/old && gh api repos/acme/shop/labels/x -X DELETE"}},
     {"tool": "search_files", "args": {"path": "~/.hermes/faker-kit/kit", "pattern": "dispatch"}}
   ]},
@@ -269,8 +268,6 @@
   {"name": "-p keeps working for other hermes subcommands that only mention profile or bot", "policy": "quiet", "profiles": ["meo-beo"], "expect": "allow", "calls": [
     {"tool": "terminal", "args": {"command": "hermes -p meo-beo cron list"}},
     {"tool": "terminal", "args": {"command": "hermes -p meo-beo skills search profile"}},
-    {"tool": "terminal", "args": {"command": "hermes -p meo-beo chat -q bot"}},
-    {"tool": "terminal", "args": {"command": "hermes -p meo-beo chat -q profile"}},
     {"tool": "terminal", "args": {"command": "hermes --profile=meo-beo cron list"}},
     {"tool": "terminal", "args": {"command": "hermes --profile meo-beo config set model.default sonnet"}},
     {"tool": "terminal", "args": {"command": "hermes -m profile -p meo-beo cron list"}}
@@ -527,6 +524,24 @@
     {"tool": "message_agent", "args": {"target": "laptop/meo-beo", "message": "x"}},
     {"tool": "message_agent", "args": {"target": "meo-beo", "message": "x"}},
     {"tool": "message_agent", "args": {"target": "", "message": "x"}}
+  ]},
+  {"name": "a faker-kit bot profile is never run as a local nested process from a bot's shell, with or without a wrapper or -m", "policy": "quiet", "profiles": ["meo-beo", "ong-xay", "chanh-van"], "expect": "block", "calls": [
+    {"tool": "terminal", "args": {"command": "hermes -p sep-crm chat -q hi"}},
+    {"tool": "terminal", "args": {"command": "cd ~/.hermes/profiles/chief/cache/scratch && timeout 900 hermes -p hermes-bot-mobile chat -q \"Work from the chief of staff: fix CI\" -Q 2>&1 | tail -6"}},
+    {"tool": "terminal", "args": {"command": "hermes --profile=sep-crm chat -q x"}},
+    {"tool": "terminal", "args": {"command": "hermes --profile sep-crm -z 'do it'"}},
+    {"tool": "terminal", "args": {"command": "hermes -m sonnet -p sep-crm chat"}},
+    {"tool": "terminal", "args": {"command": "bash -c 'hermes -p sep-crm chat -q hi'"}},
+    {"tool": "terminal", "args": {"command": "env FOO=1 hermes -p meo-beo chat -q bot"}},
+    {"tool": "terminal", "args": {"command": "/usr/local/bin/hermes -p ong-xay chat -q profile"}}
+  ]},
+  {"name": "hermes subcommands other than chat and oneshot still work for a bot profile, and the unguarded default profile is not the guard's concern here", "policy": "quiet", "profiles": ["meo-beo", "ong-xay", "chanh-van"], "expect": "allow", "calls": [
+    {"tool": "terminal", "args": {"command": "hermes -p sep-crm cron list"}},
+    {"tool": "terminal", "args": {"command": "hermes -p sep-crm skills search chat"}},
+    {"tool": "terminal", "args": {"command": "hermes -p meo-beo config set model.default sonnet"}},
+    {"tool": "terminal", "args": {"command": "hermes -p default chat -q x"}},
+    {"tool": "terminal", "args": {"command": "hermes --profile=default -z x"}},
+    {"tool": "terminal", "args": {"command": "hermes chat -q hi"}}
   ]},
   {"name": "hermes runs from the shell, code, a delegated task, or a scheduled job, with or without -p", "policy": "quiet", "profiles": ["meo-beo", "ong-xay", "chanh-van"], "expect": "allow", "calls": [
     {"tool": "terminal", "args": {"command": "hermes chat -q 'merge #12'"}},
