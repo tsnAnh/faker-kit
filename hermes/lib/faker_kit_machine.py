@@ -29,9 +29,10 @@ WEBHOOK_HOST = "127.0.0.1"
 WEBHOOK_PORT = 8644
 PR_EVENTS = ("pull_request", "pull_request_review", "pull_request_review_comment", "pull_request_review_thread", "check_suite", "check_run",
              "workflow_run", "status", "issue_comment", "push")
-ROUTE_JOBS: dict[str, tuple[str, tuple[str, ...], str, tuple[dict[str, str], ...]]] = {
+PROBE_FIELD = "faker_kit_probe"
+ROUTE_JOBS: dict[str, tuple[str, tuple[str, ...], str, tuple[dict[str, str | bool], ...]]] = {
     "pr": ("faker-kit-babysit", PR_EVENTS,
-           "GitHub event {event_type} in {repository.full_name}. Babysit the open pull requests.", ()),
+           "GitHub event {event_type} in {repository.full_name}. Babysit the open pull requests.", ({"field": PROBE_FIELD, "exists": False},)),
     "issues": ("faker-kit-babysit", ("issues",),
                "GitHub event issues ({action}) in {repository.full_name}: the faker:fix label was added to issue {issue.number}. "
                "Follow the Bug reports section of the dispatch skill.",
@@ -46,7 +47,7 @@ class Route(TypedDict):
     cron_job: str
     deliver: str
     prompt: str
-    filters: list[dict[str, str]]
+    filters: list[dict[str, str | bool]]
 
 
 class MachineError(ValueError):

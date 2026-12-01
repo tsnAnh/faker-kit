@@ -103,7 +103,7 @@ from faker_kit_guard.policy import (
     parse_policy,
 )
 from faker_kit_guard.t3code import SECRET_SHAPES
-from faker_kit_hooks import WAKE_POLLS, Answered, stale_events, verdict
+from faker_kit_hooks import Answered, stale_events, verdict
 from faker_kit_host import GITHUB_CODES, Tool, clean, envelope, reconcile_tunnel, run_tool
 from faker_kit_import import GITHUB_REPO, ImportRefused
 from faker_kit_import import prepare as prepare_import
@@ -132,7 +132,22 @@ from faker_kit_launch import (
 from faker_kit_liveness import NOTE_CHARS, REPLACE, compact_output, excerpt_of, flag_of, probe_due, stamp_time
 from faker_kit_liveness import stamp_of as liveness_stamp
 from faker_kit_loop import CLOSED, DEFAULT_OUTCOME, OUTCOMES, Loop, LoopError, part_row
-from faker_kit_machine import WEBHOOK_HOST, WEBHOOK_PORT, Machine, MachineError, Project, check_model_choice, edit_guard, load_machine, route_url, routes, secret_env, stale_hook, stale_route
+from faker_kit_machine import (
+    PROBE_FIELD,
+    WEBHOOK_HOST,
+    WEBHOOK_PORT,
+    Machine,
+    MachineError,
+    Project,
+    check_model_choice,
+    edit_guard,
+    load_machine,
+    route_url,
+    routes,
+    secret_env,
+    stale_hook,
+    stale_route,
+)
 from faker_kit_merge import (
     CI_STUCK_KINDS,
     MERGE_METHOD,
@@ -2724,7 +2739,7 @@ class Kit:
         route = next(iter(routes(project.bot)))
         row["events"] = self.probe_events(project.bot, project.repo, machine.webhook_url, secret, gateway_up)
         jobs = self.job_state(project.bot)
-        row["layers"] = self.hook_layers(project.bot, [], row["events"], jobs, jobs, True, False)
+        row["layers"] = self.hook_layers(project.bot, [], row["events"], jobs, True, False)
         if not secret:
             row["reason"] = "No webhook secret is saved for this project yet."
         elif not gateway_up:
@@ -3082,29 +3097,35 @@ class Kit:
         return {urlsplit(str((h.get("config") or {}).get("url") or "")).path.rsplit("/", 1)[-1]: set(h.get("events") or ())
                 for h in hooks if isinstance(h, dict)}
 
+    def probe_post(self, url: str, event: str, secret: str, body: bytes) -> int | str:
+        headers = {"Content-Type": "application/json", "X-GitHub-Event": event,
+                   "X-Hub-Signature-256": "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()}
+        return self.post(url, headers, body)
+
     def probe_events(self, bot: str, repo: str, base_url: str | None, secret: str, gateway_up: bool) -> dict[str, str]:
         made = routes(bot)
         sent = {event: name for name, route in made.items() for event in route["events"]}
         if not secret or not gateway_up:
             return dict.fromkeys(sent, "unverifiable")
         registered = self.hook_events(repo)
-        body = json.dumps({"zen": "faker-kit event probe"}).encode()
+        body = json.dumps({"zen": "faker-kit event probe", PROBE_FIELD: True}).encode()
+        public: dict[str, tuple[str, int | str]] = {}
         verdicts: dict[str, str] = {}
         for event, name in sent.items():
-            headers = {"Content-Type": "application/json", "X-GitHub-Event": event,
-                       "X-Hub-Signature-256": "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()}
-            answers = [self.post(f"{self.listener_base()}/p/{bot}/webhooks/{name}", headers, body)]
+            answers = [(event, self.probe_post(f"{self.listener_base()}/p/{bot}/webhooks/{name}", event, secret, body))]
             if base_url:
-                answers.append(self.post(route_url(base_url, bot, name), headers, body))
-            judged = [verdict(a, event, bool(made[name]["filters"])) for a in answers if isinstance(a, int) and 200 <= a < 300]
+                if name not in public:
+                    public[name] = (event, self.probe_post(route_url(base_url, bot, name), event, secret, body))
+                answers.append(public[name])
+            judged = [verdict(a, event) for sent_event, a in answers if sent_event == event and isinstance(a, int) and 200 <= a < 300]
             refused = next((v for v in judged if not v.accepted), None)
-            if any(isinstance(a, int) and not 200 <= a < 300 for a in answers):
+            if any(isinstance(a, int) and not 200 <= a < 300 for _, a in answers):
                 verdicts[event] = "not delivered"
             elif refused:
                 verdicts[event] = f"ignored: {refused.why}"
             elif registered is not None and event not in registered.get(name, set()):
                 verdicts[event] = "not delivered"
-            elif registered is None or len(answers) < 2 or not all(isinstance(a, int) for a in answers):
+            elif registered is None or len(answers) < 2 or not all(isinstance(a, int) for _, a in answers):
                 verdicts[event] = "unverifiable"
             else:
                 verdicts[event] = "delivered"
@@ -3129,20 +3150,20 @@ class Kit:
                 drift.append(f"{name} is configured with events {list(have.get('events') or ())} and job {have.get('cron_job')!r}, not the kit's")
         return drift
 
-    def hook_layers(self, bot: str, hooks: list[dict], events: dict[str, str], before: dict, after: dict, expect_enabled: bool, drift: bool = True) -> dict:
+    def hook_layers(self, bot: str, hooks: list[dict], events: dict[str, str], jobs: dict, expect_enabled: bool, drift: bool = True) -> dict:
         route_cause = "; ".join([*(f"{h['url'].rsplit('/', 1)[-1]} answered {h['ping']}" for h in hooks if h.get("ping") not in (None, "ok")), *(self.route_drift(bot) if drift else [])])
         wrong = [f"{event} {state}" for event, state in events.items() if state not in ("delivered", "unverifiable")]
         unreachable = [f"{h['url'].rsplit('/', 1)[-1]} {h['public_cause']}" for h in hooks if h.get("public_cause")]
         delivery_cause = "; ".join([*wrong, *(f"public path: {text}" for text in unreachable)])
-        wake_state, wake_cause = self.wake_state(bot, events, before, after, expect_enabled)
+        wake_state, wake_cause = self.wake_state(bot, jobs, expect_enabled)
         return {"route": {"state": "failed" if route_cause else "ok", "cause": route_cause or None},
                 "delivery": {"state": "failed" if delivery_cause else ("unverifiable" if "unverifiable" in events.values() else "ok"), "cause": delivery_cause or None},
                 "wake": {"state": wake_state, "cause": wake_cause}}
 
-    def wake_state(self, bot: str, events: dict[str, str], before: dict, after: dict, expect_enabled: bool) -> tuple[str, str | None]:
-        if not after.get("readable"):
-            return "unverifiable", f"wake unverifiable: `hermes -p {bot} cron list --all` could not be read, so the job and its runs are unseen"
-        for job, found in ((name, after["copies"].get(name, [])) for name in {r["cron_job"] for r in routes(bot).values()}):
+    def wake_state(self, bot: str, jobs: dict, expect_enabled: bool) -> tuple[str, str | None]:
+        if not jobs.get("readable"):
+            return "unverifiable", f"wake unverifiable: `hermes -p {bot} cron list --all` could not be read, so the job is unseen"
+        for job, found in ((name, jobs["copies"].get(name, [])) for name in {r["cron_job"] for r in routes(bot).values()}):
             if not found:
                 return "failed", f"the route's job {job} is not registered for {bot}; faker-kit refresh registers it"
             if len(found) > 1:
@@ -3150,37 +3171,14 @@ class Kit:
                                   "faker-kit refresh keeps one")
             if expect_enabled and not found[0]["enabled"]:
                 return "failed", f"the route's job {job} is paused"
-        accepted = any(events.get(e) == "delivered" for e in next(iter(routes(bot).values()))["events"])
-        if not accepted:
-            return "unverifiable", "wake unverifiable: no probe was accepted, so no run was expected"
-        job = next(iter({r["cron_job"] for r in routes(bot).values()}))
-        if before.get("readable") and before["copies"].get(job, [{}])[0].get("last_run") != after["copies"][job][0].get("last_run"):
-            return "ok", None
-        return "unverifiable", (f"wake unverifiable: the gateway accepted the probe but {job}'s Last run in `hermes -p {bot} cron list` did not change within {WAKE_POLLS} reads; "
-                                "the kit reads no run ledger of the gateway")
+        return "ok", None
 
     def verify_hooks(self, bot: str, repo: str, hooks: list[dict], base_url: str, secret: str, restart_allowed: bool, expect_enabled: bool) -> tuple[dict[str, str], dict, bool]:
-        before = self.job_state(bot)
         events = self.probe_events(bot, repo, base_url, secret, True)
         restarted = False
         if stale_events(events) and restart_allowed and self.restart_gateway() is None:
             events, restarted = self.probe_events(bot, repo, base_url, secret, True), True
-        after = self.resume_probe_paused(bot, before, self.job_state(bot))
-        for _ in range(WAKE_POLLS - 1):
-            if not before.get("readable") or self.wake_state(bot, events, before, after, expect_enabled)[0] != "unverifiable":
-                break
-            self.sleep(PING_PAUSE_SECONDS)
-            after = self.resume_probe_paused(bot, before, self.job_state(bot))
-        return events, self.hook_layers(bot, hooks, events, before, after, expect_enabled), restarted
-
-    def resume_probe_paused(self, bot: str, before: dict, after: dict) -> dict:
-        if not (before.get("readable") and after.get("readable")):
-            return after
-        active = {copy["id"] for found in before["copies"].values() for copy in found if copy["enabled"]}
-        stopped = [copy["id"] for found in after["copies"].values() for copy in found if not copy["enabled"] and copy["id"] in active]
-        for job_id in stopped:
-            self.tool(["hermes", "-p", bot, "cron", "resume", job_id], 60)
-        return self.job_state(bot) if stopped else after
+        return events, self.hook_layers(bot, hooks, events, self.job_state(bot), expect_enabled), restarted
 
     @staticmethod
     def hook_failures(layers: dict) -> list[str]:

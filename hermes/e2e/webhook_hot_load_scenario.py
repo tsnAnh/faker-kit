@@ -5,6 +5,7 @@ import hmac
 import json
 import re
 import stat
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -22,6 +23,7 @@ SUBSCRIPTIONS = "webhook_subscriptions.json"
 RESTART = ["-p", "default", "gateway", "restart"]
 ROUTE_PATH = re.compile(r"^/p/(?P<profile>[^/]+)/webhooks/(?P<route>[^/]+)$")
 ENV_REF = re.compile(r"\$\{([A-Za-z0-9_]+)\}")
+MISSING = object()
 
 
 class PalReader:
@@ -30,6 +32,7 @@ class PalReader:
         self.reads_dynamic = reads_dynamic
         self.pauses_job_after = pauses_job_after
         self.hits: list[tuple[str, int | str]] = []
+        self.sent: list[tuple[str, str]] = []
         self.seen: set[tuple[str, str, str]] = set()
         self.fired: list[tuple[str, str, str]] = []
         self.dropped: list[tuple[str, str, str, int]] = []
@@ -103,12 +106,8 @@ class PalReader:
         if route.get("events") and event not in route["events"]:
             return Answered(200, json.dumps({"status": "ignored", "event": event}))
         payload = json.loads(body or b"{}")
-        for spec in route.get("filters") or []:
-            found: object = payload
-            for part in spec["field"].split("."):
-                found = found.get(part) if isinstance(found, dict) else None
-            if found != spec.get("equals"):
-                return Answered(200, json.dumps({"status": "ignored", "reason": "filter", "route": match["route"]}))
+        if not all(self.filter_holds(spec, payload) for spec in route.get("filters") or []):
+            return Answered(200, json.dumps({"status": "ignored", "reason": "filter", "route": match["route"]}))
         delivery = headers.get("X-GitHub-Delivery")
         if delivery and route.get("cron_job"):
             if (match["profile"], match["route"], delivery) in self.seen:
@@ -117,6 +116,14 @@ class PalReader:
         if route.get("cron_job"):
             self.fire(match["profile"], route["cron_job"], event or "")
         return Answered(202, json.dumps({"status": "accepted", "route": match["route"], "event": event}))
+
+    @staticmethod
+    def filter_holds(spec: dict, payload: dict) -> bool:
+        found: object = payload
+        for part in spec["field"].split("."):
+            found = found.get(part, MISSING) if isinstance(found, dict) else MISSING
+        present = found is not MISSING
+        return present is bool(spec["exists"]) if "exists" in spec else present and found == spec.get("equals")
 
     def fire(self, profile: str, job: str, event: str) -> None:
         folder = self.home / "profiles" / profile
@@ -137,6 +144,7 @@ class PalReader:
     def __call__(self, url: str, headers: dict[str, str], body: bytes) -> int | str:
         result = self.answer(url, headers, body)
         self.hits.append((urlsplit(url).path, result))
+        self.sent.append((urlsplit(url).path, headers.get("X-GitHub-Event", "")))
         return result
 
 
@@ -179,7 +187,7 @@ def hot_load_scenario(run: Run, machine_yaml: str) -> None:
     probe_hits = [(p, r) for p, r in reader.hits if p.endswith("-pr")]
     run.step("the hot-loaded pr subscription carries every PR_EVENTS event and the per-event probe, sent to the gateway that read the file after it started, reports each one delivered",
              stored["crm-bot-pr"]["events"] == list(PR_EVENTS) and added["events"] == dict.fromkeys([*PR_EVENTS, "issues"], "delivered")
-             and len(probe_hits) >= 2 * len(PR_EVENTS) and all(r in (200, 202) for _, r in probe_hits), json.dumps(added["events"])[:300])
+             and len(probe_hits) >= len(PR_EVENTS) + 1 and all(r in (200, 202) for _, r in probe_hits), json.dumps(added["events"])[:300])
 
     fields = {"events", "secret", "profile", "cron_job", "deliver", "prompt", "filters", "managed_by"}
     run.step("the subscriptions file is mode 0600 valid JSON with one entry per route carrying the reader's fields, the literal secret and the kit's marker; the static config keeps its ${VAR} form",
@@ -277,17 +285,35 @@ def layers_scenario(run: Run, machine_yaml: str, agent_turn: dict[str, str], boo
     def states(out: dict) -> dict[str, str]:
         return {name: out["layers"][name]["state"] for name in names}
 
-    def run_add(reader: PalReader, bot: str | None = None, env: dict[str, str] | None = None) -> tuple[int, dict, str]:
-        code, out, err = run.kit(*crm, bot=bot, env=env, post=reader)
+    def run_add(reader: PalReader, bot: str | None = None, env: dict[str, str] | None = None, post: Callable[[str, dict[str, str], bytes], int | str] | None = None) -> tuple[int, dict, str]:
+        code, out, err = run.kit(*crm, bot=bot, env=env, post=post or reader)
         return code, json.loads(out) if out.strip().startswith("{") else {}, err
 
     reader = PalReader(run.hermes)
     code, added, err = run_add(reader)
     secret = read_env(run.hermes)[secret_env("crm-bot")]
-    run.step("with a gateway that accepts the probes and starts the job, add-project names three layers for the hook, each ok:"
-             " the route is configured and answers, every event is accepted, and the job's Last run moved after the probe",
-             code == 0 and states(added) == dict(zip(names, ("ok",) * 3, strict=True)) and added["hook_failures"] == [] and err == "" and len(reader.fired) >= len(PR_EVENTS) and not reader.dropped,
+    run.step("with a gateway that holds the kit's routes, add-project names three layers for the hook, each ok:"
+             " the route is configured and answers, every event's probe is dropped by the route's filter, and the probes start no babysit run",
+             code == 0 and states(added) == dict(zip(names, ("ok",) * 3, strict=True)) and added["hook_failures"] == [] and err == "" and reader.fired == [] and not reader.dropped,
              json.dumps(added.get("layers"))[:300])
+
+    pr_probes = [event for path, event in reader.sent if path.endswith("-pr") and event != "ping"]
+    run.step("a refresh posts each pull request event once to the local listener and the route once through the public path, never every event twice",
+             sorted(set(pr_probes)) == sorted(PR_EVENTS) and len(pr_probes) == len(PR_EVENTS) + 1, json.dumps({event: pr_probes.count(event) for event in sorted(set(pr_probes))}))
+
+    def wrong_signature(url: str, headers: dict[str, str], body: bytes) -> int | str:
+        return guarded(url, {**headers, "X-Hub-Signature-256": "sha256=" + "0" * 64}, body)
+
+    guarded = PalReader(run.hermes)
+    code, rejected, err = run_add(guarded, bootstrap, agent_turn, wrong_signature)
+    run.step("a route that rejects the kit's signature fails the route and delivery layers with exit 6, and no probe starts a run",
+             code == EXIT_HOOKS and states(rejected)["route"] == "failed" and states(rejected)["delivery"] == "failed" and set(rejected["events"].values()) == {"not delivered"}
+             and guarded.fired == [] and secret not in err, json.dumps([code, rejected.get("events", {}).get("pull_request"), err.strip()[:160]]))
+
+    unreachable = PalReader(run.hermes)
+    code, silent, err = run_add(unreachable, bootstrap, agent_turn, lambda *_: "connection refused")
+    run.step("a gateway that answers nothing fails the route layer with exit 6 and starts no run",
+             code == EXIT_HOOKS and states(silent)["route"] == "failed" and unreachable.fired == [] and "connection refused" in err, json.dumps([code, err.strip()[:160]]))
 
     def stale_gateway() -> PalReader:
         config = yaml.safe_load(config_path.read_text())
@@ -314,13 +340,13 @@ def layers_scenario(run: Run, machine_yaml: str, agent_turn: dict[str, str], boo
              code == 0 and stale.restarts() == restarts + 1 and states(healed) == dict(zip(names, ("ok",) * 3, strict=True)) and healed["events_reloaded"].startswith("restart")
              and set(healed["events"].values()) == {"delivered"} and healed["hook_failures"] == [], json.dumps(healed.get("events"))[:200])
 
-    overloaded = PalReader(run.hermes, pauses_job_after=4)
+    overloaded = PalReader(run.hermes, pauses_job_after=1)
     resumes_before = sum("resume" in call for call in calls_of(run))
     code, probed, err = run_add(overloaded)
     babysit = next(job for job in json.loads(jobs_file.read_text()) if job["name"] == "faker-kit-babysit")
-    run.step("when the gateway pauses the babysit job under the burst of probe deliveries, add-project resumes that job through cron resume,"
-             " reports the wake layer ok, and exits 0 instead of leaving it paused while pull request events keep arriving",
-             code == 0 and babysit["enabled"] is True and sum("resume" in call for call in calls_of(run)) == resumes_before + 1 and states(probed)["wake"] == "ok"
+    run.step("a gateway that pauses the babysit job after its first run never sees one from a refresh: the job stays enabled, add-project calls no cron resume,"
+             " reports the wake layer ok, and exits 0",
+             code == 0 and overloaded.fired == [] and babysit["enabled"] is True and sum("resume" in call for call in calls_of(run)) == resumes_before and states(probed)["wake"] == "ok"
              and probed["hook_failures"] == [], json.dumps([code, babysit["enabled"], probed.get("layers", {}).get("wake"), err.strip()[:160]]))
 
     bystander = run.hermes / "profiles" / "bystander"

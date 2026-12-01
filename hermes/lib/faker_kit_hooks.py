@@ -5,7 +5,8 @@ from typing import NamedTuple
 
 ACCEPTED = 202
 FILTERED = "filter"
-WAKE_POLLS = 3
+NOT_LISTED = "the loaded route does not list"
+NOT_FILTERED = "the loaded route has no probe filter, so the probe started a run"
 
 
 class Answered(int):
@@ -30,25 +31,25 @@ def reply_of(answer: int | str) -> dict:
     return reply if isinstance(reply, dict) else {}
 
 
-def verdict(answer: int | str, event: str, filtered: bool) -> Verdict:
+def verdict(answer: int | str, event: str) -> Verdict:
     if not isinstance(answer, int):
         return Verdict(False, f"no answer ({answer})")
     if answer == ACCEPTED:
-        return Verdict(True, "accepted")
+        return Verdict(False, NOT_FILTERED)
     if not 200 <= answer < 300:
         return Verdict(False, f"answered {answer}")
     reply = reply_of(answer)
     status, reason = reply.get("status"), reply.get("reason")
     if status == "ignored" and reason == FILTERED:
-        return Verdict(filtered, "the route's filter did not match the probe" if filtered else "a filter the kit's route does not have dropped it")
+        return Verdict(True, "the route's filter dropped the probe")
     if status == "ignored" and not reason:
-        return Verdict(False, f"the loaded route does not list {event}")
+        return Verdict(False, f"{NOT_LISTED} {event}")
     if status == "duplicate":
         return Verdict(False, "the gateway took the probe for a repeated delivery")
     if status == "ignored":
         return Verdict(False, f"the route's {reason} dropped it")
-    return Verdict(False, f"answered {answer}, not {ACCEPTED} (the gateway starts no run on it)")
+    return Verdict(False, f"answered {answer}, not a filtered probe (the gateway starts no run on it)")
 
 
 def stale_events(events: dict[str, str]) -> bool:
-    return any(state.startswith("ignored: the loaded route does not list") for state in events.values())
+    return any(state.startswith((f"ignored: {NOT_LISTED}", f"ignored: {NOT_FILTERED}")) for state in events.values())
