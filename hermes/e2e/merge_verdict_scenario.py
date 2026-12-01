@@ -94,7 +94,10 @@ def merge_verdict_scenario(run: Run, open_gates: Callable[[Run, int, str], None]
     run.step("merge gate 5: changes requested on an older head still block the new head until the reviewer answers", refused(result, "requested changes", 802), result[2].strip())
     reviews(802, review("claude[bot]", "CHANGES_REQUESTED", old), review("claude[bot]", "COMMENTED", new))
     result = merge(802)
-    run.step("merge gate 6: the reviewer commenting on a newer head resolves it, and the exact new head merges",
+    run.step("merge gate 6: the reviewer commenting on a newer head does not clear changes requested", refused(result, "requested changes (claude[bot])", 802), result[2].strip())
+    reviews(802, review("claude[bot]", "CHANGES_REQUESTED", old), review("claude[bot]", "COMMENTED", new), review("claude[bot]", "APPROVED", new))
+    result = merge(802)
+    run.step("merge gate 23: the reviewer approving the newer head clears it, and the exact new head merges",
              result[0] == 0 and run.merged()[-1] == {"pr": 802, "sha": new, "method": "squash"}, result[1].strip() or result[2].strip())
 
     head = open_pr(803)

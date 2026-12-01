@@ -25,7 +25,7 @@ CI_RUN_LIMIT_SECONDS = 360 * 60
 CI_STUCK_KINDS = ("billing_blocked", "never_started", "queued_over_threshold", "running_over_limit")
 STARTUP_FAILURE = re.compile(r"not started because|payments? (?:have )?failed|spending limit|billing", re.I)
 QUOTE_CHARS = 160
-REVIEW_STATES = ("APPROVED", "CHANGES_REQUESTED", "DISMISSED", "COMMENTED")
+REVIEW_STATES = ("APPROVED", "CHANGES_REQUESTED", "DISMISSED")
 OVERRIDE_COMMAND = "merge-override"
 OVERRIDE_REASON_MIN = 8
 OVERRIDE_HINT = "only the owner overrides it, by typing `merge-override {pr} <reason>` in their own message to the bot, and the override is recorded with that reason"
@@ -86,7 +86,6 @@ class Check:
 class Review:
     login: str
     state: str
-    commit: str
 
 
 @dataclass(frozen=True)
@@ -385,7 +384,7 @@ def base_problem(pulls: list[dict] | None, timeline: list[dict] | None, pr: int,
 
 
 def parse_reviews(reviews: list[dict]) -> tuple[Review, ...]:
-    return tuple(Review(str((review.get("user") or {}).get("login") or "ghost").lower(), str(review["state"]), str(review.get("commit_id") or ""))
+    return tuple(Review(str((review.get("user") or {}).get("login") or "ghost").lower(), str(review["state"]))
                  for review in reviews if review.get("state") in REVIEW_STATES)
 
 
@@ -394,8 +393,8 @@ def blocking_reviews(reviews: tuple[Review, ...]) -> tuple[Review, ...]:
     for review in reviews:
         if review.state == "CHANGES_REQUESTED":
             standing[review.login] = review
-        elif review.login in standing and (review.state != "COMMENTED" or review.commit != standing[review.login].commit):
-            del standing[review.login]
+        else:
+            standing.pop(review.login, None)
     return tuple(standing.values())
 
 
@@ -478,7 +477,7 @@ def merge_verdict(snapshot: Snapshot) -> Verdict:
     standing = blocking_reviews(parse_reviews(evidence.reviews))
     if standing:
         who = ", ".join(sorted(token(review.login) for review in standing))
-        return Block(f"a reviewer requested changes ({who}); a pull request merges only after that reviewer approves, comments on a newer head, or dismisses the review on GitHub, "
+        return Block(f"a reviewer requested changes ({who}); a pull request merges only after that reviewer approves or dismisses the review on GitHub, "
                      "and no owner override lifts it")
     findings, failed, pending = check_findings(evidence.check_runs, evidence.statuses, head_runs, head, repo, pr, default, evidence.head_ref, evidence.opened, evidence.workflows_match)
     stuck = evidence.ci if evidence.ci is not None and evidence.ci.stuck else None
