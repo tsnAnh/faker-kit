@@ -8,11 +8,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from faker_kit_gh import NAME, Refused, Runner
+from faker_kit_gh import NAME, Gh, Refused, Runner
 from faker_kit_metrics_core import Measure
 from faker_kit_metrics_gh import DEFAULT_PLATFORM_RULES, PlatformRule, Pull, compute_pull_measures, merged_lookup, origin
 from faker_kit_metrics_pi import compute_pi_measures, lead_time_measure
-from faker_kit_metrics_sources import Github, PiUnavailable, iso, read_dump
+from faker_kit_metrics_sources import PiUnavailable, iso, read_dump, read_pulls
 
 if TYPE_CHECKING:
     from faker_kit_host import Tool
@@ -21,6 +21,7 @@ SCHEMA = "faker-kit-metrics/1"
 REFERENCE_SCHEMA = "faker-kit-metrics-reference/1"
 SECONDS_PER_DAY = 86400
 TOLERANCE = 0.10
+METRICS_CACHE = "metrics"
 PI_AUTO = "auto"
 PI_NONE = "none"
 PI_LOCAL = "local"
@@ -136,28 +137,27 @@ def pi_dump(options: Options, tool: Tool, local_home: Path | None) -> tuple[dict
         return None, {"status": "unavailable", "reason": str(err), "host": target}
 
 
-def collect_pulls(github: Github, repos: list[str], options: Options, progress: Callable[[str], None]) -> list[Pull]:
+def collect_pulls(home: Path, run: Runner, owner_login: str, repos: list[str], options: Options, progress: Callable[[str], None]) -> list[Pull]:
     pulls: list[Pull] = []
     for repo in repos:
-        found = github.pulls(repo, options.since, options.until)
+        found = read_pulls(Gh(home, METRICS_CACHE, repo, run), owner_login, options.since, options.until)
         progress(f"read {len(found)} pull requests of {repo}")
         pulls.extend(found)
     return pulls
 
 
-def run_metrics(options: Options, *, run: Runner, tool: Tool, sleep: Callable[[float], None], now: Callable[[], float], policy_repos: Callable[[], list[str]], local_home: Path | None,
+def run_metrics(options: Options, *, home: Path, run: Runner, tool: Tool, now: Callable[[], float], policy_repos: Callable[[], list[str]], local_home: Path | None,
                 progress: Callable[[str], None] = lambda _line: None) -> dict:
     if options.until <= options.since:
         raise Refused("--until must be after --since")
-    github = Github(run, sleep, now)
     dump, pi_state = pi_dump(options, tool, local_home)
     configured: list[str] = [] if options.only_repos else (policy_repos() if dump is None or not dump["bots"] else [b["repo"] for b in dump["bots"].values() if b.get("repo")])
     repos = sorted({*configured, *check_repos(options.repos)})
     if not repos:
         raise Refused("no repositories: this machine has no projects, so pass --repos OWNER/REPO[,OWNER/REPO] or --pi USER@HOST")
-    owner_login = github.login()
+    owner_login = run(["api", "user", "--jq", ".login"]).strip()
     progress(f"Pi records: {pi_state['status']}")
-    pulls = collect_pulls(github, repos, options, progress)
+    pulls = collect_pulls(home, run, owner_login, repos, options, progress)
     days = (options.until - options.since) / SECONDS_PER_DAY
     measures = compute_pull_measures(pulls, owner_login, options.until, load_rules(options.platform_rules))
     if dump:
@@ -172,7 +172,7 @@ def run_metrics(options: Options, *, run: Runner, tool: Tool, sleep: Callable[[f
         "window": {"since": iso(options.since), "until": iso(options.until), "days": days},
         "population": {"rule": "Pull requests created in the window; cloud means a claude/ head branch or a claude.ai/code/session link in the body, and the headline rates use cloud PRs only.",
                        "repos": repos, "owner_login": owner_login, "origins": {r: sum(1 for p in pulls if p.repo == r and origin(p, owner_login) == "cloud") for r in repos}},
-        "sources": {"github": {"pulls": len(pulls), "graphql_points": github.points}, "pi": pi_state},
+        "sources": {"github": {"pulls": len(pulls)}, "pi": pi_state},
         "metrics": by_id, "unavailable": [{"id": name, "reason": reason} for name, reason in UNAVAILABLE],
     }
     if options.reference:

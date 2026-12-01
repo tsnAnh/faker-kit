@@ -58,10 +58,10 @@ class Pull:
     draft: bool
     author: str
     head_ref: str
+    head_sha: str
     created_at: float
     merged_at: float | None
     files: tuple[str, ...]
-    files_total: int
     reviews: tuple[Review, ...]
     checks: tuple[Check, ...]
     suites: tuple[str, ...]
@@ -92,29 +92,37 @@ def is_bot(login: str, typename: str) -> bool:
     return typename == "Bot" or login.endswith("[bot]") or login in KNOWN_REVIEW_BOTS
 
 
-def parse_check(node: dict) -> Check | None:
-    if node.get("__typename") == "CheckRun":
-        done = node.get("status") == "COMPLETED"
-        return Check(str(node.get("name")), str(node.get("conclusion") or "").lower() if done else "", epoch(node.get("completedAt")))
-    if node.get("__typename") == "StatusContext":
-        return Check(str(node.get("context")), str(node.get("state") or "").lower(), epoch(node.get("createdAt")))
-    return None
+def parse_check_run(row: dict) -> Check:
+    done = row.get("status") == "completed"
+    return Check(str(row.get("name")), str(row.get("conclusion") or "").lower() if done else "", epoch(row.get("completed_at")))
 
 
-def parse_pull(repo: str, node: dict) -> Pull:
-    commit = ((node.get("commits") or {}).get("nodes") or [{}])[0].get("commit") or {}
-    contexts = (((commit.get("statusCheckRollup") or {}).get("contexts")) or {}).get("nodes") or []
-    reviews = tuple(Review((r.get("author") or {}).get("login") or "ghost", is_bot((r.get("author") or {}).get("login") or "", (r.get("author") or {}).get("__typename") or ""),
-                           r["state"], epoch(r.get("submittedAt")) or 0.0) for r in (node.get("reviews") or {}).get("nodes") or [])
-    status = "merged" if node.get("mergedAt") else ("closed" if node.get("state") == "CLOSED" else "open")
-    files = node.get("files") or {}
+def parse_status(row: dict) -> Check:
+    return Check(str(row.get("context")), str(row.get("state") or "").lower(), epoch(row.get("created_at")))
+
+
+def parse_review(row: dict) -> Review:
+    user = row.get("user") or {}
+    login = user.get("login") or "ghost"
+    return Review(login, is_bot(login, user.get("type") or ""), str(row.get("state") or ""), epoch(row.get("submitted_at")) or 0.0)
+
+
+def parse_pull(repo: str, row: dict) -> Pull:
+    status = "merged" if row.get("merged_at") else ("closed" if row.get("state") == "closed" else "open")
+    head = row.get("head") or {}
     return Pull(
-        repo=repo, number=node["number"], title=node.get("title") or "", body=node.get("body") or "", status=status, draft=bool(node.get("isDraft")),
-        author=(node.get("author") or {}).get("login") or "ghost", head_ref=node.get("headRefName") or "", created_at=epoch(node["createdAt"]) or 0.0, merged_at=epoch(node.get("mergedAt")),
-        files=tuple(f["path"] for f in files.get("nodes") or []), files_total=files.get("totalCount") or 0, reviews=reviews,
-        checks=tuple(check for context in contexts if (check := parse_check(context))),
-        suites=tuple(str(s.get("conclusion") or "").lower() for s in (commit.get("checkSuites") or {}).get("nodes") or []),
+        repo=repo, number=row["number"], title=row.get("title") or "", body=row.get("body") or "", status=status, draft=bool(row.get("draft")),
+        author=(row.get("user") or {}).get("login") or "ghost", head_ref=head.get("ref") or "", head_sha=head.get("sha") or "", created_at=epoch(row["created_at"]) or 0.0,
+        merged_at=epoch(row.get("merged_at")), files=(), reviews=(), checks=(), suites=(),
     )
+
+
+def needs_files(pull: Pull, owner_login: str) -> bool:
+    return origin(pull, owner_login) == CLOUD or (pull.status == "merged" and bool(FIX_TITLE.match(pull.title)))
+
+
+def needs_outcome(pull: Pull, owner_login: str) -> bool:
+    return pull.status == "merged" and origin(pull, owner_login) == CLOUD
 
 
 def origin(pull: Pull, owner_login: str) -> str:
@@ -299,8 +307,7 @@ def compute_pull_measures(pulls: list[Pull], owner_login: str, until: float, rul
                       definition="The PR changes files under a platform's paths and no successful check on the head matches that platform's test job. The default rule is Pal apps/ios "
                                  "with the swift-test job; "
                                  "unbuilt requires a successful swift or swift-build job instead.",
-                      variants={"unbuilt": variant(sum(1 for _, s in touching if any(not x["built"] for x in s)), len(touching)), "touching_share_of_merged": variant(len(touching), n)},
-                      detail={"files_truncated": sum(1 for p, _ in touching if p.files_total > len(p.files))}),
+                      variants={"unbuilt": variant(sum(1 for _, s in touching if any(not x["built"] for x in s)), len(touching)), "touching_share_of_merged": variant(len(touching), n)}),
         ratio_measure("merged_body_admits_unverified", "Merged cloud PRs whose body says nothing was compiled", sum(1 for p in merged if NOT_COMPILED.search(p.body)), n, scope=CLOUD, source="github",
                       definition="The PR body matches the frozen not-compiled phrases. Variants match not-reproduced phrases and an Open questions section.",
                       variants={"not_reproduced": variant(sum(1 for p in merged if NOT_REPRODUCED.search(p.body)), n),

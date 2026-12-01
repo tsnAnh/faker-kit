@@ -6,6 +6,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import urllib.parse
 from datetime import UTC, datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
@@ -36,20 +37,19 @@ def stamp(moment: float) -> str:
 
 
 def review(login: str, kind: str, state: str, at: float) -> dict:
-    return {"author": {"login": login, "__typename": kind}, "state": state, "submittedAt": stamp(at)}
+    return {"user": {"login": login, "type": kind}, "state": state, "submitted_at": stamp(at)}
 
 
 def check(name: str, conclusion: str, at: float) -> dict:
-    return {"__typename": "CheckRun", "name": name, "conclusion": conclusion, "status": "COMPLETED", "completedAt": stamp(at)}
+    return {"name": name, "conclusion": conclusion.lower(), "status": "completed", "completed_at": stamp(at)}
 
 
 def node(number: int, title: str, created: float, merged: float | None, *, head: str = "claude/work", body: str = "", files: tuple[str, ...] = ("src/a.py",),
          reviews: tuple[dict, ...] = (), suites: tuple[str, ...] = ("SUCCESS",), checks: tuple[dict, ...] = (), closed: bool = False, author: str = OWNER) -> dict:
     return {
-        "number": number, "title": title, "body": body, "state": "MERGED" if merged else ("CLOSED" if closed else "OPEN"), "isDraft": False, "createdAt": stamp(created),
-        "mergedAt": stamp(merged) if merged else None, "headRefName": head, "author": {"login": author},
-        "files": {"totalCount": len(files), "nodes": [{"path": f} for f in files]}, "reviews": {"nodes": list(reviews)},
-        "commits": {"nodes": [{"commit": {"checkSuites": {"nodes": [{"conclusion": c} for c in suites]}, "statusCheckRollup": {"contexts": {"nodes": list(checks)}}}}]},
+        "number": number, "title": title, "body": body, "state": "closed" if merged or closed else "open", "draft": False, "created_at": stamp(created),
+        "merged_at": stamp(merged) if merged else None, "head": {"ref": head, "sha": f"sha{number}"}, "user": {"login": author},
+        "files": [{"filename": f} for f in files], "reviews": list(reviews), "check_runs": list(checks), "suites": [{"conclusion": c.lower()} for c in suites],
     }
 
 
@@ -67,27 +67,36 @@ def pull_pages() -> list[dict]:
         node(1, "feat: add alpha", T0 - 10 * DAY, T0 - 10 * DAY + HOUR),
     ]
     older = [node(0, "feat: before the window", T0 - 40 * DAY, T0 - 40 * DAY + HOUR)]
-    return [
-        {"pageInfo": {"hasNextPage": True, "endCursor": "page-2"}, "nodes": first},
-        {"pageInfo": {"hasNextPage": True, "endCursor": "page-3"}, "nodes": older},
-    ]
+    return [first, older]
 
 
 class FakeGithub:
-    def __init__(self, remaining: int = 4000) -> None:
+    def __init__(self) -> None:
         self.calls: list[list[str]] = []
         self.pages = pull_pages()
-        self.remaining = remaining
+        self.by_number = {row["number"]: row for page in self.pages for row in page}
 
     def __call__(self, args: list[str], _input: str | None = None) -> str:
         self.calls.append(args)
         if args[:2] == ["api", "user"]:
             return f"{OWNER}\n"
-        assert args[:2] == ["api", "graphql"], args
-        after = next((a.split("=", 1)[1] for a in args if a.startswith("after=")), None)
-        page = self.pages[0 if after is None else 1]
-        limit = {"cost": 1, "remaining": self.remaining, "resetAt": stamp(T0 + 120)}
-        return json.dumps({"data": {"rateLimit": limit, "repository": {"pullRequests": page}}})
+        assert args[:2] == ["api", "--include"], args
+        url = urllib.parse.urlparse(args[-1])
+        query = urllib.parse.parse_qs(url.query)
+        parts = url.path.split("/")
+        link = ""
+        if parts[3:] == ["pulls"]:
+            number = int(query["page"][0])
+            rows = [{k: v for k, v in row.items() if k not in ("files", "reviews", "check_runs", "suites")} for row in self.pages[number - 1]] if number <= len(self.pages) else []
+            link = 'link: <https://api.github.com/next>; rel="next"\n' if number < len(self.pages) else ""
+            body: object = rows
+        elif parts[3] == "pulls":
+            row = self.by_number[int(parts[4])]
+            body = row["files"] if parts[5] == "files" else row["reviews"]
+        else:
+            row = self.by_number[int(parts[4].removeprefix("sha"))]
+            body = {"check-runs": {"check_runs": row["check_runs"]}, "statuses": [], "check-suites": {"check_suites": row["suites"]}}[parts[5]]
+        return f"HTTP/2.0 200 OK\n{link}\n{json.dumps(body)}"
 
 
 def call(name: str, arguments: dict, ident: str) -> dict:
@@ -236,7 +245,13 @@ def metrics_scenario(run: Run) -> None:
     pulls = [measure(only_github, name) for name in ("cloud_prs", "merged_red_final_head", "merged_open_changes_requested")] if only_github else []
     run.step("metrics reads GitHub pages until a page reaches before the window and prints one versioned document, with no Pi records asked for",
              only_github.get("schema") == "faker-kit-metrics/1" and only_github["sources"]["pi"]["status"] == "skipped" and only_github["sources"]["github"]["pulls"] == 8
-             and sum(1 for c in github.calls if c[1] == "graphql") == 2 and "owner_messages" not in only_github["metrics"], f"{result[2][-160:]} {json.dumps(only_github.get('sources'))}")
+             and sum(1 for c in github.calls if c[-1].split("?")[0].endswith("/pulls")) == 2 and not any("graphql" in c for c in github.calls)
+             and "owner_messages" not in only_github["metrics"], f"{result[2][-160:]} {json.dumps(only_github.get('sources'))}")
+    asked = [c[-1].split("?")[0] for c in github.calls]
+    run.step("metrics reads reviews and checks only for merged cloud PRs and files only for cloud PRs and merged fix PRs, through the paved REST reader",
+             f"repos/{REPO}/pulls/6/reviews" not in asked and f"repos/{REPO}/pulls/7/reviews" not in asked and f"repos/{REPO}/pulls/6/files" not in asked
+             and f"repos/{REPO}/pulls/5/files" in asked and f"repos/{REPO}/pulls/3/reviews" in asked and f"repos/{REPO}/commits/sha3/check-runs" in asked and f"repos/{REPO}/pulls/7/files" in asked,
+             json.dumps(asked))
     run.step("metrics counts cloud PRs by head branch or session link and keeps the local PR out of the cloud rates",
              pulls[0]["count"] == 7 and pulls[0]["variants"]["merged"]["count"] == 6
              and pulls[0]["variants"]["closed_unmerged"]["count"] == 1 and pulls[0]["detail"]["origin_counts"].get("local") == 1,
@@ -322,11 +337,6 @@ def metrics_scenario(run: Run) -> None:
     run.step("without --json the command prints a short summary naming the sample size and what it could not compute, and --out writes the whole document with owner-only permissions",
              printed[0] == 0 and "cloud_prs: 7" in printed[1] and "(n<20)" in printed[1] and "not computed: tokens_per_delegated_item" in printed[1] and document["schema"] == "faker-kit-metrics/1"
              and (out.stat().st_mode & 0o777) == 0o600, printed[1][:200])
-
-    limited = FakeGithub(remaining=1)
-    waited = len(run.sleeps)
-    _, _, _ = report_of("--pi", "none", "--repos", REPO, "--only-repos", github=limited)
-    run.step("when GitHub's GraphQL budget is nearly spent the reader sleeps until the reset instead of failing", any(100 <= s <= 130 for s in run.sleeps[waited:]), json.dumps(run.sleeps[waited:]))
 
     for flag in (("--since", "2026-13-40"), ("--since", "2030-01-01")):
         bad = run.kit("metrics", "--pi", "none", "--repos", REPO, "--only-repos", *flag, bot=None, wiring={"run": FakeGithub()})

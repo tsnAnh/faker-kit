@@ -3377,7 +3377,7 @@ def metrics_command(args: argparse.Namespace, kit: Kit) -> object:
     until = parse_moment(args.until) if args.until else kit.now()
     since = parse_moment(args.since) if args.since else until - args.days * 86400
     options = MetricsOptions(since, until, tuple(r for r in args.repos.split(",") if r), args.only_repos, args.pi, args.pi_days, args.reference, args.platform_rules)
-    report = run_metrics(options, run=kit.run, tool=kit.tool, sleep=kit.sleep, now=kit.now, policy_repos=lambda: kit.policy().all_repos(), local_home=kit.root,
+    report = run_metrics(options, home=kit.home, run=kit.run, tool=kit.tool, now=kit.now, policy_repos=lambda: kit.policy().all_repos(), local_home=kit.root,
                          progress=lambda line: print(f"faker-kit metrics: {line}", file=sys.stderr, flush=True))
     if args.out:
         kit.write_private(args.out, json.dumps(report, indent=2, sort_keys=True) + "\n")
