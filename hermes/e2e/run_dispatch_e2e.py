@@ -4419,8 +4419,8 @@ def host_scenario(run: Run, work: Path) -> None:
              json.dumps(copied)[:300])
 
     plain = h.kit("host", "status", bot=None)
-    run.step("host without --json refuses with one line and prints nothing on stdout", plain[0] == 1 and plain[1] == "" and len(plain[2].strip().splitlines()) == 1
-             and "--json" in plain[2], plain[2].strip())
+    run.step("host without --json prints the same one JSON envelope as with it, and refuses nothing", plain[0] == 0 and json.loads(plain[1]).get("code") == "ok"
+             and plain[1].strip().count("\n") == 0, plain[2].strip() or plain[1][:200])
 
     bot_runs = {}
     for who in (CHIEF, BOT):

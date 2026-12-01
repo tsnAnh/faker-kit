@@ -1471,6 +1471,9 @@ class Kit:
              thread: str | None = None) -> dict:
         if action not in LOOP_ACTIONS[caller.role]:
             raise Refused(f"loop {action} is not one of {caller.name}'s actions ({', '.join(LOOP_ACTIONS[caller.role])})")
+        if action in ("migrate", "backfill", "align") and not dry_run and not apply:
+            shown = self.loop(caller, action, part_id, state, prs, waits_on, reported, everything, evidence, True, apply, part, reason, close_as, title, text, refs, thread)
+            return {**shown, "notice": f"neither --dry-run nor --apply was given, so loop {action} ran --dry-run, which changes nothing; add --apply to write"}
         if thread is not None and action != "thread":
             raise Refused("--thread belongs to loop thread")
         if action == "thread":
@@ -3003,7 +3006,7 @@ def parser() -> argparse.ArgumentParser:
     cmd = sub.add_parser("refresh")
     cmd = sub.add_parser("host")
     cmd.add_argument("action", choices=HOST_ACTIONS)
-    cmd.add_argument("--json", action="store_true")
+    cmd.add_argument("--json", action="store_true", default=True, help="accepted and always on: host prints one JSON envelope for the Pal app")
     secret_flag(cmd)
     cmd = sub.add_parser("projects")
     secret_flag(cmd)
@@ -3149,8 +3152,6 @@ def run_command(args: argparse.Namespace, kit: Kit, who: str, stdin: IO[bytes]) 
     if args.command == "projects":
         return kit.project_names()
     if args.command == "host":
-        if not args.json:
-            raise Refused("host commands print JSON for the Pal app; add --json")
         return {"status": kit.host_status, "update": kit.host_update, "reload": kit.host_reload, "rotate": kit.host_rotate}[args.action]()
     if args.command == "add-project":
         intervals = {key: getattr(args, key) for key in SCHEDULE_DEFAULTS}

@@ -183,7 +183,7 @@ def ci_missing(check_runs: list[dict], head_runs: list[dict] | None, head: str, 
     hint = "" if workflows_match else f"; the branch's workflows differ from {default}; rebase onto {default}"
     return (f"no check run of a push or pull_request run of a CI workflow from this branch of {repo}, started after #{pr} opened against {default}, succeeded on the head "
             f"({REVIEW_WORKFLOW} and {KIT_CHECKS_WORKFLOW} do not count); "
-            "the repository needs GitHub Actions CI that builds and tests every pull request" + hint)
+            "the repository needs GitHub Actions CI that builds and tests every pull request; when the owner asks for this merge anyway: faker-kit merge --pr " + str(pr) + " --owner-approved" + hint)
 
 
 def review_suites(head_runs: list[dict]) -> set[int]:
@@ -243,7 +243,8 @@ def checks_problem(check_runs: list[dict], statuses: list[dict], head_runs: list
     counted_runs, counted_statuses = gated_checks(check_runs, statuses, head_runs, repo)
     _, failed, pending = check_findings(check_runs, statuses, head_runs, head, repo, pr, default, ref, opened, workflows_match)
     if not counted_runs and not counted_statuses:
-        return "GitHub reports no checks on the head; the repository needs GitHub Actions CI that builds and tests every pull request"
+        return ("GitHub reports no checks on the head; the repository needs GitHub Actions CI that builds and tests every pull request; "
+                f"when the owner asks for this merge anyway: faker-kit merge --pr {pr} --owner-approved")
     if failed or pending:
         return f"checks have not all passed ({failed} failed, {pending} pending)"
     return ci_missing(counted_runs, head_runs, head, repo, pr, default, ref, opened, workflows_match)
@@ -351,7 +352,7 @@ def decide(pr: int, head: str, evidence: Evidence, repo: str, default: str, owne
     if problem:
         return Verdict("refuse", problem, pending=only_pending)
     if requested_changes(evidence.reviews):
-        return Verdict("refuse", "a reviewer requested changes; the author or the reviewer must resolve it")
+        return Verdict("refuse", "a reviewer requested changes; the author or the reviewer must resolve it (the owner can still merge it with faker-kit merge --pr N --owner-approved)")
     return Verdict("merge", "every gate passed" if not bypassed else "owner-approved over " + "; ".join(bypassed), bypassed)
 
 
