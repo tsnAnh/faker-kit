@@ -317,6 +317,12 @@ def startup_quote(notes: list[dict]) -> str | None:
     return None
 
 
+def pending_holds(runs: list[dict], statuses: list[dict], now: float) -> list[tuple[float, str]]:
+    stamped = [(r.get("started_at") or r.get("created_at"), f"check {token(str(r.get('name') or '?'))}") for r in runs]
+    stamped += [(s.get("created_at") or s.get("updated_at"), f"status {token(str(s.get('context') or '?'))}") for s in statuses]
+    return sorted(((age, label) for stamp, label in stamped if (age := age_seconds(stamp, now)) is not None), reverse=True)
+
+
 def classify_ci(runs: list[dict], statuses: list[dict], quotes: dict[int, str], pushed_at: object, now: float) -> CiState:
     failed = [r for r in runs if r.get("status") == "completed" and str(r.get("conclusion") or "").lower() not in PASSING_CONCLUSIONS]
     failed_statuses = [s for s in statuses if str(s.get("state") or "").lower() not in ("success", "pending")]
@@ -326,12 +332,13 @@ def classify_ci(runs: list[dict], statuses: list[dict], quotes: dict[int, str], 
     if failed:
         return CiState("billing_blocked", quotes[failed[0]["id"]])
     unfinished = [r for r in runs if r.get("status") != "completed"]
-    ages = [a for a in (age_seconds(r.get("started_at") or r.get("created_at"), now) for r in unfinished) if a is not None]
-    if ages and max(ages) > CI_UNSTARTED_SECONDS:
-        oldest = int(max(ages))
+    pending = [s for s in statuses if str(s.get("state") or "").lower() == "pending"]
+    held = pending_holds(unfinished, pending, now)
+    if held and held[0][0] > CI_UNSTARTED_SECONDS:
+        oldest = int(held[0][0])
         waited = f"{oldest // 3600} h" if oldest >= 3600 else f"{oldest // 60} min"
-        return CiState("queued_over_threshold", f"queued {waited}: runner offline or billing")
-    if unfinished or any(str(s.get("state") or "").lower() == "pending" for s in statuses):
+        return CiState("queued_over_threshold", f"queued {waited}: runner offline or billing; oldest pending is {held[0][1]}")
+    if unfinished or pending:
         return CiState("pending")
     if not runs and not statuses:
         silent = age_seconds(pushed_at, now)
