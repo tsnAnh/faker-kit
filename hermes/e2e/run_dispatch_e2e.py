@@ -101,11 +101,11 @@ def sha(letter: str) -> str:
 
 
 FAKE_GH = r'''
-import json, os, re, sys, urllib.parse
-from pathlib import Path
+import json, os, re, sys
 
-state_path = Path(os.environ["E2E_GH_STATE"])
-state = json.loads(state_path.read_text())
+state_path = os.environ["E2E_GH_STATE"]
+with open(state_path) as stored:
+    state = json.load(stored)
 root_state = state
 args = sys.argv[1:]
 with open(os.environ["E2E_GH_LOG"], "a") as log:
@@ -118,8 +118,9 @@ if state.get("gh_auth"):
 
 
 def save():
-    staged = state_path.with_name(f".{state_path.name}.{os.getpid()}")
-    staged.write_text(json.dumps(root_state))
+    staged = os.path.join(os.path.dirname(state_path), f".{os.path.basename(state_path)}.{os.getpid()}")
+    with open(staged, "w") as handle:
+        handle.write(json.dumps(root_state))
     os.replace(staged, state_path)
 
 
@@ -178,6 +179,7 @@ def pull_row(pull):
 
 
 if args[0] == "api":
+    import urllib.parse
     positional, fields, method = options(args[1:])
     split = urllib.parse.urlsplit(positional[0])
     route = split.path
@@ -373,6 +375,7 @@ elif args[:2] == ["issue", "close"]:
     save()
 elif args[:2] == ["repo", "clone"]:
     import subprocess
+    from pathlib import Path
     origin = Path(os.environ["E2E_ORIGIN"])
     if not (origin / ".git").exists():
         subprocess.run(["git", "init", "-q", "-b", "main", str(origin)], check=True)
