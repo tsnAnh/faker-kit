@@ -1755,7 +1755,7 @@ class Kit:
                     or fields.get("State") in CLOSED or not prs):
                 continue
             try:
-                report = read_summary(gh, card.slug, max(prs), lambda: self.acting_login(caller))
+                report = read_summary(gh, card.slug, max(prs), lambda: self.acting_login(caller), False)
                 if report["readable"]:
                     rows.append(settle_summary(tally, card, summary_of(report), dry_run))
                 else:

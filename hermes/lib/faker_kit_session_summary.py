@@ -86,7 +86,7 @@ def unreadable(unit: str | None, reason: str, number: int | None = None) -> dict
             "reason": reason, "result": UNREADABLE, "text": None, "whole": "", "body": "", "titles": [], "url": ""}
 
 
-def read_summary(gh: Gh, unit: str | None, number: int | None, machine_login: Callable[[], str]) -> dict:
+def read_summary(gh: Gh, unit: str | None, number: int | None, machine_login: Callable[[], str], with_checks: bool = True) -> dict:
     if number is None:
         return unreadable(unit, NO_PULL_REASON)
     pull = gh.pull(number)
@@ -95,7 +95,8 @@ def read_summary(gh: Gh, unit: str | None, number: int | None, machine_login: Ca
     found = pick(pull, gh.pages(f"repos/{gh.repo}/issues/{number}/comments"), machine_login())
     text = clean(found.text) if found.text else None
     titles = later_titles(gh.pages(f"repos/{gh.repo}/pulls/{number}/commits"), found.at) if found.text and found.at else []
-    report = {"unit": unit or unit_of(pull), "pr": number, "head": head, "state": state, "draft": bool(pull.get("draft")), "checks": check_result(gh.check_runs(head)) if head else None,
+    checks = check_result(gh.check_runs(head)) if head and with_checks else None
+    report = {"unit": unit or unit_of(pull), "pr": number, "head": head, "state": state, "draft": bool(pull.get("draft")), "checks": checks,
               "summary": wrap_untrusted(f"github:{gh.repo}#{number}:{found.source}", text) if text else None, "source": found.source, "readable": bool(text), "text": text,
               "whole": whole(found.text) if found.text else "", "body": whole(str(pull.get("body") or "")), "titles": titles, "url": str(pull.get("html_url") or "")}
     return report if text else {**report, "reason": found.reason, "result": UNREADABLE}
