@@ -3122,13 +3122,22 @@ class Kit:
         restarted = False
         if stale_events(events) and restart_allowed and self.restart_gateway() is None:
             events, restarted = self.probe_events(bot, repo, base_url, secret, True), True
-        after = self.job_state(bot)
+        after = self.resume_probe_paused(bot, before, self.job_state(bot))
         for _ in range(WAKE_POLLS - 1):
             if not before.get("readable") or self.wake_state(bot, events, before, after, expect_enabled)[0] != "unverifiable":
                 break
             self.sleep(PING_PAUSE_SECONDS)
-            after = self.job_state(bot)
+            after = self.resume_probe_paused(bot, before, self.job_state(bot))
         return events, self.hook_layers(bot, hooks, events, before, after, expect_enabled), restarted
+
+    def resume_probe_paused(self, bot: str, before: dict, after: dict) -> dict:
+        if not (before.get("readable") and after.get("readable")):
+            return after
+        active = {copy["id"] for found in before["copies"].values() for copy in found if copy["enabled"]}
+        stopped = [copy["id"] for found in after["copies"].values() for copy in found if not copy["enabled"] and copy["id"] in active]
+        for job_id in stopped:
+            self.tool(["hermes", "-p", bot, "cron", "resume", job_id], 60)
+        return self.job_state(bot) if stopped else after
 
     @staticmethod
     def hook_failures(layers: dict) -> list[str]:
