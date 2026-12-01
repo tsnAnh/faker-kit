@@ -47,6 +47,7 @@ FINGERPRINT = re.compile(r"\A[0-9a-f]{64}\Z")
 SHORT_STDERR = 500
 READY_QUIET = {"dry_run": False, "result": "unchanged", "marked": [], "failed": [], "lines": []}
 CONFLICTS_QUIET = {"dry_run": False, "open": [], "conflicts": []}
+ITEMS_QUIET = {"dry_run": False, "items": [], "skipped": [], "lines": []}
 RECONCILE_QUIET = {"mode": "apply", "read": 0, "entries": {"merged": [], "closed": [], "unchanged": [], "published": [], "unreadable": [], "refused": [],
                                                            "completion_pending": [], "stale_blocked": []}}
 
@@ -164,6 +165,7 @@ class Gates:
         self.program("loop-reconcile", json.dumps(RECONCILE_QUIET))
         self.program("loop-ready", json.dumps(READY_QUIET))
         self.program("session-conflicts", json.dumps(CONFLICTS_QUIET))
+        self.program("item-scan", json.dumps(ITEMS_QUIET))
 
     def calls(self) -> list[str]:
         log = self.fake / "calls.log"
@@ -291,7 +293,7 @@ class Gates:
         step("the babysit gate's first tick with a pull request open wakes the agent with the issues JSON and the status lines as its Script Output, after one faker-kit issues and one status",
              self.woke(first, NOT_RECORDED) and first.stdout.splitlines()[1:6] == ["faker-kit issues:", issues_json([]), "faker-kit status:", *STATUS]
              and first.stdout.splitlines()[6].startswith("Closing summaries to read: unit csv (#1, head aaaaaaa, ready)") and len(first.stdout.splitlines()) == 7
-             and self.calls() == ["issues", "loop reconcile", "loop ready", "session conflicts", "pickup status --no-job", "status", "news", "loop check", "loop show"], self.say(first))
+             and self.calls() == ["issues", "loop reconcile", "loop ready", "session conflicts", "item scan", "pickup status --no-job", "status", "news", "loop check", "loop show"], self.say(first))
         step("it stores the status fingerprint and the wake time as an owner-only file, with no temp file left beside it",
              set(stored) == {"fingerprint", "woke_at", "retries", "pulls", "asked", "units", "stuck"} and stored["asked"] == [f"csv|{'a' * 40}|ready"]
              and stored["retries"] == 0 and stored["stuck"] == []
@@ -559,6 +561,19 @@ class Gates:
         calls = self.calls()
         step("conflict gate: the action runs after loop reconcile and before the pickup and status reads on every tick",
              calls.index("loop reconcile") < calls.index("session conflicts") < calls.index("pickup status --no-job") < calls.index("status"), " ".join(calls[:6]))
+        step("review gate: item scan runs on every tick after the conflict follow-ups and before the pickup and status reads, so a webhook wake and the tick take the same path",
+             calls.index("session conflicts") < calls.index("item scan") < calls.index("pickup status --no-job"), " ".join(calls[:7]))
+        line = {"key": "new:faker-kit:shop:item-review-7-cr-1", "line": "PR #7 changes requested from alice (person), card t_6: new, steered session https://claude.ai/code/session_01E2Eabc"}
+        self.program("item-scan", json.dumps({**ITEMS_QUIET, "lines": [line]}))
+        loud = self.tick(BABYSIT)
+        again = self.tick(BABYSIT)
+        step("review gate: a new review item wakes the agent once with the gate's own line, and the same line on the next tick prints nothing",
+             wakes(loud.stdout) and f"faker-kit item scan: {line['line']}" in loud.stdout.splitlines() and self.silent(again), self.say(loud))
+        self.program("item-scan", "", 1, "boom")
+        broken = self.tick(BABYSIT)
+        step("review gate: a scan that cannot run prints one line saying so and the rest of the tick still ran",
+             wakes(broken.stdout) and "faker-kit item scan could not read the review feedback" in broken.stdout and "faker-kit status:" in broken.stdout, self.say(broken))
+        self.program("item-scan", json.dumps(ITEMS_QUIET))
         self.reset()
 
     def card_events(self) -> None:
@@ -1119,6 +1134,20 @@ class Gates:
         step("a settled receipt on the next event wake marks the note sent and nothing stays pending",
              settled[-1]["settled"] is True and settled[-1]["output"] == "Chief news: unit csv-two pull request #3 https://github.com/acme/shop/pull/3 opened.\n"
              and self.news_state()["pending"] == [] and "3|opened|" in self.news_state()["sent"], json.dumps(self.news_state()))
+        item = {"key": "faker-kit:shop:item-review-4-cr-1", "class": "changes_requested", "reviewer": "alice", "why": "a person requested changes"}
+        fourth = {**row, "number": 4, "url": "https://github.com/acme/shop/pull/4", "unit": "csv-three", "items": [item]}
+        self.program("news", json.dumps({"tracked": [fourth]}))
+        self.tick(BABYSIT)
+        before = len(self.deliveries())
+        text = self.deliveries()[-1]["output"]
+        self.tick(BABYSIT)
+        self.program("news", json.dumps({"tracked": [{**fourth, "items": [{**item, "why": "open for over 24 hours"}]}]}))
+        self.tick(BABYSIT)
+        step("chief news: an open review item that a person's requested changes made urgent reaches the chief once, with the reviewer and the reason, "
+             "and neither the next tick nor the 24-hour reason says it again",
+             text == ("Chief news: unit csv-three pull request #4 https://github.com/acme/shop/pull/4 opened.\nChief news: unit csv-three pull request #4 "
+                      "https://github.com/acme/shop/pull/4 has an open review item (changes_requested from alice): a person requested changes.\n")
+             and len(self.deliveries()) == before and "4|review|faker-kit:shop:item-review-4-cr-1" in self.news_state()["sent"], text[:300])
         self.reset_news()
         self.reset()
 

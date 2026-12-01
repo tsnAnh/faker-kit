@@ -52,6 +52,7 @@
   "refresh-claude": 22.0,
   "requirements-packet": 8.0,
   "requirements-packet-rules": 8.0,
+  "review-items": 20.0,
   "routing": 12.0,
   "runner": 10.0,
   "session-conflicts": 10.0,
