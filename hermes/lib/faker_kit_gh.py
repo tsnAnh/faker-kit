@@ -129,7 +129,8 @@ def fix_git_protocol(run: Runner) -> str | None:
     try:
         run(["config", "set", "-h", GIT_HOST, "git_protocol", "https"])
     except Refused as err:
-        raise Refused(f"gh git protocol for {GIT_HOST} is {scrub(current)} and could not be set to https: {scrub(str(err).partition('failed:')[2])}") from None
+        raise Refused(f"gh git protocol for {GIT_HOST} is {scrub(current)} and could not be set to https: {scrub(str(err).partition('failed:')[2])}; "
+                      f"run gh config set -h {GIT_HOST} git_protocol https") from None
     return f"{scrub(current)} -> https"
 
 

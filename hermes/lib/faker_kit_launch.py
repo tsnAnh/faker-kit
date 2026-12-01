@@ -42,6 +42,9 @@ class Checks:
             self.problems.append(str(err))
             return None
 
+    def note(self, text: str) -> None:
+        self.notice = f"{self.notice}; {text}" if self.notice else text
+
     def report(self) -> dict[str, object]:
         report: dict[str, object] = {"check": True, "ok": not self.problems, "problems": self.problems, "started": False}
         if self.notice:
