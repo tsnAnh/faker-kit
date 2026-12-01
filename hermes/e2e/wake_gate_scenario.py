@@ -348,6 +348,7 @@ class Gates:
              self.woke(skewed, HEARTBEAT_REASON) and self.state(BABYSIT)["woke_at"] < time.time() + MARGIN, self.say(skewed))
         self.quiet_without_pulls()
         self.unlabeled_pulls()
+        self.ticking_blocker()
         self.failed_runs(changed)
         self.damaged_state()
         self.failing_commands()
@@ -392,6 +393,26 @@ class Gates:
 
     def served_last(self) -> str:
         return (self.fake / "status.out").read_text().splitlines()[-1]
+
+    def ticking_blocker(self) -> None:
+        step = self.run.step
+        self.reset()
+        self.set_last_run(None)
+
+        def blocked(minutes: int, unit: str) -> str:
+            return f"#7 | by erin | ready | labeled | mergeable | updated 2026-11-10T06:00:00Z | head {'e' * 40} | blocked: CI never started: no check run {minutes} min after the push{unit}"
+
+        self.serve([blocked(88038, "")])
+        first = self.tick(BABYSIT)
+        self.serve([blocked(88039, "")])
+        later = self.tick(BABYSIT)
+        step("a blocked line whose elapsed minutes moved since the last tick is the same blocker: it stays quiet instead of waking the agent every minute",
+             self.woke(first, NOT_RECORDED) and self.silent(later), self.say(later))
+        self.serve([blocked(88040, "; queued 3 h")])
+        different = self.tick(BABYSIT)
+        step("a blocked line whose reason changed still wakes the agent when only its elapsed time differs elsewhere in the line",
+             self.woke(different, CHANGED), self.say(different))
+        self.reset()
 
     def unlabeled_pulls(self) -> None:
         step = self.run.step
