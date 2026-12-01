@@ -988,8 +988,33 @@ def curl_problem(args: list[str]) -> str | None:
     return github_write_problem(method, path)
 
 
+HERMES_VALUE_OPTIONS = ("-m", "--model", "--provider", "--reasoning", "-t", "--toolsets", "-r", "--resume", "-s", "--skills", "--usage-file", "--in", "--cpu-profile")
+HERMES_PROFILE_OPTIONS = ("-p", "--profile")
+HERMES_ONESHOT_OPTIONS = ("-z", "--oneshot")
+NESTED_BOT_RUN = (
+    "it runs another bot's agent turn as a local process inside this shell, which starves the gateway and every other bot; "
+    "reach a bot with message_agent and run a unit of work as a cloud session with faker-kit launch"
+)
+
+
+def nested_bot_run(args: list[str]) -> str | None:
+    profile, oneshot, i = None, False, 0
+    while i < len(args):
+        name, eq, value = args[i].partition("=")
+        if not name.startswith("-"):
+            break
+        if name in HERMES_PROFILE_OPTIONS:
+            profile = value if eq else (args[i + 1] if i + 1 < len(args) else None)
+        oneshot = oneshot or name in HERMES_ONESHOT_OPTIONS
+        i += 1 if eq or not (name in HERMES_PROFILE_OPTIONS or name in HERMES_ONESHOT_OPTIONS or name in HERMES_VALUE_OPTIONS) else 2
+    runs_agent = oneshot or args[i:i + 1] == ["chat"]
+    return NESTED_BOT_RUN if runs_agent and profile not in (None, "default") else None
+
+
 def command_problem(words: list[str]) -> str | None:
     program = words[0]
+    if program == "hermes":
+        return nested_bot_run(words[1:])
     if program == "gh" and words[1:2] == ["api"]:
         return gh_api_problem(words[2:])
     if program == "curl":
