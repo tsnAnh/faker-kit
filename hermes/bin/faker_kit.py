@@ -1368,14 +1368,13 @@ class Kit:
         for project, repo in sorted(self.role_repos(caller).items()):
             gh = Gh(self.home, caller.name, repo, self.run)
             try:
-                closed = json.loads(gh.page(f"repos/{repo}/pulls?state=closed&sort=updated&direction=desc&per_page=100")[0])
-                pulls = [*(closed if isinstance(closed, list) else []), *gh.open_pulls()]
+                pulls = [*gh.pages(f"repos/{repo}/pulls", {"state": "closed", "sort": "updated", "direction": "desc"}), *gh.open_pulls()]
             except (Refused, ValueError):
                 continue
             for pull in pulls:
-                unit = unit_of(pull) if isinstance(pull, dict) and isinstance(pull.get("number"), int) else None
+                unit = unit_of(pull) if isinstance(pull.get("number"), int) else None
                 state = "merged" if pull.get("merged_at") else pull.get("state") if pull.get("state") == "open" else None
-                if unit and state and not from_fork(pull, repo):
+                if unit and state and not from_fork(pull, repo) and (state == "open" or label_state(pull) == "labeled"):
                     found.setdefault((project, unit), {"merged": set(), "open": set()})[state].add(int(pull["number"]))
         return found
 

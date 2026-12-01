@@ -369,6 +369,13 @@ class Gates:
         retouched = self.tick(BABYSIT)
         step("a blocked pull request whose updated time moved is a changed blocker and wakes the agent",
              self.woke(retouched, CHANGED) and shown(retouched)[4:] == [touched_blocker], self.say(retouched))
+        silent = touched_blocker.replace("blocked: a person requested changes", "blocked: CI never started: no check run 61 min after the push")
+        self.serve([newer, STATUS[1], silent])
+        assert self.woke(self.tick(BABYSIT), CHANGED)
+        self.serve([newer, STATUS[1], silent.replace("61 min", "62 min")])
+        counted = self.tick(BABYSIT)
+        step("a blocked line whose only difference is its elapsed-minutes counter is the same signal and stays quiet, so a blocker the gate already told is not told again each minute",
+             self.silent(counted), self.say(counted))
         self.serve([newer, STATUS[1], touched_blocker.replace("2026-11-10T07:00:00Z", "2026-11-10T08:00:00Z").replace("blocked: a person requested changes", "ready to merge")])
         unblocked = self.tick(BABYSIT)
         step("a blocker that clears is a changed pull request and wakes the agent with its new line",

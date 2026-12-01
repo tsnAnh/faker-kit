@@ -141,6 +141,12 @@ def finished_units_scenario(run: Run) -> None:
     run.step("finished units 3: a cloud unit with a merged pull request and a lapsed claim settles to done, and one with an open pull request is claimed again, in one reconcile",
              card("cloud-merged")["status"] == "done" and card("cloud-open")["status"] == "running" and len(live_runs("cloud-open")) == 1
              and any(c.get("unit") == "cloud-open" and c.get("claim") == "claimed" for c in reconciled.get("claims", [])), json.dumps(reconciled.get("claims"))[:300])
+    assert project("loop", "unit", "unlabeled-merged", "--title", "Visitors get an unlabeled change")[0] == 0
+    run.update_gh(lambda state: state["pulls"].append({**run.pull(971, head_of(971)), "body": "Unit: unlabeled-merged\n\nchange", "labels": [], "state": "closed",
+                                                     "merged_at": MERGED, "merge_commit_sha": commit_of(971)}))
+    assert project("loop", "reconcile")[0] == 0
+    run.step("finished units 3: a merged pull request that carries no faker-kit label never completes a unit card by its Unit line, and the card stays ready with nothing recorded",
+             card("unlabeled-merged")["status"] == "ready" and field("unlabeled-merged", "PRs") == "" and field("unlabeled-merged", "State") != "merged", card("unlabeled-merged")["status"])
     assert chief("pickup", "on")[0] == 0
     picked = gates.tick("faker-kit-babysit-gate.py", BOT)
     run.step("finished units 3: with pickup on, no finished unit is offered for pickup or relaunched",
@@ -184,5 +190,5 @@ def finished_units_scenario(run: Run) -> None:
     run.step("finished units 5: loop check prints a count per cause (done not closed, stale, waiting on cap, waiting on dependency, truly idle), each with its card refs and the fix; "
              "the cap shows only while pickup's free slots are 0",
              sorted(loose) == sorted(CAUSES) and all({"count", "cards", "fix"} <= set(loose[c]) for c in CAUSES) and loose["stale"]["count"] == 1 and loose["stale"]["cards"]
-             and loose["waiting_on_dependency"]["count"] == 1 and loose["waiting_on_cap"]["count"] == 0 and loose["truly_idle"]["count"] == 2
-             and tight["waiting_on_cap"]["count"] == 1 and tight["truly_idle"]["count"] == 1 and owner_view["done_not_closed"]["count"] == 1, counts)
+             and loose["waiting_on_dependency"]["count"] == 1 and loose["waiting_on_cap"]["count"] == 0 and loose["truly_idle"]["count"] == 3
+             and tight["waiting_on_cap"]["count"] == 1 and tight["truly_idle"]["count"] == 2 and owner_view["done_not_closed"]["count"] == 1, counts)
