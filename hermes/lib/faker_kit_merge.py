@@ -352,7 +352,7 @@ def decide(pr: int, head: str, evidence: Evidence, repo: str, default: str, owne
     if problem:
         return Verdict("refuse", problem, pending=only_pending)
     if requested_changes(evidence.reviews):
-        return Verdict("refuse", "a reviewer requested changes; the author or the reviewer must resolve it (the owner can still merge it with faker-kit merge --pr N --owner-approved)")
+        return Verdict("refuse", "a reviewer requested changes; the author or the reviewer must resolve it: the reviewer approves or dismisses the review on GitHub, then run the merge again (--owner-approved does not override a person's requested changes)")
     return Verdict("merge", "every gate passed" if not bypassed else "owner-approved over " + "; ".join(bypassed), bypassed)
 
 

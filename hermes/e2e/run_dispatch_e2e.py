@@ -2027,7 +2027,7 @@ def owner_reviews_scenario(run: Run) -> None:
         bed.reviews(review("claude[bot]", "APPROVED", head, "Fine.\n\nRisk: low"), review("reviewer", "CHANGES_REQUESTED", head, "No.", kind="User"))
         refused_plain = run.merge(1)
         run.step("plain merge is stopped by a person's changes requested beside claude[bot]'s approval",
-                 bed.refused(refused_plain, "requested changes") and "faker-kit merge --pr N --owner-approved" in refused_plain[2], refused_plain[2].strip())
+                 bed.refused(refused_plain, "requested changes") and "approves or dismisses the review on GitHub" in refused_plain[2], refused_plain[2].strip())
 
 
 def action_of(verdict: dict | None) -> str:
