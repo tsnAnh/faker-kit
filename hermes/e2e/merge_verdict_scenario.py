@@ -152,13 +152,22 @@ def merge_verdict_scenario(run: Run, open_gates: Callable[[Run, int, str], None]
     close(812)
 
     head = open_pr(813)
-    gh(lambda state: state["check_runs"].__setitem__(head, [check("check", 20100), check("review", 10100, "", "in_progress", started_at=ago(31 * 60))]))
+    gh(lambda state: state["check_runs"].__setitem__(head, [check("check", 20100), check("review", 10100, "", "queued", created_at=ago(31 * 60))]))
     result = waited(813)
-    run.step("merge gate 19: a review-workflow check run in progress for 31 minutes blocks the merge naming the check, and --wait stops at once",
-             refused(result, "CI queued over threshold", 813) and "check review" in result[2] and not run.sleeps, result[2].strip())
-    gh(lambda state: state["check_runs"].__setitem__(head, [check("check", 20100), check("review", 10100, "", "in_progress", started_at=ago(5 * 60))]))
+    run.step("merge gate 19: a check run that never started, queued for 31 minutes, blocks the merge with the queued wording naming the check, and --wait stops at once",
+             refused(result, "CI queued over threshold: queued 31 min: runner offline or billing", 813) and "check review" in result[2] and not run.sleeps, result[2].strip())
+    gh(lambda state: state["check_runs"].__setitem__(head, [check("check", 20100), check("review", 10100, "", "queued", created_at=ago(5 * 60))]))
     result = merge(813)
-    run.step("merge gate 20: the same check run in progress for 5 minutes is a wait, not a block", refused(result, "1 pending", 813) and "CI queued" not in result[2], result[2].strip())
+    run.step("merge gate 20: the same queued check run for 5 minutes is a wait, not a block", refused(result, "1 pending", 813) and "CI queued" not in result[2], result[2].strip())
+    gh(lambda state: state["check_runs"].__setitem__(head, [check("check", 20100), check("ios", 10100, "", "in_progress", started_at=ago(45 * 60))]))
+    result = merge(813)
+    run.step("merge gate 21: a check run in progress for 45 minutes is a wait, not a block, and never reads as queued",
+             refused(result, "1 pending", 813) and "CI queued" not in result[2] and "runner offline" not in result[2] and "past its time limit" not in result[2], result[2].strip())
+    gh(lambda state: state["check_runs"].__setitem__(head, [check("check", 20100), check("ios", 10100, "", "in_progress", started_at=ago(361 * 60))]))
+    result = waited(813)
+    run.step("merge gate 22: a check run in progress past the 360 minute job limit blocks the merge saying it has been running past its time limit, and --wait stops at once",
+             refused(result, "CI running over limit: check ios has been running for 6 h, past its time limit", 813) and "runner offline" not in result[2]
+             and "queued" not in result[2] and not run.sleeps, result[2].strip())
     close(813)
 
     head = open_pr(805, files=(IOS_FILE, "README.md"))

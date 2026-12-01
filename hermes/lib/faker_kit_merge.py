@@ -21,7 +21,8 @@ BASE_CHANGE_EVENTS = ("base_ref_changed", "automatic_base_change_succeeded", "au
 PASSING_CONCLUSIONS = ("success", "neutral", "skipped")
 CI_UNSTARTED_SECONDS = 30 * 60
 CI_STARTUP_SECONDS = 15
-CI_STUCK_KINDS = ("billing_blocked", "never_started", "queued_over_threshold")
+CI_RUN_LIMIT_SECONDS = 360 * 60
+CI_STUCK_KINDS = ("billing_blocked", "never_started", "queued_over_threshold", "running_over_limit")
 STARTUP_FAILURE = re.compile(r"not started because|payments? (?:have )?failed|spending limit|billing", re.I)
 QUOTE_CHARS = 160
 REVIEW_STATES = ("APPROVED", "CHANGES_REQUESTED", "DISMISSED", "COMMENTED")
@@ -317,10 +318,20 @@ def startup_quote(notes: list[dict]) -> str | None:
     return None
 
 
-def pending_holds(runs: list[dict], statuses: list[dict], now: float) -> list[tuple[float, str]]:
-    stamped = [(r.get("started_at") or r.get("created_at"), f"check {token(str(r.get('name') or '?'))}") for r in runs]
-    stamped += [(s.get("created_at") or s.get("updated_at"), f"status {token(str(s.get('context') or '?'))}") for s in statuses]
-    return sorted(((age, label) for stamp, label in stamped if (age := age_seconds(stamp, now)) is not None), reverse=True)
+def stuck_holds(runs: list[dict], statuses: list[dict], now: float) -> list[tuple[float, str, bool]]:
+    held = [(r.get("started_at") or r.get("created_at"), f"check {token(str(r.get('name') or '?'))}", r.get("status") == "in_progress") for r in runs]
+    held += [(s.get("created_at") or s.get("updated_at"), f"status {token(str(s.get('context') or '?'))}", False) for s in statuses]
+    over = []
+    for stamp, label, running in held:
+        age = age_seconds(stamp, now)
+        if age is not None and age > (CI_RUN_LIMIT_SECONDS if running else CI_UNSTARTED_SECONDS):
+            over.append((age, label, running))
+    return sorted(over, reverse=True)
+
+
+def duration(seconds: float) -> str:
+    whole = int(seconds)
+    return f"{whole // 3600} h" if whole >= 3600 else f"{whole // 60} min"
 
 
 def classify_ci(runs: list[dict], statuses: list[dict], quotes: dict[int, str], pushed_at: object, now: float) -> CiState:
@@ -333,11 +344,12 @@ def classify_ci(runs: list[dict], statuses: list[dict], quotes: dict[int, str], 
         return CiState("billing_blocked", quotes[failed[0]["id"]])
     unfinished = [r for r in runs if r.get("status") != "completed"]
     pending = [s for s in statuses if str(s.get("state") or "").lower() == "pending"]
-    held = pending_holds(unfinished, pending, now)
-    if held and held[0][0] > CI_UNSTARTED_SECONDS:
-        oldest = int(held[0][0])
-        waited = f"{oldest // 3600} h" if oldest >= 3600 else f"{oldest // 60} min"
-        return CiState("queued_over_threshold", f"queued {waited}: runner offline or billing; oldest pending is {held[0][1]}")
+    over = stuck_holds(unfinished, pending, now)
+    if over:
+        age, label, running = over[0]
+        if running:
+            return CiState("running_over_limit", f"{label} has been running for {duration(age)}, past its time limit")
+        return CiState("queued_over_threshold", f"queued {duration(age)}: runner offline or billing; oldest pending is {label}")
     if unfinished or pending:
         return CiState("pending")
     if not runs and not statuses:
