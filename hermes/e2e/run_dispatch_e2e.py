@@ -210,14 +210,15 @@ if args[0] == "api":
         if pull.get("draft"):
             fail("gh: Pull Request is still a draft (HTTP 405)")
         state["put_attempts"] = state.get("put_attempts", 0) + 1
+        if state.get("on_put_read"):
+            seen = state["on_put_read"]
+            state.setdefault("put_saw", []).append(open(seen).read() if os.path.exists(seen) else None)
         if state.get("put_mode") == "reject":
             save()
             fail("gh: Pull Request is not mergeable (HTTP 405)")
         pull["state"], pull["merged_at"], pull["merge_commit_sha"] = "closed", "2026-10-20T00:00:00Z", f"{number:040x}"
         state["merges"].append({"pr": number, "sha": fields["sha"], "method": fields["merge_method"]})
         save()
-        if state.get("on_put_write"):
-            open(state["on_put_write"]["path"], "w").write(state["on_put_write"]["text"])
         if state.get("put_mode") == "lost":
             fail("gh: Bad Gateway (HTTP 502)")
         print(json.dumps({"merged": True}))

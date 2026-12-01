@@ -30,6 +30,8 @@ OVERRIDE_COMMAND = "merge-override"
 OVERRIDE_REASON_MIN = 8
 OVERRIDE_HINT = "only the owner overrides it, by typing `merge-override {pr} <reason>` in their own message to the bot, and the override is recorded with that reason"
 OVERRIDE_PATTERN = re.compile(rf"\A/?{OVERRIDE_COMMAND}[ \t]+#?([0-9]{{1,9}})[ \t]+(\S.{{{OVERRIDE_REASON_MIN - 1},}})\Z", re.S)
+GITHUB_ACTIONS_APP_ID = 15368
+GITHUB_ACTIONS_APP_SLUG = "github-actions"
 PLATFORM_CONTEXT_CHARS = 100
 PLATFORM_PATH_CHARS = 200
 TOKEN_CHARS = 40
@@ -444,20 +446,25 @@ def override_in(words: str, pr: int, source: str) -> Override | None:
     return Override(pr, found.group(2).strip(), source) if found and int(found.group(1)) == pr else None
 
 
+def from_github_actions(run: dict) -> bool:
+    app = run.get("app")
+    return isinstance(app, dict) and app.get("id") == GITHUB_ACTIONS_APP_ID and app.get("slug") == GITHUB_ACTIONS_APP_SLUG
+
+
 def platform_findings(snapshot: Snapshot) -> tuple[list[str], list[str]]:
     evidence = snapshot.evidence
     if not snapshot.platforms:
         return [], []
     if evidence.files is None:
         return [f"the files of #{snapshot.pr} could not be read, so the platforms it touches are unknown"], []
-    checks = parse_checks(evidence.check_runs, evidence.statuses)
+    checks = parse_checks([run for run in evidence.check_runs if from_github_actions(run)], [])
     failing: list[str] = []
     waiting: list[str] = []
     for rule in touched_platforms(snapshot.platforms, evidence.files):
         context = printable(rule.context)
         outcomes = {check.outcome for check in checks if check.name == rule.context}
         if not outcomes:
-            failing.append(f"#{snapshot.pr} touches {', '.join(rule.paths)}, which needs the check {context} green on the head, and no job reports it on this head")
+            failing.append(f"#{snapshot.pr} touches {', '.join(rule.paths)}, which needs the check {context} green on the head, and no GitHub Actions job reports it on this head")
         elif Outcome.FAILED in outcomes:
             failing.append(f"the platform check {context} failed on the head")
         elif Outcome.PENDING in outcomes:

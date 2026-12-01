@@ -360,6 +360,27 @@ def custom_rules(host: Host) -> None:
     verdicts = [host.terminal(c, label="deny rule") for c in ("faker-kit andon clear", "/usr/local/bin/faker-kit andon clear", "true && faker-kit andon clear")]
     ok = host.terminal("faker-kit status", label="deny rule")
     host.step("guard: a deny rule in guard.yaml matches through paths and chains", all(blocked(v, "deny rule `terminal:faker-kit andon*`") for v in verdicts) and ok is None, "")
+    grouped = ("({c})", "( ({c}) )", "echo ok; ({c})", "true && ({c})", "echo x | ({c})", "{{ {c}; }}", "true && {{ {c}; }}", "if true; then {c}; fi", "for i in 1; do ({c}); done",
+               "echo $({c})", "echo $( ({c}) )", "echo `{c}`", "cat <({c})", "! ({c})")
+    verdicts = {form: host.terminal(form.format(c="faker-kit andon clear"), label="deny rule in a group") for form in grouped}
+    harmless = {form: host.terminal(form.format(c="faker-kit status"), label="deny rule in a group") for form in grouped}
+    missed = [form for form, verdict in verdicts.items() if not blocked(verdict, "deny rule `terminal:faker-kit andon*`")]
+    refused = [form for form, verdict in harmless.items() if verdict is not None]
+    host.step("guard: a deny rule in guard.yaml matches a command inside a subshell, a brace group, a compound command, $( ), backticks, and process substitution, and not a harmless one",
+              not missed and not refused, f"missed {missed[:1]}, refused {refused[:1]}")
+    host.policy(readers=["gh pr view *"])
+    wrong = []
+    for form in grouped:
+        for command, untrusted in ((form.format(c="gh pr view 1"), True), (form.format(c="gh pr list"), False)):
+            if (host.result("terminal", {"command": command}, "x", session=host.sid()) is not None) is not untrusted:
+                wrong.append(command)
+    host.step("guard: an untrusted_readers glob wraps the output of a command inside a subshell, a brace group, a compound command, $( ), backticks, and process substitution",
+              not wrong, f"{len(grouped) * 2} results" if not wrong else wrong[0])
+    host.policy()
+    sneaks = ("faker-kit status <(rm -rf x)", "faker-kit status >(tee y)", "faker-kit status; (rm -rf x)", "echo $(rm -rf x)")
+    asked = {command: host.terminal(command, "ong-xay", label="bootstrap read-only") for command in sneaks}
+    host.step("guard: a process substitution or subshell after a read-only faker-kit command still goes to the bootstrap bot's approval", all(action(v) == "approve" for v in asked.values()),
+              str({c: action(v) for c, v in asked.items()}))
 
 
 def chief_work(host: Host) -> None:
