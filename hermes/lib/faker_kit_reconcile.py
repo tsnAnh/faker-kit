@@ -11,6 +11,7 @@ from faker_kit_cards import CardLoop, Merged, bound_pr_url, complete_card, compl
 from faker_kit_gh import Refused, scrub
 from faker_kit_kanban import Card, Kanban, KanbanError
 from faker_kit_loop import CLOSED, DEFAULT_OUTCOME, Loop
+from faker_kit_merge_request import MERGED_BY_GITHUB
 from faker_kit_passes import Budget, Checkpoint, Reach
 from faker_kit_refusals import Refusals
 from faker_kit_text import refresh
@@ -474,6 +475,8 @@ def mark_unit(kanban: Kanban, card: Card, state: str, pr: int | None, now: float
         changes: dict[str, str | None] = {"State": state, "PRs": ",".join(str(p) for p in prs) or None, **(extra or {})}
         if moved:
             changes["Updated"] = str(float(now))
+        if state == "merged" and "Merged-by" not in header.fields:
+            changes["Merged-by"] = MERGED_BY_GITHUB
         kanban.edit_body_if_changed(card.id, refresh(header.with_fields(changes), card.title, repo), header)
     if state == "abandoned":
         kanban.archive(card.id)

@@ -231,6 +231,9 @@ class Gh:
         rows = self.pages(f"repos/{self.repo}/pulls/{int(number)}/files")
         return [str(row[key]) for row in rows for key in ("filename", "previous_filename") if row.get(key)]
 
+    def pull_file_rows(self, number: int) -> list[dict]:
+        return self.pages(f"repos/{self.repo}/pulls/{int(number)}/files")
+
     def commit(self, sha: str) -> dict:
         return self.json(f"repos/{self.repo}/commits/{sha}")
 

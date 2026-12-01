@@ -151,15 +151,11 @@ def collapse(lines: list[str]) -> list[str]:
     return list(kept.values())
 
 
-ELAPSED = re.compile(r"\b\d+ (min|h)\b")
-
-
-def steady(text: str) -> str:
-    return ELAPSED.sub(r"N \1", text)
+ELAPSED = re.compile(r"\b\d+ (?:min|h)\b")
 
 
 def digest_of(text: str) -> str:
-    return hashlib.sha256(steady(text).encode()).hexdigest()
+    return hashlib.sha256(ELAPSED.sub("elapsed", text).encode()).hexdigest()
 
 
 def stable_line(fields: list[str]) -> str:
@@ -282,7 +278,7 @@ def write_state(path: Path, state: GateState) -> None:
 
 
 def fingerprint(lines: list[str]) -> str:
-    return hashlib.sha256(steady("\n".join(lines)).encode()).hexdigest()
+    return digest_of("\n".join(lines))
 
 
 def failed_run_reason(job: str, since: float) -> str | None:
