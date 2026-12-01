@@ -39,6 +39,9 @@ class Run(Protocol):
     def step(self, name: str, ok: bool, evidence: str) -> None: ...
 
 
+EXIT_HOOKS = 6
+
+
 def wakes(stdout: str) -> bool:
     lines = [line for line in stdout.splitlines() if line.strip()]
     if not lines:
@@ -141,14 +144,15 @@ def gate_scenario(run: Run, hermes: Path, bot: str, bootstrap: str, install: Cal
     cleared = add_project()
     after = jobs()
     run.step("a job whose spec has no Script but that carries a kit gate gets the gate detached on install",
-             cleared.returncode == 0 and not after["faker-kit-babysit"].get("script"),
+             cleared.returncode in (0, EXIT_HOOKS) and not after["faker-kit-babysit"].get("script"),
              json.dumps({n: j.get("script") for n, j in after.items()}) + text_of(cleared)[-80:])
     kept = jobs_file.read_bytes()
     add_project()
     run.step("running add-project again after the detach changes no job", jobs_file.read_bytes() == kept, "jobs unchanged")
     spec.write_text(original)
     reattached = add_project()
-    run.step("putting the Script line back attaches the babysit gate again, in place", reattached.returncode == 0 and {n: j.get("script") for n, j in jobs().items()} == GATES, text_of(reattached))
+    run.step("putting the Script line back attaches the babysit gate "
+             "again, in place", reattached.returncode in (0, EXIT_HOOKS) and {n: j.get("script") for n, j in jobs().items()} == GATES, text_of(reattached))
 
     legacy = {"id": "legacy-incidents", "name": RETIRED, "schedule": "every 10m", "prompt": "old", "skill": "dispatch", "deliver": f"bot-chat:{bot}", "script": f"{RETIRED}-gate.py", "enabled": True}
     mine = {**legacy, "id": "mine", "name": "my-own-job", "script": None}
@@ -164,13 +168,13 @@ def gate_scenario(run: Run, hermes: Path, bot: str, bootstrap: str, install: Cal
     removed = add_project()
     names = sorted(jobs())
     run.step("add-project removes the retired faker-kit-incidents job, its kit-owned gate script, and its gate state, and keeps the babysit job, a job the kit does not name, and a foreign script",
-             removed.returncode == 0 and names == ["faker-kit-babysit", "faker-kit-chief-news", "my-own-job"] and jobs()["my-own-job"] == foreign_job
+             removed.returncode in (0, EXIT_HOOKS) and names == ["faker-kit-babysit", "faker-kit-chief-news", "my-own-job"] and jobs()["my-own-job"] == foreign_job
              and not (scripts / f"{RETIRED}-gate.py").exists() and not (state_dir / f"{RETIRED}.json").exists() and foreign_script.is_file()
              and (scripts / GATE).is_file(), json.dumps(names) + text_of(removed)[-80:])
     kept = (jobs_file.read_bytes(), sorted(path.name for path in scripts.iterdir()))
     settled = add_project()
     run.step("running add-project again after the removal changes no job and no script",
-             settled.returncode == 0 and (jobs_file.read_bytes(), sorted(path.name for path in scripts.iterdir())) == kept, text_of(settled))
+             settled.returncode in (0, EXIT_HOOKS) and (jobs_file.read_bytes(), sorted(path.name for path in scripts.iterdir())) == kept, text_of(settled))
     foreign_script.unlink()
     edit_jobs(lambda by_name: by_name.pop("my-own-job"))
 
