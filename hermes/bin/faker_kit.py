@@ -202,6 +202,8 @@ from faker_kit_merge_request import (
 from faker_kit_merge_request import (
     CLOSED as REQUEST_CLOSED,
 )
+from faker_kit_metrics import Options as MetricsOptions
+from faker_kit_metrics import metrics_summary, parse_moment, run_metrics
 from faker_kit_migrate import chief_parts, migrate_chief, migrate_project, read_units
 from faker_kit_packet import PacketError, answered, owner_decisions_line, parse_packet, with_answer
 from faker_kit_passes import CLAIMS_SHARE, Budget, Checkpoint
@@ -277,6 +279,7 @@ ROLE_COMMANDS = {
 }
 HOST_BOT_ROLES = ("chief", "project")
 OWNER_ONLY = {"install", "runner", "projects", "host"}
+OWNER_SHELL_ONLY = OWNER_ONLY | {"metrics"}
 SECRET_COMMANDS = {"install", "projects", "host"}
 HOST_LOCK = "host-update.lock"
 HOST_ACTIONS = ("status", "update", "reload", "rotate")
@@ -3249,6 +3252,19 @@ def parser() -> argparse.ArgumentParser:
     cmd.add_argument("--heartbeat-every")
     cmd.add_argument("--check", action="store_true")
     cmd.add_argument("--json", action="store_true")
+    cmd = sub.add_parser("metrics", description="Measure delegation outcomes over a window from GitHub and, when the Pi's records are reachable, from the chief's and project bots' state. "
+                         "Prints a short summary, or with --json one versioned document (schema faker-kit-metrics/1). Read-only; the owner's shell only")
+    cmd.add_argument("--since", help="window start, an ISO date or time (default: --days before --until)")
+    cmd.add_argument("--until", help="window end, exclusive, an ISO date or time (default: now)")
+    cmd.add_argument("--days", type=float, default=30.0, help="window length when --since is not given (default 30)")
+    cmd.add_argument("--repos", default="", help="comma-separated OWNER/REPO added to the machine's projects")
+    cmd.add_argument("--only-repos", action="store_true", help="measure only the repositories named by --repos")
+    cmd.add_argument("--pi", default="auto", help="where the Pi records are: auto (this machine when it has a kit), local, none, or USER@HOST to read them over ssh (default auto)")
+    cmd.add_argument("--pi-days", type=float, default=14.0, help="days of chat records to read (default 14)")
+    cmd.add_argument("--reference", type=Path, help="a faker-kit-metrics-reference/1 file; the report then lists each value that is outside its tolerance")
+    cmd.add_argument("--platform-rules", type=Path, help="JSON {OWNER/REPO: [{platform, paths, build, test}]} replacing the built-in platform test rules")
+    cmd.add_argument("--out", type=Path, help="also write the JSON document to this file")
+    cmd.add_argument("--json", action="store_true", help="print the JSON document instead of the summary")
     cmd = sub.add_parser("status")
     cmd.add_argument("--all", action="store_true")
     cmd = sub.add_parser("launch")
@@ -3357,19 +3373,32 @@ def run_runner(args: argparse.Namespace) -> object:
     return up(args.config, Services(Path.home(), platform.system()), sys.executable, str(Path(__file__).resolve()))
 
 
+def metrics_command(args: argparse.Namespace, kit: Kit) -> object:
+    until = parse_moment(args.until) if args.until else kit.now()
+    since = parse_moment(args.since) if args.since else until - args.days * 86400
+    options = MetricsOptions(since, until, tuple(r for r in args.repos.split(",") if r), args.only_repos, args.pi, args.pi_days, args.reference, args.platform_rules)
+    report = run_metrics(options, run=kit.run, tool=kit.tool, sleep=kit.sleep, now=kit.now, policy_repos=lambda: kit.policy().all_repos(), local_home=kit.root,
+                         progress=lambda line: print(f"faker-kit metrics: {line}", file=sys.stderr, flush=True))
+    if args.out:
+        kit.write_private(args.out, json.dumps(report, indent=2, sort_keys=True) + "\n")
+    return report if args.json else metrics_summary(report)
+
+
 def run_command(args: argparse.Namespace, kit: Kit, who: str, stdin: IO[bytes]) -> object:
     if args.command == "host" and who != "default" and kit.policy().bot(who).role in HOST_BOT_ROLES:
         pass
     elif args.command in SECRET_COMMANDS or (args.command == "runner" and args.step != "slot"):
         if kit.authorize_owner(who, args.secret_stdin, stdin):
             who = "default"
-    elif args.command in OWNER_ONLY and who != "default":
+    elif args.command in OWNER_SHELL_ONLY and who != "default":
         raise Refused(f"{args.command} runs only from the owner's own shell, never from a bot")
     caller = None if who == "default" else kit.policy().bot(who)
     if caller is not None and args.command not in ROLE_COMMANDS[caller.role]:
         raise Refused(f"{caller.name} is a {caller.role} bot; faker-kit {args.command} is not one of its commands")
     if args.command == "add-project" and caller is not None and caller.role == "chief" and not args.check:
         raise Refused(f"{caller.name} is a chief bot; it may run faker-kit add-project only with --check, and the bootstrap bot sets the project up")
+    if args.command == "metrics":
+        return metrics_command(args, kit)
     if args.command == "status":
         return kit.status(caller, args.all)
     if args.command == "install":
