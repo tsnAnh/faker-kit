@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 from cards_follow_sessions_scenario import HOUR, Gates
 from kanban_scenario import BOT, CHIEF, DECISIONS, PROJECT, Board, commit_of, head_of, json_of, ledger
 from pickup_scenario import card_body, cron
+from session_liveness_scenario import liveness_steps
 from t3code_scenario import GOOD, dispatch
 
 if TYPE_CHECKING:
@@ -192,3 +193,4 @@ def finished_units_scenario(run: Run) -> None:
              sorted(loose) == sorted(CAUSES) and all({"count", "cards", "fix"} <= set(loose[c]) for c in CAUSES) and loose["stale"]["count"] == 1 and loose["stale"]["cards"]
              and loose["waiting_on_dependency"]["count"] == 1 and loose["waiting_on_cap"]["count"] == 0 and loose["truly_idle"]["count"] == 3
              and tight["waiting_on_cap"]["count"] == 1 and tight["truly_idle"]["count"] == 2 and owner_view["done_not_closed"]["count"] == 1, counts)
+    liveness_steps(run, board)

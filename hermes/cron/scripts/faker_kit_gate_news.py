@@ -66,6 +66,13 @@ def request_events(report: dict | None) -> list[tuple[str, str]]:
             for row in rows if isinstance(row, dict) and {"number", "url", "head", "at"} <= set(row)] if isinstance(rows, list) else []
 
 
+def session_events(report: dict | None) -> list[tuple[str, str]]:
+    rows = (report or {}).get("notices")
+    if not isinstance(rows, list):
+        return []
+    return [(f"session|{row['key']}", str(row["line"])) for row in rows if isinstance(row, dict) and isinstance(row.get("key"), str) and isinstance(row.get("line"), str)]
+
+
 def ready_numbers(lines: list[str]) -> set[int]:
     ready = set()
     for line in lines:
@@ -127,7 +134,7 @@ def deliver(lines: list[str], now: float) -> str | None:
         if not data:
             sent |= {key for key, line in fresh if key.split("|")[1] in ("merged", "closed")}
             fresh = [(key, line) for key, line in fresh if key not in sent]
-        fresh += [(key, line) for key, line in request_events(report) if key not in known]
+        fresh += [(key, line) for key, line in [*request_events(report), *session_events(report)] if key not in known]
         pending += [{"key": key, "line": line} for key, line in fresh]
     if not pending:
         if not data and rows is not None:

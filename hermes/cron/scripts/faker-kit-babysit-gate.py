@@ -18,7 +18,7 @@ def listed_issues() -> list[object]:
     return issues
 
 
-def card_check_line() -> str | None:
+def card_check() -> tuple[str | None, list[object]]:
     try:
         done = subprocess.run([gate.WRAPPER, "loop", "check"], env=gate.child_env(), capture_output=True, text=True, timeout=gate.TIMEOUT_SECONDS, check=False)
         report = json.loads(done.stdout) if done.returncode in (0, 4) else None
@@ -26,13 +26,20 @@ def card_check_line() -> str | None:
         report = None
     findings = report.get("findings") if isinstance(report, dict) else None
     if not isinstance(findings, list):
-        return "faker-kit loop check could not read the board this tick; run faker-kit loop check"
-    wrong = [f for f in findings if isinstance(f, dict) and f.get("needs_action")]
+        return "faker-kit loop check could not read the board this tick; run faker-kit loop check", []
+    wrong = [f for f in findings if isinstance(f, dict) and f.get("needs_action") and f.get("class") not in gate.LIVENESS_CLASSES]
     if not wrong:
-        return None
+        return None, findings
     unreached = report.get("unreached")
     partial = f" (partial pass, {len(unreached)} card(s) not reached yet)" if report.get("partial") is True and isinstance(unreached, list) else ""
-    return f"faker-kit loop check: {len(wrong)} card(s) need action{partial}, first: {wrong[0].get('line')}; run faker-kit loop check for every fix line"
+    return f"faker-kit loop check: {len(wrong)} card(s) need action{partial}, first: {wrong[0].get('line')}; run faker-kit loop check for every fix line", findings
+
+
+def probe_flagged() -> None:
+    try:
+        subprocess.run([gate.WRAPPER, "session", "probe", "--due"], env=gate.child_env(), capture_output=True, text=True, timeout=gate.TIMEOUT_SECONDS, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return
 
 
 def read_told(kind: str = "settle") -> set[str]:
@@ -209,13 +216,14 @@ def main() -> None:
     lines = gate.labeled_lines(gate.collapse(gate.status_lines()))
     news = f"faker-kit issues lists {len(issues)} issue(s) to handle" if issues else None
     undelivered = chief_news.deliver(lines, time.time())
-    cards = card_check_line()
+    probe_flagged()
+    cards, findings = card_check()
     ready = f"faker-kit pickup: {len(fresh_picks)} ready unit card(s) to pick up" if fresh_picks else None
     news = (news or undelivered or cards or (fresh_requests[0] if fresh_requests else None) or (refusals[0] if refusals else None) or (fresh_ready[0] if fresh_ready else None)
             or (conflicts[0] if conflicts else None) or (fresh_items[0] if fresh_items else None) or (fresh_summaries[0] if fresh_summaries else None) or ready)
     told_pending = read_told("pending")
     notices = [line for key, line in pending.items() if key not in told_pending]
-    wake = gate.tick(JOB, lines, time.time(), news, summaries=True, stuck=gate.stuck_units(time.time()))
+    wake = gate.tick(JOB, lines, time.time(), news, summaries=True, stuck=gate.stuck_units(time.time(), findings))
     kept_pending = {key for key in told_pending if partial or key in pending} | (set(pending) if wake is not None else set())
     if kept_pending != told_pending:
         write_told(kept_pending, "pending")

@@ -8,7 +8,7 @@ import subprocess
 import sys
 from contextlib import suppress
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import NoReturn
 
@@ -24,7 +24,7 @@ TIMEOUT_SECONDS = 240
 HERMES_TIMEOUT_SECONDS = 60
 STDERR_TAIL = 400
 HEARTBEAT_SECONDS = 6 * 60 * 60
-TIMEBOX_SECONDS = 3 * 60 * 60
+LIVENESS_CLASSES = ("no_push", "silent_session", "replace", "finished_no_output")
 MAX_ASKED = 200
 MAX_RUN_RETRIES = 3
 NOTICE = "faker-kit notice:"
@@ -36,7 +36,7 @@ NOTICE_REASON = "a faker-kit notice printed"
 CHANGED = "the status changed"
 LAST_GONE = "the last open pull request merged or closed"
 HEARTBEAT_REASON = "six hours passed since this gate last woke the agent while a pull request is open"
-STUCK_REASON = "a unit has no pull request past its timebox"
+STUCK_REASON = "a unit session shows no push or status past its expected time, or finished"
 RUN_FAILED = "the job's previous run after the last wake did not finish ok"
 
 
@@ -317,22 +317,12 @@ def wake_reason(job: str, stored: GateState | None, lines: list[str], now: float
     return failed_run_reason(job, stored.woke_at)
 
 
-def stuck_units(now: float) -> dict[str, str]:
-    try:
-        done = subprocess.run([WRAPPER, "loop", "show"], env=child_env(), capture_output=True, text=True, timeout=TIMEOUT_SECONDS, check=False)
-        rows = json.loads(done.stdout).get("units") if done.returncode == 0 else None
-    except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
-        return {}
+def stuck_units(now: float, findings: list[object]) -> dict[str, str]:
+    day = datetime.fromtimestamp(now, UTC).strftime("%Y-%m-%d")
     found = {}
-    for row in rows if isinstance(rows, list) else []:
-        if not isinstance(row, dict):
-            continue
-        unit, added, sessions, prs = row.get("unit"), row.get("added"), row.get("sessions"), row.get("prs")
-        if not isinstance(unit, str) or isinstance(added, bool) or not isinstance(added, (int, float)) or not isinstance(sessions, list) or not sessions or prs != []:
-            continue
-        if row.get("closed") is not False or row.get("state") != "in-progress" or row.get("steered") is not False or now - added < TIMEBOX_SECONDS:
-            continue
-        found[f"{unit}|{sessions[-1]}"] = f"Unit without a pull request past its timebox: {unit}"
+    for row in findings:
+        if isinstance(row, dict) and row.get("class") in LIVENESS_CLASSES and isinstance(row.get("wake_key"), str) and isinstance(row.get("line"), str):
+            found[f"{row['wake_key']}|{day}" if row.get("daily") else row["wake_key"]] = f"faker-kit loop check: {row['line']}"
     return found
 
 

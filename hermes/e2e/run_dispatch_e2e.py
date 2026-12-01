@@ -255,6 +255,8 @@ if args[0] == "api":
         answer({"sha": state["main_head"]})
     elif route.startswith(prefix + "/check-runs/") and route.endswith("/annotations"):
         answer(state["annotations"].get(route.split("/")[-2], []))
+    elif route == prefix + "/git/matching-refs/heads/claude/":
+        answer([{"ref": f"refs/heads/{b['name']}", "object": {"sha": b["sha"]}} for b in state.get("branches", [])])
     elif route == prefix + "/issues" and method == "GET":
         wanted = urllib.parse.parse_qs(split.query).get("labels", [""])[0]
         answer([bug for bug in state["bugs"] if bug["state"] == "open" and wanted in bug["labels"]])
