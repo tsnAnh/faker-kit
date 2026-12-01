@@ -59,7 +59,7 @@ def dump_command(target: str, since: float, until: float, local_home: Path | Non
         return ["nice", "-n", "19", sys.executable, str(DUMP_PATH), *home, *window, "--host", "local"]
     encoded = base64.b64encode(DUMP_PATH.read_bytes()).decode("ascii")
     remote = shlex.join(["nice", "-n", "19", "python3", "-c", LOADER, encoded, *window, "--host", target])
-    return [*SSH_ARGV, target, remote]
+    return [*SSH_ARGV, "--", target, remote]
 
 
 def read_dump(tool: Tool, target: str, since: float, until: float, local_home: Path | None) -> dict:

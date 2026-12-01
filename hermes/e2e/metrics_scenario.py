@@ -204,8 +204,8 @@ def part_card(path: Path) -> None:
 
 
 def ssh_tool(argv: list[str], seconds: int) -> tuple[int, str]:
-    if argv[0] != "ssh":
-        return 127, "not ssh"
+    if argv[0] != "ssh" or argv[-3:-1] != ["--", "bot@pi.example"]:
+        return 127, "not ssh with the target after --"
     remote = argv[-1].replace("python3", sys.executable, 1)
     done = subprocess.run(["sh", "-c", remote], capture_output=True, text=True, timeout=seconds, check=False)
     return done.returncode, done.stdout + done.stderr
