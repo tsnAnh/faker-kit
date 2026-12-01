@@ -230,7 +230,7 @@ def guard_cases(run: Run, host: Host, bot: str, real: float) -> None:
     def verdict(args: dict, who: str = bot, label: str = "") -> dict | None:
         return host.tool(LAUNCH, args, who, host.sid(), "t1", label)
 
-    first = launched("csv-export")
+    first = launched("csv-export-guard")
     args = call_args(first)
     digest = hashlib.sha256(args["message"].encode()).hexdigest()
     record_file = run.team / "launches" / bot / f"{digest}.json"
@@ -460,6 +460,7 @@ def override_cases(run: Run, host: Host, bot: str, real: float) -> None:
 
     dispatch(run, GOOD)
     code, with_flag, err = prepare(run, "pal-unit.md", unit, bot, *flag)
+    run.clock += 3601
     code2, without_flag, err2 = prepare(run, "pal-unit.md", unit, bot)
     run.step("t3code override: a repository that already names its T3 project prints the same output with or without the flag, byte for byte",
              code == 0 and code2 == 0 and json.dumps(with_flag, sort_keys=True) == json.dumps(without_flag, sort_keys=True) and with_flag["call"]["args"]["projectId"] == SHOP_PROJECT,

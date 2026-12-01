@@ -104,6 +104,7 @@ def routing_scenario(run: Run, routing: ModuleType) -> None:
     kit_held(run)
     code, _, err = launch(run, "mismatch-no.md", "NEEDS-MAC-TEST: no docs only", flags=("--backend", "t3code"))
     code2, forced, err2 = launch(run, "mismatch-yes.md", "NEEDS-MAC-TEST: yes SwiftUI settings screen", flags=("--backend", "t3code"))
+    run.clock += 3601
     code3, plain, err3 = launch(run, "mismatch-yes.md", "NEEDS-MAC-TEST: yes SwiftUI settings screen")
     run.step("needs-mac-test routing: --backend t3code on a brief that says no refuses naming the line that decides and the fix and starts nothing; on a yes brief it changes nothing",
              code == 1 and "NEEDS-MAC-TEST: no, docs only" in err and "Claude Code cloud" in err and "--backend t3code" in err and "nothing started" in err and "drop --backend t3code" in err

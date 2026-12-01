@@ -11,8 +11,10 @@ if TYPE_CHECKING:
 
 FAKE_KANBAN = r'''
 def kanban_main():
-    import os, re, sys
+    import fcntl, os, re, sys
     state_path = root / "kanban-state.json"
+    exclusive = open(root / "kanban-state.lock", "w")
+    fcntl.flock(exclusive, fcntl.LOCK_EX)
     st = json.loads(state_path.read_text())
     rest = args[1:]
     if rest[:1] == ["--board"]:
