@@ -3,7 +3,6 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from faker_kit_gh import Refused
 from faker_kit_launch import DEFAULT_BACKEND
 from faker_kit_pickup import T3CODE_BACKEND
 
@@ -17,14 +16,16 @@ NEEDS_MAC_TEST_FORMAT = (
     "a read-only triage brief is named incident-<key>.md and needs no line"
 )
 NEEDS_MAC_TEST_LINE = re.compile(r"^NEEDS-MAC-TEST:[ \t]*(.*?)[ \t]*$", re.M)
-ANSWER = re.compile(r"(yes|no)[ \t]+(\S.*)\Z", re.I)
+ANSWER = re.compile(r"(yes|no)\b[ \t]*(.*)\Z", re.I)
 BACKEND_PLACE = {DEFAULT_BACKEND: "Claude Code cloud", T3CODE_BACKEND: "T3 Code on the owner's Mac"}
+NO_REASON = "no reason given"
 
 
 @dataclass(frozen=True)
 class Route:
     backend: str
     reason: str
+    notices: tuple[str, ...] = ()
 
     @property
     def line(self) -> str:
@@ -35,22 +36,23 @@ def shown(text: str) -> str:
     return re.sub(r"[\x00-\x1f\x7f]", " ", text)[:80]
 
 
+def line_choice(lines: list[str]) -> tuple[str, str, tuple[str, ...]]:
+    notes: list[str] = []
+    if len(lines) > 1:
+        notes.append(f"the brief has {len(lines)} NEEDS-MAC-TEST: lines; the first decides")
+    answer = ANSWER.match(lines[0]) if lines else None
+    if answer is None:
+        found = f"found: NEEDS-MAC-TEST: {shown(lines[0])}" if lines else "found: no NEEDS-MAC-TEST: line"
+        notes.append(f"{found}; launched as no (Claude Code cloud); to run on the Mac, {NEEDS_MAC_TEST_FORMAT}")
+        return "no", "NEEDS-MAC-TEST line missing or not yes or no, assumed no", tuple(notes)
+    return answer.group(1).lower(), f"NEEDS-MAC-TEST: {answer.group(1).lower()}, {shown(answer.group(2)) or NO_REASON}", tuple(notes)
+
+
 def route_brief(text: str, triage: bool, forced: str | None) -> Route:
     if triage:
         return Route(forced or DEFAULT_BACKEND, f"incident brief, {'--backend ' + forced if forced else 'the default'}")
-    lines = NEEDS_MAC_TEST_LINE.findall(text)
-    if len(lines) > 1:
-        raise Refused(f"{NEEDS_MAC_TEST_FORMAT}; found {len(lines)} NEEDS-MAC-TEST: lines, keep one")
-    if not lines:
-        raise Refused(f"{NEEDS_MAC_TEST_FORMAT}; found: no NEEDS-MAC-TEST: line")
-    answer = ANSWER.match(lines[0])
-    if answer is None:
-        raise Refused(f"{NEEDS_MAC_TEST_FORMAT}; found: NEEDS-MAC-TEST: {shown(lines[0])}")
-    wants_mac = answer.group(1).lower() == "yes"
-    chosen = T3CODE_BACKEND if wants_mac else DEFAULT_BACKEND
-    reason = f"NEEDS-MAC-TEST: {answer.group(1).lower()}, {shown(answer.group(2))}"
+    answer, reason, notes = line_choice(NEEDS_MAC_TEST_LINE.findall(text))
+    chosen = T3CODE_BACKEND if answer == "yes" else DEFAULT_BACKEND
     if forced is not None and forced != chosen:
-        raise Refused(f"the brief says {reason}, which runs the unit on {BACKEND_PLACE[chosen]}, but --backend {forced} asks for {BACKEND_PLACE[forced]}; "
-                      f"nothing started, because the brief's line decides the backend: drop --backend {forced}, "
-                      f"or if this unit needs {'no ' if wants_mac else 'a '}Mac test, change the line to `NEEDS-MAC-TEST: {'no' if wants_mac else 'yes'} <reason>`")
-    return Route(chosen, reason)
+        notes += (f"--backend {forced} ignored: {reason} runs the unit on {BACKEND_PLACE[chosen]}; the brief's line decides the backend",)
+    return Route(chosen, reason, notes)

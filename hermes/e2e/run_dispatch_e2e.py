@@ -909,10 +909,6 @@ def effort_scenario(run: Run, brief: Path) -> None:
                      and "effort_lowered" not in printed and "effort_defaulted" not in printed and "model_defaulted" not in printed,
                      f"{level}: session {seen.get('effort')}, printed {printed.get('effort')}"))
     run.step("launch passes low, medium, and high through unchanged and unannotated", all(ok for ok, _ in kept), "; ".join(text for _, text in kept))
-    before = len(run.claude_log.read_text().splitlines())
-    code, _, err = run.kit("launch", "--brief-file", str(brief), "--effort", "ultra")
-    run.step("launch still refuses an effort that is not a level", code == 1 and "--effort takes one of" in err
-             and len(run.claude_log.read_text().splitlines()) == before, err.strip())
     seen_efforts = [json.loads(line).get("effort") for line in run.claude_log.read_text().splitlines()]
     run.step("no session in this run started above high", not {"xhigh", "max"} & set(seen_efforts), ", ".join(str(e) for e in seen_efforts))
 
@@ -1037,9 +1033,13 @@ def launch_scenario(run: Run) -> None:
     run.step("the stop rule tells the session and its subagents to run sonnet at medium by default, never xhigh or max, and never opus for coding",
              "Subagents: Sonnet at medium, never xhigh, max or Opus" in first, first[-260:].replace("\n", " "))
     run.step("the session starts from the kept launch checkout", Path(calls[-1]["cwd"]).name == "repo" and "checkouts" in calls[-1]["cwd"], calls[-1]["cwd"])
-    for name, text, needle in (("loose.md", "Fix the README typo.\n", "/faker-mode"), ("secret.md", "/faker-mode\n\nUse ghp_" + "A" * 36 + " to push.\n", "token")):
-        code, _, err = run.kit("launch", "--brief-file", str(run.brief(name, text)))
-        run.step(f"launch refuses {name}", code == 1 and needle in err, err.strip())
+    code, _, err = run.kit("launch", "--brief-file", str(run.brief("secret.md", "/faker-mode\n\nUse ghp_" + "A" * 36 + " to push.\n")))
+    run.step("launch refuses secret.md", code == 1 and "token" in err, err.strip())
+    before_loose = len(run.claude_log.read_text().splitlines())
+    code, out, err = run.kit("launch", "--brief-file", str(run.brief("loose.md", "Fix the README typo.\n")))
+    sent = json.loads(run.claude_log.read_text().splitlines()[before_loose])["argv"][1] if code == 0 else ""
+    run.step("launch of a brief that does not start with /faker-mode adds the line, starts the session and prints a notice saying so",
+             code == 0 and sent.startswith("/faker-mode\n\nFix the README typo.") and "did not start with /faker-mode; it was added" in json.loads(out).get("notice", ""), out.strip() or err.strip())
     elsewhere = run.root / "elsewhere.md"
     elsewhere.write_text("/faker-mode\nx\n")
     code, _, err = run.kit("launch", "--brief-file", str(elsewhere))
@@ -1052,10 +1052,13 @@ def launch_scenario(run: Run) -> None:
     os.link(source, good.with_name("hard.md"))
     code, _, err = run.kit("launch", "--brief-file", str(good.with_name("hard.md")))
     run.step("a brief with a second hard link is refused", code == 1 and "no other names" in err, err.strip())
-    run.step("nothing but the one launch reached claude", len(run.claude_log.read_text().splitlines()) == 1, "1 session")
-    refused = [run.kit("launch", "--brief-file", str(good), *flags) for flags in (["--model", "sonnet --cloud x"], ["--model", "gpt-5"], ["--effort", "ultra"])]
-    run.step("launch refuses a model or effort the claude CLI does not take", all(code == 1 for code, _, _ in refused)
-             and len(run.claude_log.read_text().splitlines()) == 1, " | ".join(err.strip() for _, _, err in refused))
+    run.step("nothing but the two launches that went ahead reached claude", len(run.claude_log.read_text().splitlines()) == 2, "2 sessions")
+    before_flags = len(run.claude_log.read_text().splitlines())
+    noted = [run.kit("launch", "--brief-file", str(good), *flags) for flags in (["--model", "sonnet --cloud x"], ["--model", "gpt-5"], ["--effort", "ultra"])]
+    sent = [json.loads(line) for line in run.claude_log.read_text().splitlines()[before_flags:]]
+    run.step("launch goes ahead on the default model or effort when the one asked for is not one the claude CLI takes, and the notice says so",
+             all(code == 0 for code, _, _ in noted) and len(sent) == 3 and all(("default model is used" in out or "default effort is used" in out) for _, out, _ in noted)
+             and [call.get("model") for call in sent] == ["sonnet", "sonnet", "sonnet"] and sent[2].get("effort") == "medium", " | ".join(err.strip() for _, _, err in noted))
     code, out, err = run.kit("launch", "--brief-file", str(good), "--model", "sonnet", "--effort", "low")
     chosen = json.loads(run.claude_log.read_text().splitlines()[-1])
     run.step("launch starts the session on the model and effort the bot chose for the task", code == 0 and chosen.get("model") == "sonnet"
@@ -1216,12 +1219,15 @@ def sessions_only_for_changes(run: Run) -> None:
              and "for example \"CHANGES: repository: a CSV export button\"" in err
              and "incident-<key>.md" in err and "found: CHANGES: none: research and a written report" in err
              and started() == sessions and hermes_claims() == claims, err.strip())
-    code, _, err = run.kit("launch", "--brief-file", str(run.brief("no-changes-line.md", "/faker-mode\n\nGOAL: x.\nOWNER DECISIONS: none: x\n", changes=False)))
-    run.step("launch names the missing line when the brief has no CHANGES line",
-             code == 1 and "found: no CHANGES: line" in err and "CHANGES: repository: <what the pull request changes>" in err, err.strip())
-    code, _, err = run.kit("launch", "--brief-file", str(run.brief("add-a-button.md", "/faker-mode\n\nGOAL: x.\nOWNER DECISIONS: none: x\nCHANGES: add a button\n", changes=False)))
-    run.step("launch prints the required form, the example and the line it found for CHANGES: add a button",
-             code == 1 and "found: CHANGES: add a button" in err and "CHANGES: repository: <what the pull request changes>" in err and "CHANGES: repository: a CSV export button" in err, err.strip())
+    code, out, err = run.kit("launch", "--brief-file", str(run.brief("no-changes-line.md", "/faker-mode\n\nGOAL: x.\nOWNER DECISIONS: none: x\n", changes=False)))
+    notice = str(json.loads(out).get("notice", "")) if code == 0 else ""
+    run.step("launch of a brief with no CHANGES line goes ahead as a repository change and the notice names the missing line and the form",
+             code == 0 and "found: no CHANGES: line; launched as a repository change" in notice and "CHANGES: repository: <what the pull request changes>" in notice, err.strip() or notice)
+    code, out, err = run.kit("launch", "--brief-file", str(run.brief("add-a-button.md", "/faker-mode\n\nGOAL: x.\nOWNER DECISIONS: none: x\nCHANGES: add a button\n", changes=False)))
+    notice = str(json.loads(out).get("notice", "")) if code == 0 else ""
+    run.step("launch of a brief whose CHANGES line has no repository: form goes ahead and the notice prints the form, the example and the line it found",
+             code == 0 and "found: CHANGES: add a button" in notice and "CHANGES: repository: <what the pull request changes>" in notice and "CHANGES: repository: a CSV export button" in notice, err.strip() or notice)
+    sessions = started()
     code, out, err = run.kit("launch", "--brief-file", str(run.brief("admob-csv-export.md", admob.replace("none: research and a written report", "repository: a CSV export button"), changes=False)))
     run.step("the same brief with CHANGES: repository: starts a session", code == 0 and started() == sessions + 1, out.strip() or err.strip())
 
@@ -1236,12 +1242,13 @@ def sessions_only_for_changes(run: Run) -> None:
                 bad.append(f"{value!r}: {err.strip()[:80]}")
         return bad
 
-    refused = verdicts([None, "", "   ", " none", " None", " NONE", "   none : x", " none: research", " none:", " repository", " repository:",
-                        " repository :", " repositor: x", " repository x", " a repository change: x", " ", " Repository"], False)
+    refused = verdicts([" none", " None", " NONE", "   none : x", " none: research", " none:"], False)
+    declared_later = verdicts([None, "", "   ", " repository", " repository:", " repository :", " repositor: x", " repository x", " a repository change: x", " ", " Repository"], True)
     indented = run.brief("changes-indented.md", "/faker-mode\n\nGOAL: x.\n  CHANGES: repository: x\nGOAL: CHANGES: repository: y\n", changes=False)
-    code, _, err = run.kit("launch", "--brief-file", str(indented))
-    run.step("launch refuses no CHANGES line, an empty value, none in any case or spacing, a repository word with no change after it, and a CHANGES line that is indented or inside another line",
-             not refused and code == 1 and "changes no repository" in err, "; ".join(refused) or err.strip())
+    sessions = started()
+    code, out, err = run.kit("launch", "--brief-file", str(indented))
+    run.step("launch refuses a CHANGES value that says none in any case or spacing, and goes ahead with a notice naming the form for no line, an empty value, a repository word with no change after it, and a line that is indented or inside another line",
+             not refused and not declared_later and code == 0 and started() == sessions + 1 and "launched as a repository change" in out, "; ".join(refused + declared_later) or err.strip())
     passed = verdicts([" repository: a CSV export button", " Repository: x", " REPOSITORY: x", "   repository:x", " repository : x", "\trepository:\tx"], True)
     run.step("launch starts a brief whose CHANGES value is repository: and a change, in any case of repository and with odd spacing around the colon", not passed, "; ".join(passed))
 
@@ -1250,7 +1257,8 @@ def sessions_only_for_changes(run: Run) -> None:
     run.step("a brief file named incident-<key>.md needs no CHANGES line", code == 0 and started() == before + 1, err.strip())
     others = [run.kit("launch", "--brief-file", str(run.brief(name, "/faker-mode\n\nGOAL: triage.\n", changes=False)))
               for name in ("incident.md", "triage-incident-main-red.md", "Incident-main-red.md", "fix-incident-1.md")]
-    run.step("a brief file with any other name needs the CHANGES line", all(code == 1 and "changes no repository" in err for code, _, err in others) and started() == before + 1, "")
+    run.step("a brief file with any other name and no CHANGES line goes ahead as a repository change with a notice",
+             all(code == 0 and "launched as a repository change" in out for code, out, _ in others) and started() == before + 1 + len(others), "")
 
     fixed = (HERMES / "templates" / "fix-issue-brief.md").read_text()
     filled = re.sub(r"\{[a-z_]+\}", "7", fixed)

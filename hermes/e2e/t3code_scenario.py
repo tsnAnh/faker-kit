@@ -133,13 +133,11 @@ def brief_refusals(run: Run, bot: str) -> None:
     source = run.brief("hard-source.md", "/faker-mode\nx\n")
     os.link(source, good.with_name("hard.md"))
     cases = [
-        ("a brief that does not start with /faker-mode", run.brief("loose.md", "Add a CSV export.\n"), "/faker-mode"),
         ("a brief that holds a token", run.brief("secret.md", f"/faker-mode\n\nUse {secret} to push.\n"), "token"),
         ("a brief with no OWNER DECISIONS line", run.brief("undecided.md", "/faker-mode\n\nGOAL: add a toggle.\n", decided=False), "OWNER DECISIONS"),
         ("a brief whose CHANGES line says none",
          run.brief("research.md", "/faker-mode\n\nGOAL: research ad performance and write a report.\nCHANGES: none: research and a written report\n", changes=False), "changes no repository"),
-        ("a brief with no CHANGES line", run.brief("no-changes.md", "/faker-mode\n\nGOAL: research ad performance.\n", changes=False), "CHANGES: repository:"),
-        ("a brief with an empty CHANGES value", run.brief("empty-changes.md", "/faker-mode\n\nGOAL: research ad performance.\nCHANGES:   \n", changes=False), "changes no repository"),
+        ("a brief whose CHANGES line says research", run.brief("research-only.md", "/faker-mode\n\nGOAL: research ad performance.\nCHANGES: research ad performance\n", changes=False), "changes no repository"),
         ("a brief over the length limit", run.brief("long.md", "/faker-mode\nOWNER DECISIONS: none: x\nCHANGES: repository: x\n" + "x" * 60_000), "longer than 60000"),
         ("a brief outside the bot's briefs folder", elsewhere, "briefs"),
         ("a brief that is a symlink", link, "links"),
@@ -151,11 +149,23 @@ def brief_refusals(run: Run, bot: str) -> None:
         code, _, err = run.kit("launch", "--brief-file", str(brief))
         if code != 1 or needle not in err:
             wrong.append(f"{name}: {err.strip()[:120]}")
-    flags = [run.kit("launch", "--brief-file", str(good), *flag) for flag in (["--model", "gpt-5"], ["--model", "sonnet --cloud x"], ["--effort", "ultra"])]
-    if not all(code == 1 for code, _, _ in flags):
-        wrong.append("a flag the claude CLI does not take was accepted")
-    run.step("t3code: every brief refusal and flag validation of the cloud launch still refuses", not wrong, f"{len(cases) + len(flags)} refusals" if not wrong else wrong[0])
+    run.step("t3code: every brief refusal of the cloud launch that guards money or a secret still refuses", not wrong, f"{len(cases)} refusals" if not wrong else wrong[0])
     run.step("t3code: those refusals started no cloud session and wrote no prepared launch", claude_calls(run) == before and len(records(run, bot)) == kept, "")
+    started = claude_calls(run)
+    proceeds = {}
+    for name, brief, flags, needle in (
+        ("a brief that does not start with /faker-mode", run.brief("loose.md", "Add a CSV export.\n"), (), "did not start with /faker-mode"),
+        ("a brief with no CHANGES line", run.brief("no-changes.md", "/faker-mode\n\nGOAL: add a toggle.\n", changes=False), (), "launched as a repository change"),
+        ("a brief with an empty CHANGES value", run.brief("empty-changes.md", "/faker-mode\n\nGOAL: add a toggle.\nCHANGES:   \n", changes=False), (), "launched as a repository change"),
+        ("a model the claude CLI does not take", good, ("--model", "gpt-5"), "default model is used"),
+        ("an effort the claude CLI does not take", good, ("--effort", "ultra"), "default effort is used"),
+    ):
+        code, out, err = run.kit("launch", "--brief-file", str(brief), *flags)
+        printed = json.loads(out) if code == 0 and out.strip() else {}
+        proceeds[name] = code == 0 and needle in str(printed.get("notice", "")) and str(printed.get("session", "")).startswith("https://claude.ai/code/")
+    first = json.loads(run.claude_log.read_text().splitlines()[started])["argv"][1]
+    run.step("t3code: a brief with no /faker-mode first line, no or an empty CHANGES line, or a model or effort value the claude CLI does not take launches with a notice that names the fix",
+             all(proceeds.values()) and claude_calls(run) == started + len(proceeds) and first.startswith("/faker-mode\n\nAdd a CSV export."), json.dumps(proceeds))
     run.kit("andon", "raise", "bad", "merge", "landed")
     code, _, err = run.kit("launch", "--brief-file", str(good))
     pulled = (code, err.strip(), len(records(run, bot)) == kept)
@@ -374,19 +384,20 @@ def flag_cases(run: Run, host: Host, bot: str) -> None:
              and code2 == 0 and opus_alias.get("call", {}).get("args", {}).get("modelSelection") == opus and opus_alias.get("model") == "claudeAgent/claude-opus-5-5",
              err or err2 or json.dumps(opus_alias)[:300])
     kept = len(records(run, bot))
-    refused = {}
-    for name, flags in (("haiku", ["--model", "haiku"]), ("xhigh", ["--effort", "xhigh"]), ("max", ["--effort", "max"]),
-                        ("high", ["--effort", "high"]), ("opus high", ["--model", "claude-opus-5-5", "--effort", "high"])):
-        refused[name] = prepare(run, "refused-flags.md", "/faker-mode\n\nGOAL: unit refused flags.\n", bot, *flags)
-    texts = {name: out[2] for name, out in refused.items()}
-    run.step("t3code: an alias with no table entry, an effort above high, and any effort whose option key is not verified are refused with the reason and start nothing",
-             all(out[0] == 1 for out in refused.values()) and len(records(run, bot)) == kept
-             and "no verified T3 slug for haiku: pass the full model name from T3's model list, or add the slug to the table" in texts["haiku"]
-             and all("cap of high" in texts[name] for name in ("xhigh", "max"))
-             and all("T3 launch: the option key for effort is not verified; read it from orchestrator_capabilities" in texts[name] for name in ("high", "opus high")), json.dumps(texts)[:400])
-    code, shown, err = prepare(run, "refused-flags.md", "/faker-mode\n\nGOAL: unit refused flags.\n", bot, "--check", "--model", "haiku")
-    run.step("t3code: launch --check reports the model refusal and writes no prepared launch",
-             len(records(run, bot)) == kept and "no verified T3 slug for haiku" in (err + json.dumps(shown)), err or json.dumps(shown)[:300])
+    noted = {}
+    for name, flags in (("haiku", ["--model", "haiku"]), ("xhigh", ["--effort", "xhigh"]), ("high", ["--effort", "high"]), ("opus high", ["--model", "claude-opus-5-5", "--effort", "high"])):
+        noted[name] = prepare(run, "noted-flags.md", "/faker-mode\n\nGOAL: unit noted flags.\n", bot, *flags)
+    notices = {name: str(out[1].get("notice", "")) for name, out in noted.items()}
+    selections = {name: out[1].get("call", {}).get("args", {}).get("modelSelection") for name, out in noted.items()}
+    run.step("t3code: an alias with no table entry and any effort are not refused: the thread uses the default model and effort and the notice says so",
+             all(out[0] == 0 for out in noted.values()) and len(records(run, bot)) > kept
+             and "--model haiku has no verified T3 slug" in notices["haiku"] and selections["haiku"] == DEFAULT_SELECTION
+             and all("--effort" in notices[name] and "thread uses its own default effort" in notices[name] for name in ("xhigh", "high", "opus high"))
+             and selections["opus high"]["model"] == "claude-opus-5-5", json.dumps([notices, selections, [o[0] for o in noted.values()], len(records(run, bot)), kept])[:1800])
+    written = len(records(run, bot))
+    code, shown, err = prepare(run, "noted-flags-check.md", "/faker-mode\n\nGOAL: unit noted flags check.\n", bot, "--check", "--model", "haiku")
+    run.step("t3code: launch --check passes an alias with no table entry and writes no prepared launch",
+             len(records(run, bot)) == written and code == 0 and shown.get("ok") is True, err or json.dumps(shown)[:300])
 
 
 def override_cases(run: Run, host: Host, bot: str, real: float) -> None:
@@ -454,9 +465,9 @@ def override_cases(run: Run, host: Host, bot: str, real: float) -> None:
     dispatch(run, {"t3code": {"base_ref": "main", "max_in_flight": 5}})
     over = refused("a t3code object with no project", "override-no-project.md", bot, *flag, needle=NO_PROJECT)
     run.step("t3code override: a t3code object read from dispatch.json is validated, and one with no project is not enough", cap[0] and over[0], f"{cap[1]} | {over[1]}")
-    code, _, err = prepare(run, "override-no-brief.md", unit + "NEEDS-MAC-TEST: no e2e fixture\n", bot, *flag)
-    run.step("t3code override: --backend t3code on a no brief is refused and starts nothing",
-             code == 1 and "which runs the unit on Claude Code cloud, but --backend t3code asks for T3 Code on the owner's Mac" in err, err[:200])
+    code, no_brief, err = prepare(run, "override-no-brief.md", unit + "NEEDS-MAC-TEST: no e2e fixture\n", bot, *flag)
+    run.step("t3code override: --backend t3code on a no brief is ignored with a notice and the unit launches on Claude Code cloud",
+             code == 0 and no_brief.get("backend") == "claude" and "--backend t3code ignored" in str(no_brief.get("notice")) and "runs the unit on Claude Code cloud" in str(no_brief.get("notice")), err or json.dumps(no_brief)[:200])
 
     dispatch(run, GOOD)
     code, with_flag, err = prepare(run, "pal-unit.md", unit, bot, *flag)
@@ -473,15 +484,19 @@ def override_cases(run: Run, host: Host, bot: str, real: float) -> None:
 
     dispatch(run, claude_repo)
     guard_file.write_text(kept_guard.replace("trusted_authors:", f't3code_projects:\n  Acme/Shop: "{MAPPED_PROJECT}"\ntrusted_authors:', 1))
+    def ignored(label: str, name: str, who: str, *flags: str, needle: str, backend: str = "t3code") -> tuple[bool, str]:
+        code, out, err = prepare(run, name, unit, who, *flags)
+        return code == 0 and needle in str(out.get("notice", "")) and out.get("backend") == backend, f"{label}: {err[:140] or str(out.get('notice'))[:140]}"
+
     reasons = [
-        refused("a bootstrap bot", "override-bootstrap.md", BOOTSTRAP, *flag, needle="project bot launching its own repository"),
-        refused("another project", "override-other.md", bot, *flag, "--project", "crm", needle="project bot launching its own repository"),
-        refused("an unknown backend", "override-codex.md", bot, "--backend", "claude", needle="takes t3code only"),
+        ignored("a bootstrap bot", "override-bootstrap.md", BOOTSTRAP, *flag, needle="--backend t3code ignored: only a project bot launching its own repository passes it"),
+        ignored("another project", "override-other.md", bot, *flag, "--project", "crm", needle="--backend t3code ignored: only a project bot launching its own repository passes it"),
+        ignored("an unknown backend", "override-codex.md", bot, "--backend", "claude", needle="--backend claude ignored"),
     ]
     code, out, err = run.kit("launch", "--project", "shop", "--brief-file", str(run.brief_for("default", "override-owner.md", unit)), *flag, bot=None)
-    reasons.append((code == 1 and "project bot launching its own repository" in err, f"the owner's own terminal: {err[:140]}"))
-    run.step("t3code override: a caller that is not a project bot, another project, and a backend other than t3code are refused and start nothing",
-             all(ok for ok, _ in reasons), " | ".join(text for ok, text in reasons if not ok) or "4 refusals")
+    reasons.append((code == 0 and "--backend t3code ignored: only a project bot launching its own repository passes it" in out, f"the owner's own terminal: {err[:140]}"))
+    run.step("t3code override: --backend from a caller that is not a project bot, for another project, or with a value other than t3code is ignored with a notice and the brief's line still decides",
+             all(ok for ok, _ in reasons), " | ".join(text for ok, text in reasons if not ok) or "4 notices")
 
     bots_file.write_text(kept_bots.replace(f"repo: {run.gh_now()['repo']}", f"repo: {SEEDED_REPO}"))
     run.update_gh(lambda state: state.update({"repo": SEEDED_REPO}))

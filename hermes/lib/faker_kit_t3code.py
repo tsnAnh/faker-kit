@@ -6,7 +6,6 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from faker_kit_cloud import EFFORT_CEILING, EFFORT_LEVELS
 from faker_kit_gh import Refused
 from faker_kit_guard.t3code import LAUNCH_TOOL, RECORD_KEEP_SECONDS, RECORD_VERSION, launches_dir, locked, message_digest, read_record, record_path, write_private
 from faker_kit_launch import DISPATCH_FILE, Dispatch, LaunchResult
@@ -47,19 +46,19 @@ class T3Settings:
         return (self.provider, self.model) if self.provider and self.model else (DEFAULT_PROVIDER, DEFAULT_MODEL)
 
 
-def requested_selection(settings: T3Settings, model: str | None, effort: str | None) -> tuple[str, str]:
+def requested_selection(settings: T3Settings, model: str | None, effort: str | None) -> tuple[tuple[str, str], list[str]]:
+    notes: list[str] = []
     if effort is not None:
-        if EFFORT_LEVELS.index(effort) > EFFORT_LEVELS.index(EFFORT_CEILING):
-            raise Refused(f"--effort {effort} is above the owner's cap of {EFFORT_CEILING}: launch never starts a thread above {EFFORT_CEILING}")
-        raise Refused("T3 launch: the option key for effort is not verified; read it from orchestrator_capabilities or an existing thread's options and add it to the kit")
+        notes.append(f"--effort {effort} is not passed to T3 Code, whose effort option key is not verified; the thread uses its own default effort")
     if model is None:
-        return settings.selection
+        return settings.selection, notes
     if model.startswith("claude-"):
-        return DEFAULT_PROVIDER, model
+        return (DEFAULT_PROVIDER, model), notes
     slug = MODEL_ALIASES[DEFAULT_PROVIDER].get(model)
     if slug is None:
-        raise Refused(f"no verified T3 slug for {model}: pass the full model name from T3's model list, or add the slug to the table")
-    return DEFAULT_PROVIDER, slug
+        notes.append(f"--model {model} has no verified T3 slug, so the thread uses {'/'.join(settings.selection)}; pass the full model name from T3's model list to choose another")
+        return settings.selection, notes
+    return (DEFAULT_PROVIDER, slug), notes
 
 
 def text_setting(section: dict[str, object], key: str, shape: re.Pattern[str]) -> str | None:
@@ -98,9 +97,9 @@ def held_t3code(section: object, repo: str, machine_projects: Mapping[str, str])
     raise Refused(f"no T3 project for {repo}: add it under t3code_projects in machine.yaml")
 
 
-def check_t3code_backend(dispatch: Dispatch, brief_name: str, model: str | None, effort: str | None) -> None:
+def check_t3code_backend(dispatch: Dispatch, brief_name: str) -> None:
     try:
-        requested_selection(parse_settings(dispatch.t3code, dispatch.default_branch), model, effort)
+        parse_settings(dispatch.t3code, dispatch.default_branch)
         unit_id(brief_name)
     except Refused as err:
         raise Refused(f"launch is blocked: the t3code project does not resolve ({err}); fix the T3 project of this repository") from None
@@ -198,7 +197,7 @@ class T3CodeLauncher:
                 continue
 
     def start(self, repo: str, prompt: str, _workdir: Path, model: str | None, effort: str | None, /) -> LaunchResult:
-        selection = requested_selection(self.settings, model, effort)
+        selection, notes = requested_selection(self.settings, model, effort)
         prepared = self.prepared_args(selection)
         self.record(repo, message_digest(prompt), prepared)
         fields: dict[str, object] = {"unit": self.unit, "call": {"tool": LAUNCH_TOOL, "args": {**prepared, "message": prompt}}}
@@ -208,7 +207,9 @@ class T3CodeLauncher:
                 "then": "add the id of the project with that workspaceRoot to call.args as projectId",
             }
         chosen = "/".join(selection)
-        if model is not None:
+        if notes:
+            fields["notice"] = "; ".join(notes)
+        if model is not None and (model.startswith("claude-") or model in MODEL_ALIASES[DEFAULT_PROVIDER]):
             fields["model"] = chosen
             if self.settings.provider and self.settings.selection != selection:
                 fields["model_overrides_dispatch"] = "/".join(self.settings.selection)

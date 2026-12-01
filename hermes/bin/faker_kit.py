@@ -184,7 +184,7 @@ from faker_kit_t3code import READ_BACK_BYTES, T3CodeLauncher, check_t3code_backe
 from faker_kit_text import pull_numbers
 from faker_kit_text import refresh as refresh_text
 from faker_kit_thread import NEEDS_DECISION, NEEDS_VERDICT, THREAD_ID, THREAD_STATES, USAGE, park, record
-from faker_kit_touches import TOUCHES_FIELD, overlap_refusal, parse_touches
+from faker_kit_touches import TOUCHES_FIELD, overlap_notice, parse_touches
 from faker_kit_units import SESSION_URL
 from install_config import InstallError, config_set, hermes, mapping, value_at
 
@@ -192,6 +192,7 @@ BRIEF_START = "/faker-mode"
 OWNER_DECISIONS_LINE = re.compile(r"^OWNER DECISIONS:[ \t]*\S", re.M)
 CHANGES_LINE = re.compile(r"^CHANGES:[ \t]*(.*?)[ \t]*$", re.M)
 REPOSITORY_CHANGE = re.compile(r"(?i:repository)[ \t]*:[ \t]*\S")
+NO_CHANGE = re.compile(r"(?i:none|no|n/a|nothing|no changes?|research|read-only|report|analysis|investigation)\b")
 TRIAGE_BRIEF_PREFIX = "incident-"
 NOT_A_CHANGE = (
     "this unit changes no repository, so it is not for a cloud session: do the research, analysis or report in your own turn with your own tools "
@@ -419,33 +420,43 @@ class Kit:
     def launch(self, caller: Bot | None, project: str | None, brief_file: str, model: str | None = None, effort: str | None = None,
                check: bool = False, show_prompt: bool = False, backend: str | None = None) -> dict:
         checks = Checks(check or show_prompt)
-        checks.run(lambda: self.launch_options(model, effort, backend))
+        model, effort = self.launch_options(model, effort, checks)
         target = checks.run(lambda: self.launch_target(caller, project))
-        if target is not None and backend is not None:
-            checks.run(lambda: self.launch_override(caller, project, target))
         if target is None:
             return checks.report()
+        backend = self.launch_override(caller, project, target, backend, checks)
         text = checks.run(lambda: self.brief_text(caller.name if caller else "default", brief_file))
         route = None
         if text is not None:
             text = text.strip()
-            for problem in self.brief_problems(text, brief_file):
+            if not text.startswith(BRIEF_START):
+                text = f"{BRIEF_START}\n\n{text}"
+                checks.note(f"the brief did not start with {BRIEF_START}; it was added, so the session works in faker-mode")
+            for problem in self.brief_problems(text, brief_file, checks):
                 checks.run(partial(self.refuse, problem))
-            checks.notice = brief_notice(text)
+            notice = brief_notice(text)
+            if notice:
+                checks.note(notice)
             route = checks.run(partial(route_brief, text, Path(brief_file).name.startswith(TRIAGE_BRIEF_PREFIX), backend))
-        touches = checks.run(lambda: parse_touches(text)) if text is not None else None
+            for note in route.notices if route is not None else ():
+                checks.note(note)
+        touches: tuple[str, ...] = ()
+        if text is not None:
+            touches, touch_notes = parse_touches(text)
+            for note in touch_notes:
+                checks.note(note)
         repo = str(target.repo)
         checks.run(lambda: self.refuse_cord(target.name))
         ready = checks.run(lambda: self.launch_credentials(target))
         dispatch = checks.run(lambda: self.dispatch(target.name, repo, route.backend)) if ready is not None and route is not None else None
         if dispatch is not None:
             for note in dispatch.notices:
-                checks.notice = self.joined(checks.notice, note)
-            checks.run(lambda: preflight(dispatch, self.backend_checks(brief_file, model, effort)))
+                checks.note(note)
+            checks.run(lambda: preflight(dispatch, self.backend_checks(brief_file)))
             checks.run(lambda: pick_factory(dispatch, self.backends(caller.name if caller else "default", brief_file)))
         if dispatch is not None and dispatch.ignored_limits:
-            checks.notice = self.joined(checks.notice, IGNORED_LIMIT_NOTICE.format(keys=" and ".join(dispatch.ignored_limits)))
-        unit_card_found = self.launch_card(caller, target, brief_file, dispatch, checks, touches or ())
+            checks.note(IGNORED_LIMIT_NOTICE.format(keys=" and ".join(dispatch.ignored_limits)))
+        unit_card_found = self.launch_card(caller, target, brief_file, dispatch, checks, touches)
         if check or show_prompt or text is None or dispatch is None or route is None:
             report = checks.report()
             if route is not None:
@@ -460,6 +471,8 @@ class Kit:
         owner, name = repo.split("/")
         workdir = self.home / "checkouts" / f"{owner}__{name}" / f"launch-{int(self.now())}-{digest}"
         result = launcher.start(repo, prompt, workdir, model, effort)
+        if result.fields.get("notice"):
+            checks.note(str(result.fields["notice"]))
         self.record_session(target, Path(brief_file).name.removesuffix(".md"), result.fields.get("session"))
         out = {"repo": repo, "backend": dispatch.backend, "routing": route.line, "brief": digest, **result.fields}
         if checks.notice:
@@ -482,18 +495,26 @@ class Kit:
         raise Refused(problem)
 
     @staticmethod
-    def launch_options(model: str | None, effort: str | None, backend: str | None = None) -> None:
-        if backend is not None and backend != T3CODE_BACKEND:
-            raise Refused(f"--backend takes {T3CODE_BACKEND} only, and only for a brief whose NEEDS-MAC-TEST line says yes; the line picks the backend")
+    def launch_options(model: str | None, effort: str | None, checks: Checks) -> tuple[str | None, str | None]:
         if model is not None and not SESSION_MODEL.match(model):
-            raise Refused("--model takes opus, sonnet, haiku, fable, or a full claude- model name")
+            checks.note(f"--model {token(model)} is not opus, sonnet, haiku, fable or a full claude- model name, so the default model is used")
+            model = None
         if effort is not None and effort not in EFFORT_LEVELS:
-            raise Refused(f"--effort takes one of {', '.join(EFFORT_LEVELS)}")
+            checks.note(f"--effort {token(effort)} is not one of {', '.join(EFFORT_LEVELS)}, so the default effort is used")
+            effort = None
+        return model, effort
 
     @staticmethod
-    def launch_override(caller: Bot | None, project: str | None, target: Bot) -> None:
+    def launch_override(caller: Bot | None, project: str | None, target: Bot, backend: str | None, checks: Checks) -> str | None:
+        if backend is None:
+            return None
+        if backend != T3CODE_BACKEND:
+            checks.note(f"--backend {token(backend)} ignored: the brief's NEEDS-MAC-TEST line picks the backend, and {T3CODE_BACKEND} is the only value it takes")
+            return None
         if caller is None or caller.role != "project" or caller.name != target.name or (project and project != target.project):
-            raise Refused("--backend is for a project bot launching its own repository")
+            checks.note(f"--backend {T3CODE_BACKEND} ignored: only a project bot launching its own repository passes it; the brief's NEEDS-MAC-TEST line picks the backend")
+            return None
+        return backend
 
     def launch_target(self, caller: Bot | None, project: str | None) -> Bot:
         if caller is not None and caller.role == "project":
@@ -503,17 +524,18 @@ class Kit:
         raise Refused("name the project: launch --project P --brief-file F")
 
     @staticmethod
-    def brief_problems(text: str, brief_file: str) -> list[str]:
+    def brief_problems(text: str, brief_file: str, checks: Checks) -> list[str]:
         found: list[str] = []
-        if not text.startswith(BRIEF_START):
-            found.append(f"the brief must start with {BRIEF_START}, so the session works in faker-mode")
         if not OWNER_DECISIONS_LINE.search(text):
             found.append('the brief must list the owner\'s decisions on an OWNER DECISIONS: line; write "none: <why>" when there are none')
         if not Path(brief_file).name.startswith(TRIAGE_BRIEF_PREFIX):
             declared = CHANGES_LINE.search(text)
-            if declared is None or not REPOSITORY_CHANGE.match(declared.group(1)):
+            value = declared.group(1) if declared else ""
+            if NO_CHANGE.match(value):
+                found.append(f"{NOT_A_CHANGE}; {CHANGES_FORMAT}; found: {re.sub(r'[\x00-\x1f\x7f]', ' ', declared.group(0))[:80]}")
+            elif declared is None or not REPOSITORY_CHANGE.match(value):
                 seen = re.sub(r"[\x00-\x1f\x7f]", " ", declared.group(0))[:80] if declared else "no CHANGES: line"
-                found.append(f"{NOT_A_CHANGE}; {CHANGES_FORMAT}; found: {seen}")
+                checks.note(f"found: {seen}; launched as a repository change; {CHANGES_FORMAT}")
         if len(text) > MAX_BRIEF_CHARS:
             found.append(f"the brief is longer than {MAX_BRIEF_CHARS} characters; write the detail into a file in the repository and point to it")
         if SECRET_SHAPES.search(text):
@@ -545,11 +567,12 @@ class Kit:
         limited = on_t3code or (dispatch is not None and read_pickup(self.home).enabled)
         cards = kanban.cards(False) if limited or touches else []
         refusals = [t3code_slots(cards, project, self.policy().max_in_flight_t3code).refusal(unit) if on_t3code else self.slots_for(cards, project).refusal(unit)] if limited else []
-        if touches:
-            refusals.append(overlap_refusal(unit, project, touches, cards))
         for refusal in refusals:
             if refusal:
                 checks.run(partial(self.refuse, refusal))
+        overlap = overlap_notice(unit, project, touches, cards) if touches else None
+        if overlap:
+            checks.note(overlap)
         return (kanban, card) if card is not None else None
 
     @staticmethod
@@ -647,10 +670,10 @@ class Kit:
         section, note = held_t3code(found.t3code, repo, self.policy().t3code_projects)
         return replace(found, t3code=section, notices=(*found.notices, *([note] if note else [])))
 
-    def backend_checks(self, brief_file: str, model: str | None, effort: str | None) -> dict[str, BackendCheck]:
+    def backend_checks(self, brief_file: str) -> dict[str, BackendCheck]:
         return {
             "claude": check_claude_backend(self.claude_state),
-            "t3code": lambda dispatch: check_t3code_backend(dispatch, Path(brief_file).name, model, effort),
+            "t3code": lambda dispatch: check_t3code_backend(dispatch, Path(brief_file).name),
         }
 
     def backends(self, owner: str, brief_file: str) -> dict[str, Factory]:
