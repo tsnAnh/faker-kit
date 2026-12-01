@@ -2199,13 +2199,41 @@ class Kit:
             out["jobs_active"] = active
         return out
 
-    def register_project(self, data: dict, repo: str, bot: str, project: str, intervals: dict[str, str | None], slack_channel: str | None) -> None:
+    def resolve_repo(self, name: str) -> tuple[int, str]:
+        try:
+            found = json.loads(self.run(["api", f"repos/{name}", "--jq", "{id: .id, full_name: .full_name}"]))
+            repo_id, full_name = found["id"], found["full_name"]
+        except Refused as err:
+            raise Refused(f"{name} cannot be resolved on GitHub with this machine's gh login ({err})") from err
+        except (ValueError, KeyError, TypeError):
+            raise Refused(f"GitHub gave no repository id for {name}") from None
+        if isinstance(repo_id, bool) or not isinstance(repo_id, int) or not isinstance(full_name, str) or not REPO.match(full_name):
+            raise Refused(f"GitHub gave no repository id for {name}")
+        return repo_id, full_name
+
+    def follow_rename(self, repo: str, bot: str, project: str) -> tuple[str, dict | None]:
+        current = self.bots_file()["bots"].get(bot)
+        stored = str((current or {}).get("repo") or "")
+        if not current or current.get("role") != "project" or current.get("project") != project or not stored or stored.lower() == repo.lower():
+            return repo, None
+        stored_id, _ = self.resolve_repo(stored)
+        asked_id, canonical = self.resolve_repo(repo)
+        if stored_id != asked_id:
+            raise Refused(f"project {project} is {stored} (repository id {stored_id}); {repo} is repository id {asked_id}, a different repository, "
+                          f"so start another project for {repo}")
+        if canonical.lower() == stored.lower():
+            return stored, None
+        return canonical, {"from": stored, "to": canonical, "id": asked_id}
+
+    def register_project(self, data: dict, repo: str, bot: str, project: str, intervals: dict[str, str | None], slack_channel: str | None,
+                         renamed_from: str | None = None) -> None:
         current = data["bots"].get(bot)
         if current and (current.get("role") != "project" or current.get("project") != project):
             raise Refused(f"{bot} is already the {current.get('role')} bot{' of ' + current['project'] if current.get('project') else ''}")
-        if current and str(current.get("repo", "")).lower() != repo.lower():
+        stored = str(current.get("repo", "")) if current else ""
+        if current and stored.lower() != repo.lower() and stored.lower() != (renamed_from or "").lower():
             raise Refused(f"project {project} is {current.get('repo')}; a project has one repository, so start another project for {repo}")
-        entry = {"role": "project", "project": project, "repo": current.get("repo") if current else repo}
+        entry = {"role": "project", "project": project, "repo": repo if renamed_from or not current else current.get("repo")}
         for key, value in intervals.items():
             effective = value if value is not None else (current or {}).get(key)
             if effective and effective != SCHEDULE_DEFAULTS[key]:
@@ -2244,20 +2272,25 @@ class Kit:
         inherited = subscription if subscription is not None else any(self.profiles.subscription_in_use(b) for b in self.bots_file()["bots"])
         use_subscription = not provider and inherited
         config_dir = self.profiles.claude_login() if use_subscription else None
+        repo, rename = self.follow_rename(repo, name, slug)
+        renamed_from = rename["from"] if rename else None
+        shown = {"changed": False} if rename is None else rename
         proposed = copy.deepcopy(self.bots_file())
-        self.register_project(proposed, repo, name, slug, {key: wanted.get(key) for key in SCHEDULE_DEFAULTS}, slack_channel)
+        self.register_project(proposed, repo, name, slug, {key: wanted.get(key) for key in SCHEDULE_DEFAULTS}, slack_channel, renamed_from)
         checked_policy = self.policy_from(proposed)
         self.require_credential()
         self.check_repo_readable(repo)
         self.profiles.check_skill_dirs(name)
         if check:
             profile = self.profiles.live(name)
-            return {"check": True, "bot": name, "project": slug, "repo": repo, "profile": {True: "exists", False: "missing", None: "unknown"}[profile], "ask_owner": checked_policy.ask_owner}
+            state = {True: "exists", False: "missing", None: "unknown"}[profile]
+            return {"check": True, "bot": name, "project": slug, "repo": repo, "rename": {**shown, "applied": False} if rename else shown,
+                    "profile": state, "ask_owner": checked_policy.ask_owner}
         fixed = fix_git_protocol(self.run)
         self.profiles.ensure(name)
         card_prefix, _ = ensure_prefix(self.home, slug, repo)
         data = self.bots_file()
-        self.register_project(data, repo, name, slug, {key: wanted.get(key) for key in SCHEDULE_DEFAULTS}, slack_channel)
+        self.register_project(data, repo, name, slug, {key: wanted.get(key) for key in SCHEDULE_DEFAULTS}, slack_channel, renamed_from)
         policy = self.policy_from(data)
         project_bot = policy.bot(name)
         self.ensure_labels(repo)
@@ -2292,10 +2325,22 @@ class Kit:
             if failed:
                 steps.append(f"The webhook routes are not live: {'; '.join(failed)}. The gateway did not load them without a restart, "
                              f"so the owner runs `{GATEWAY_RESTART}` in their own shell, then faker-kit add-project {repo} again to prove them")
+        if rename:
+            held = self.names_held(policy, rename["from"])
+            if held:
+                steps.append(f"The owner changes {rename['from']} to {rename['to']} in {', '.join(held)} of machine.yaml, then runs faker-kit install --config on it; "
+                             "until then T3 Code and incident settings for this project read as missing and webhook refresh keeps the old name")
         if not out["jobs_active"]:
             again = f"{repo} --provider {provider} --model {model}" if provider else repo
             steps.append(f"The owner signs in to GitHub for this machine in the Pal app, then runs faker-kit add-project {again} again to start the jobs")
-        return {**out, "project": slug, "repo": repo, "launch_checkout": str(checkout), "next": steps, **({"git_protocol_fixed": fixed} if fixed else {})}
+        return {**out, "project": slug, "repo": repo, "rename": {**shown, "applied": True} if rename else shown, "launch_checkout": str(checkout), "next": steps,
+                **({"git_protocol_fixed": fixed} if fixed else {})}
+
+    def names_held(self, policy: Policy, old: str) -> list[str]:
+        machine = self.kept_machine()
+        held = [f"guard.{key}" for key, table in (("t3code_projects", policy.t3code_projects), ("incident_settings", policy.incident_settings))
+                if any(name.lower() == old.lower() for name in table)]
+        return held + (["projects"] if machine and any(p.repo.lower() == old.lower() for p in machine.projects) else [])
 
     def restart_gateway(self) -> str | None:
         try:
@@ -2837,7 +2882,8 @@ def parser() -> argparse.ArgumentParser:
     cmd = sub.add_parser("projects")
     secret_flag(cmd)
     cmd = sub.add_parser("add-project")
-    cmd.add_argument("repo")
+    cmd.add_argument("repo", help="OWNER/REPO. A project has one repository; for a renamed one, give the new name with the project's own --bot and --project: "
+                     "GitHub's repository id decides it is the same one and the stored name is updated in place (--check shows it, a second run changes nothing)")
     cmd.add_argument("--bot")
     cmd.add_argument("--project")
     cmd.add_argument("--model")
