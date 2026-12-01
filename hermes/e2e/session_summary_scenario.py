@@ -165,7 +165,7 @@ def session_scenario(run: Run) -> None:
     mutated = board.mutations()
     again = project("launch", "--brief-file", str(run.brief("lonely-unit.md", brief_text)))
     run.step("launch: a second launch of a unit whose card is running refuses, starts no session, and adds no Session line",
-             again[0] != 0 and "already running" in again[2] and sessions("lonely-unit") == [seen] and board.mutations() == mutated and claude_calls(run) == started + 1,
+             again[0] != 0 and "already has a session" in again[2] and seen in again[2] and sessions("lonely-unit") == [seen] and board.mutations() == mutated and claude_calls(run) == started + 1,
              again[2].strip() or json.dumps(sessions("lonely-unit")))
     cards = len(board.by_key())
     nameless = project("launch", "--brief-file", str(run.brief("no-card-unit.md", brief_text)))

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from datetime import datetime, timezone
 from pathlib import Path
 
 from faker_kit_cards import CHIEF_KEY, completion_pending, hold, part_entry, refresh_work, unit_key
@@ -26,6 +27,9 @@ READY = "faker-kit loop ready"
 LIVE_PARTS = ("in-progress", "ready-to-merge")
 RECONCILE = "faker-kit loop reconcile"
 PENDING_RUN = "pending"
+LAUNCH_RUN = f"{PENDING_RUN} launch"
+LAUNCH_CLAIM_STALE_SECONDS = 30 * 60
+STALE_LAUNCH_REASON = f"faker-kit: a launch claim older than {LAUNCH_CLAIM_STALE_SECONDS // 60} minutes with no session recorded counts as a failed launch"
 
 
 def review_summary(waiting: list[Card]) -> str:
@@ -61,6 +65,48 @@ def session_of(header: Header) -> str | None:
     return run.split(" session ", 1)[1] if " session " in run else None
 
 
+def launching(card: Card) -> bool:
+    return card.header is not None and card.header.fields.get("Run", "").startswith(f"{LAUNCH_RUN} ")
+
+
+def launch_started(card: Card) -> float | None:
+    try:
+        return float(card.header.fields["Launch-at"]) if card.header is not None else None
+    except (KeyError, ValueError):
+        return None
+
+
+def stale_launch(card: Card, now: float) -> bool:
+    started = launch_started(card)
+    return launching(card) and card.header is not None and not card.header.lines("Session") and (started is None or now - started >= LAUNCH_CLAIM_STALE_SECONDS)
+
+
+def when(seconds: float | None) -> str:
+    return datetime.fromtimestamp(seconds, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if seconds is not None else "an unknown time"
+
+
+def existing_session(card: Card, unit: str) -> str:
+    header = card.header
+    started = when(launch_started(card))
+    links = header.lines("Session") if header else []
+    link = links[-1] if links else (session_of(header) if header and not launching(card) else None)
+    if link is None:
+        return (f"the unit card {card.id} for {unit} has no session link yet: a launch is in progress (started {started}), so no second session was launched; "
+                f"wait for it, then faker-kit session summary {unit}")
+    run = (header.fields.get("Run", "") if header else "").split(" ", 1)[0]
+    return (f"the unit card {card.id} for {unit} already has a session: {link} (started {started}, run {run if run.isdigit() else 'unknown'}), "
+            f"so no second session was launched; read it with faker-kit session summary {unit}, steer it with faker-kit session steer {unit}")
+
+
+def release_launch(kanban: Kanban, card: Card, reason: str, now: float, repo: str | None, extra: dict[str, str | None] | None = None) -> None:
+    if kanban.live_run(card.id) is not None:
+        kanban.release(card.id, reason)
+    fresh = kanban.find_card(card.key or "")
+    if fresh is not None and fresh.header is not None:
+        changes: dict[str, str | None] = {"Run": None, "Launch-at": None, "Launch-failed": f"{when(now)} {scrub(reason)}"[:300].replace("\n", " "), **dict.fromkeys(extra or {})}
+        kanban.edit_body_if_changed(fresh.id, refresh(fresh.header.with_fields(changes), fresh.title, repo), fresh.header)
+
+
 def session_label(header: Header) -> str:
     return session_of(header) or (header.lines("Session") or ["launched"])[-1]
 
@@ -72,7 +118,7 @@ def live_unit(card: Card, open_units: dict[tuple[str, str], dict]) -> dict | Non
         return {"pr": pull}
     if card.header and card.header.fields.get("Thread-state") in ENDED_THREADS:
         return None
-    if card.header and (card.header.fields.get("Run") or card.header.lines("Session")):
+    if card.header and ((card.header.fields.get("Run") and not launching(card)) or card.header.lines("Session")):
         return {"session": session_of(card.header) or "launched"}
     return None
 
@@ -315,6 +361,13 @@ def hold_live_units(kanban: Kanban, project: str, bot: str, open_units: dict[tup
     done: list[dict] = []
     skipped: list[str] = []
     for card in kanban.cards(False):
+        if unit_card(card, project) and card.assignee == bot and open_card(card) and stale_launch(card, now):
+            try:
+                release_launch(kanban, card, STALE_LAUNCH_REASON, now, repo)
+                done.append({"unit": card.slug, "card": card.id, "claim": "released", "detail": STALE_LAUNCH_REASON})
+            except KanbanError as err:
+                done.append({"unit": card.slug, "card": card.id, "claim": "refused", "detail": scrub(str(err))[:160]})
+            continue
         claiming = claimable(card, project, bot, open_units)
         if not claiming and not extendable(card, project, bot):
             continue

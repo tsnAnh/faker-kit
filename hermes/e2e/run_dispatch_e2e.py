@@ -43,6 +43,7 @@ import kanban_evidence_scenario
 import kanban_scenario
 import kanban_text_scenario
 import kanban_visibility_scenario
+import launch_claims_scenario
 import merged_gates_scenario
 import merged_ready_scenario
 import parallel_units_scenario
@@ -418,10 +419,15 @@ if len(args) == 2 and args[0] == "--cloud":
         if (projects.get(os.path.realpath(os.getcwd())) or {}).get("hasTrustDialogAccepted") is not True:
             print("Do you trust this folder? 1. Yes, proceed 2. No, exit", flush=True)
             sys.exit(1)
+    import time
+    time.sleep(float(os.environ.get("E2E_CLAUDE_SLEEP", "0")))
+    if os.path.exists(os.environ.get("E2E_CLAUDE_FAIL", "/nonexistent")):
+        print("Error: could not create the cloud session", flush=True)
+        sys.exit(1)
     with open(os.environ["E2E_CLAUDE_LOG"], "a") as out:
         out.write(json.dumps({"argv": args, "cwd": os.getcwd(), **chosen}) + "\n")
     print("Created cloud session: Task", flush=True)
-    print("View: https://claude.ai/code/session_01E2Eabc?from=cli&m=0", flush=True)
+    print("View: https://claude.ai/code/session_01E2Eabc" + (str(os.getpid()) if os.environ.get("E2E_CLAUDE_UNIQUE") else "") + "?from=cli&m=0", flush=True)
 elif args[:2] == ["-p", "--cloud"] and len(args) == 4:
     with open(os.environ["E2E_CLAUDE_LOG"], "a") as out:
         out.write(json.dumps({"argv": args, "cwd": os.getcwd(), "steer": True}) + "\n")
@@ -4886,6 +4892,7 @@ SCENARIOS: dict[str, Callable[[Ctx], None]] = {
     "kanban-claims": lambda c: kanban_claims_scenario.claims_scenario(c.run()),
     "kanban-evidence": lambda c: kanban_evidence_scenario.evidence_scenario(c.run()),
     "kanban-visibility": lambda c: kanban_visibility_scenario.visibility_scenario(c.run()),
+    "launch-claims": lambda c: launch_claims_scenario.launch_scenario(c.run()),
     "cards-follow-sessions": lambda c: importlib.import_module("cards_follow_sessions_scenario").cards_follow_sessions_scenario(c.run()),
     "loop-budget": lambda c: importlib.import_module("loop_budget_scenario").loop_budget_scenario(c.run()),
     "pickup": scenario_pickup,

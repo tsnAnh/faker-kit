@@ -100,12 +100,13 @@ def visibility_scenario(run: Run) -> None:
     out = json_of(launched)
     shown = out.get("card", {})
     session = str(out.get("session"))
-    run.step("visibility case 1 and 4: after loop unit the launch claims the card itself: running, one run with ttl 28800 and the session id as --session, and the run id on the card",
+    run.step("visibility case 1 and 4: after loop unit the launch claims the card before the session starts: running, ttl 28800, the launch label as --session, and the run id and session on the card",
              launched[0] == 0 and shown.get("claim") == "claimed" and card(key)["status"] == "running" and len(live_runs(key)) == 1
-             and live_runs(key)[0]["ttl"] == TTL and live_runs(key)[0]["session"] == session and f"Run: {shown.get('run_id')} session {session}" in board.body(key), json.dumps(shown))
+             and live_runs(key)[0]["ttl"] == TTL and live_runs(key)[0]["session"].startswith("claude launch ")
+             and f"Run: {shown.get('run_id')} session {session}" in board.body(key), json.dumps(shown))
     twice = project("launch", "--brief-file", str(late))
     run.step("visibility case 1: a second launch of a running unit refuses and starts no second session",
-             twice[0] != 0 and "already running" in twice[2] and len(live_runs(key)) == 1, twice[2].strip())
+             twice[0] != 0 and "already has a session" in twice[2] and session in twice[2] and len(live_runs(key)) == 1, twice[2].strip())
 
     run.clock += 7 * HOUR
     swept = project("loop", "check")
