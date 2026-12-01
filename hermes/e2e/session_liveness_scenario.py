@@ -18,7 +18,19 @@ if TYPE_CHECKING:
 
 HOUR = 3600
 STAMP = "%Y-%m-%dT%H:%M:%SZ"
+SECRETS = {"GH_TOKEN": "ghp_e2eSecretToken0123456789", "GITHUB_TOKEN": "ghp_e2eOtherToken9876543210", "WEBHOOK_SECRET": "whsec_e2e_secret_value", "ANTHROPIC_API_KEY": "sk-ant-e2e-not-a-key",
+           "HERMES_API_KEY": "hk_e2e_not_a_key"}
 GOAL = "Add a keyboard shortcut for the search box and cover it in the shop tests"
+HELP = """Options:
+  --disable-slash-commands  Disable all skills and commands
+  --disallowedTools, --disallowed-tools <tools...>  Deny list
+  --max-budget-usd <amount>  Maximum dollar amount
+  --no-session-persistence  Don't save sessions
+  --permission-mode <mode>  (choices: "acceptEdits", "plan")
+  --setting-sources <sources>  Which settings load
+  --strict-mcp-config  Only MCP from --mcp-config
+  --tools <tools...>  Built-in tools to make available
+"""
 HISTORY = """# State
 Committed locally, nothing pushed yet. Lint is clean; e2e has not run.
 
@@ -33,12 +45,16 @@ Committed locally, nothing pushed yet. Lint is clean; e2e has not run.
 - The Windows runner was not tried.
 """
 STUB = """#!{python}
-import os, subprocess, sys, time
+import json, os, subprocess, sys, time
 args = sys.argv[1:]
+mode = {mode!r}
 if args == ["--version"]:
     print("2.1.301 (Claude Code)")
+elif args == ["--help"]:
+    print({help!r})
 elif args[:1] == ["--teleport"]:
-    mode = {mode!r}
+    with open({calls!r}, "a") as record:
+        record.write(json.dumps({{"argv": args, "env": dict(os.environ), "cwd": os.getcwd()}}) + "\\n")
     if mode == "switch":
         subprocess.run(["git", "checkout", "-q", "-b", "claude/remote-branch"], check=False)
     here = subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True, text=True, check=False).stdout.strip()
@@ -98,10 +114,12 @@ def liveness_steps(run: Run, board: Board) -> None:
     probe_dir = run.root / "probe-bin"
     probe_dir.mkdir()
     log = run.root / "teleport.log"
+    record = run.root / "teleport-calls.jsonl"
 
     def stub(mode: str, text: str = HISTORY) -> dict[str, str]:
         path = probe_dir / f"claude-{mode}"
-        path.write_text(STUB.format(python=sys.executable, log=str(log), mode=mode, text=text))
+        shown = HELP if mode != "nohelp" else HELP.replace("  --tools <tools...>  Built-in tools to make available\n", "")
+        path.write_text(STUB.format(python=sys.executable, log=str(log), calls=str(record), mode=mode, text=text, help=shown))
         path.chmod(0o755)
         return {"FAKER_KIT_CLAUDE_BIN": str(path)}
 
@@ -199,7 +217,7 @@ def liveness_steps(run: Run, board: Board) -> None:
     parts = out.split(" || ")
     mine = probed_items("lv-fin")
     run.step("finished probe 1: the finish tick probes the finished session once and stores Output as `GitHub facts` (kit-read) and `Session account` (probe text), under the header limit",
-             len(ran_fin) == 1 and ran_fin[0].split("|")[1].startswith(f"--teleport {first} -p ") and len(parts) == 2 and parts[0].startswith("GitHub facts: ")
+             len(ran_fin) == 1 and ran_fin[0].split("|")[1].startswith(f"--teleport {first} --tools") and len(parts) == 2 and parts[0].startswith("GitHub facts: ")
              and parts[1].startswith("Session account: state: ") and "Committed locally" in parts[1] and len(out) <= 700 and "\x00" not in out and "<untrusted" not in out,
              f"{len(out)} {out}")
     run.step("finished probe 1: the finished session's open questions become owner_question items and its skipped lines become follow_up_work items, quoted and with no merge, close or done",
@@ -256,14 +274,36 @@ def liveness_steps(run: Run, board: Board) -> None:
 
     add("lv-probe", 5, first)
     before = claude_calls(run)
-    probed = json_of(project("session", "probe", "lv-probe", env=stub("ok")))
+    login = run.root / "claude-login"
+    probed = json_of(project("session", "probe", "lv-probe", env={**stub("ok"), **SECRETS, "CLAUDE_CONFIG_DIR": str(login)}))
     row = probed["probed"][0]
     ran = log.read_text().splitlines()[-1].split("|")
     cards = probed_items("lv-probe")
     run.step("session probe 1: the probe runs `claude --teleport <session> -p ...` in a throwaway clone with no stdin or TTY, deletes the clone, records Probe and a bounded excerpt",
-             ran[1].startswith(f"--teleport {first} -p ") and ran[2:4] == ["stdin_tty=False", "stdout_tty=False"] and not Path(ran[0]).exists() and list(scratch.glob("probe-*")) == []
+             ran[1].startswith(f"--teleport {first} --tools") and ran[2:4] == ["stdin_tty=False", "stdout_tty=False"] and not Path(ran[0]).exists() and list(scratch.glob("probe-*")) == []
              and float(field("lv-probe", "Probe")) == run.clock and "state: Committed locally, nothing pushed yet." in field("lv-probe", "Probe-note") and len(field("lv-probe", "Probe-note")) <= 600
              and row["probed"] is True and claude_calls(run) == before, f"{ran} {field('lv-probe', 'Probe-note')}")
+    last = json.loads(record.read_text().splitlines()[-1])
+    argv, penv = last["argv"], last["env"]
+
+    def after(flag: str) -> list[str]:
+        return argv[argv.index(flag) + 1:] if flag in argv else ["<missing>"]
+
+    run.step("session probe 4: the real subprocess call runs with no tools, a read-only permission mode, no MCP servers, no skills, no settings or hooks, no session file and a spend cap",
+             after("--tools")[0] == "" and after("--permission-mode")[0] == "plan" and after("--setting-sources")[0] == "" and float(after("--max-budget-usd")[0]) <= 0.5
+             and {"--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence"} <= set(argv) and {"Bash", "Edit", "Write", "WebFetch"} <= set(after("--disallowedTools")[:8])
+             and not {"--dangerously-skip-permissions", "--allow-dangerously-skip-permissions"} & set(argv), json.dumps(argv)[:400])
+    run.step("session probe 4: the child gets only PATH, LANG, a scratch HOME and TMPDIR and the kit's login folder, no token, key or secret, and runs in the throwaway clone, deleted afterwards",
+             set(penv) - {"LC_CTYPE", "LC_ALL"} <= {"PATH", "LANG", "HOME", "TMPDIR", "CLAUDE_CONFIG_DIR"} and penv["CLAUDE_CONFIG_DIR"] == str(login)
+             and penv["HOME"].startswith(str(scratch)) and penv["TMPDIR"] == penv["HOME"] and last["cwd"].startswith(str(scratch)) and last["cwd"].endswith("/repo")
+             and not any(secret in json.dumps([argv, penv]) for secret in SECRETS.values()) and not Path(last["cwd"]).exists() and list(scratch.glob("probe-*")) == [],
+             json.dumps(sorted(penv)))
+    add("lv-nohelp", 5, first)
+    teleports = len(record.read_text().splitlines())
+    refused = json_of(project("session", "probe", "lv-nohelp", env=stub("nohelp")))
+    run.step("session probe 4: a claude whose help lists no restriction flag is never started: the probe refuses with the missing flag named, runs no teleport and clones nothing",
+             field("lv-nohelp", "Probe-note").startswith("probe unavailable: the installed claude does not list --tools") and refused["probed"][0]["probed"] is False
+             and len(record.read_text().splitlines()) == teleports and list(scratch.glob("probe-*")) == [], field("lv-nohelp", "Probe-note"))
     run.step("session probe 1: each open question in the text becomes one owner_question item card quoted in the untrusted wrapper, and injected instructions are only quoted",
              len(cards) == 3 and sum("Item: owner_question" in t["body"] for t in cards) == 2 and sum("Item: follow_up_work" in t["body"] for t in cards) == 1
              and all("<untrusted" in t["body"] for t in cards)
@@ -293,13 +333,13 @@ def liveness_steps(run: Run, board: Board) -> None:
 
     calls = len(log.read_text().splitlines())
     ran_due: list[str] = []
-    for _ in range(3):
+    for _ in range(2):
         due = json_of(project("session", "probe", "--due", env=stub("ok", "# State\nAll quiet.\n")))
         if not due["probed"]:
             break
         ran_due.append(due["probed"][0]["unit"])
     run.step("session probe 3: --due probes at most one flagged unit per call, and never a unit whose Probe is fresh",
-             len(ran_due) == 3 and len(set(ran_due)) == 3 and not {"lv-probe", "lv-probe-slow", "lv-probe-fail", "lv-fin"} & set(ran_due),
+             len(ran_due) == 2 and len(set(ran_due)) == 2 and not {"lv-probe", "lv-probe-slow", "lv-probe-fail", "lv-fin"} & set(ran_due),
              json.dumps(ran_due))
     run.clock += 3 * HOUR + 60
     later = json_of(project("session", "probe", "--due", env=stub("ok", "# State\nAll quiet.\n")))

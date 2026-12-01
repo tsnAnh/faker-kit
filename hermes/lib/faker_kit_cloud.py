@@ -28,6 +28,11 @@ SESSION_ID = re.compile(r"https://claude\.ai/code/[A-Za-z0-9_-]+|(?:session|cse)
 STEER_SECONDS = 120
 PROBE_SECONDS = 120
 PROBE_PROMPT = "Output a plain-text summary of this entire session history."
+PROBE_BUDGET_USD = "0.25"
+PROBE_TOOLS_DENIED = ("Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch", "Agent", "Task")
+PROBE_FLAGS = ("--tools", "--disallowedTools", "--permission-mode", "--strict-mcp-config", "--disable-slash-commands", "--setting-sources", "--no-session-persistence", "--max-budget-usd")
+PROBE_ENV_KEEP = ("PATH", "LANG")
+HELP_SECONDS = 30
 TRUST_QUESTION = re.compile(r"trust\s*this\s*folder", re.I)
 KEEP_SECONDS = 3 * 24 * 3600
 CHECKOUT = "repo"
@@ -131,6 +136,17 @@ def child_env() -> dict[str, str]:
     return {key: value for key, value in os.environ.items() if key != "CI"}
 
 
+def probe_env(home: Path) -> dict[str, str]:
+    kept = {key: os.environ[key] for key in PROBE_ENV_KEEP if key in os.environ}
+    config = os.environ.get(CLAUDE_CONFIG_DIR) or str(Path.home() / ".claude")
+    return {**kept, "HOME": str(home), "TMPDIR": str(home), CLAUDE_CONFIG_DIR: config}
+
+
+def probe_command(claude: str, session: str) -> list[str]:
+    return [claude, "--teleport", session.rsplit("/", 1)[-1], "--tools", "", "--disallowedTools", *PROBE_TOOLS_DENIED, "--permission-mode", "plan", "--strict-mcp-config",
+            "--disable-slash-commands", "--setting-sources", "", "--no-session-persistence", "--max-budget-usd", PROBE_BUDGET_USD, "-p", PROBE_PROMPT]
+
+
 def reap(proc: subprocess.Popen[bytes], timeout: float | None = None) -> None:
     with contextlib.suppress(subprocess.TimeoutExpired, OSError):
         proc.wait(timeout)
@@ -224,6 +240,15 @@ def write_log(log: Path, text: str, prompt: str) -> str:
     return safe
 
 
+def probe_lacking(claude: str, env: dict[str, str]) -> list[str]:
+    try:
+        text = subprocess.run([claude, "--help"], capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL, timeout=HELP_SECONDS).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return ["a readable --help"]
+    missing = [flag for flag in PROBE_FLAGS if not re.search(rf"(?<![\w-]){re.escape(flag)}(?![\w-])", text)]
+    return missing if missing or '"plan"' in text else ["--permission-mode plan"]
+
+
 @dataclass
 class Cloud:
     run_gh: Runner
@@ -265,10 +290,14 @@ class Cloud:
         scratch.mkdir(mode=0o700, parents=True, exist_ok=True)
         folder = Path(tempfile.mkdtemp(prefix="probe-", dir=scratch))
         try:
-            clone = folder / CHECKOUT
+            clone, home, claude = folder / CHECKOUT, folder / "home", claude_command()
+            home.mkdir(mode=0o700)
+            env = probe_env(home)
+            lacking = probe_lacking(claude, env)
+            if lacking:
+                raise CloudError(f"the installed claude does not list {', '.join(lacking)}, and the probe never runs without its restrictions")
             self.run_gh(["repo", "clone", repo, str(clone), "--", "--depth", "1", "--quiet"])
-            done = subprocess.run([claude_command(), "--teleport", session.rsplit("/", 1)[-1], "-p", PROBE_PROMPT], cwd=clone, capture_output=True, text=True,
-                                  env=child_env(), stdin=subprocess.DEVNULL, timeout=self.probe_seconds)
+            done = subprocess.run(probe_command(claude, session), cwd=clone, capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL, timeout=self.probe_seconds)
         except subprocess.TimeoutExpired:
             raise CloudError(f"claude did not answer within {self.probe_seconds:g} s") from None
         except (OSError, Refused):
