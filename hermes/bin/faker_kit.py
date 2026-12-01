@@ -333,6 +333,7 @@ class Kit:
         self.kanban_runner = kanban_runner
         self.monotonic = monotonic
         self.kanbans: dict[str, Kanban] = {}
+        self.pass_pulls: dict[tuple[str, str], list[dict]] = {}
         self.run, self.now, self.fetch_api, self.fetch_url, self.sleep, self.post = run, now, fetch_api, fetch_url, sleep, post
         self.tool, self.refresher = tool, refresher
         self.home = home or faker_kit_home()
@@ -1478,10 +1479,16 @@ class Kit:
             return sha if SHA.match(sha) else None
         return head
 
+    def open_pulls_of_repo(self, caller: Bot, repo: str) -> list[dict]:
+        key = (caller.name, repo)
+        if key not in self.pass_pulls:
+            self.pass_pulls[key] = Gh(self.home, caller.name, repo, self.run).open_pulls()
+        return self.pass_pulls[key]
+
     def open_units(self, caller: Bot) -> dict[tuple[str, str], dict]:
         found: dict[tuple[str, str], dict] = {}
         for project, repo in sorted(self.role_repos(caller).items()):
-            for pull in Gh(self.home, caller.name, repo, self.run).open_pulls():
+            for pull in self.open_pulls_of_repo(caller, repo):
                 unit = unit_of(pull)
                 if unit and not from_fork(pull, repo):
                     found.setdefault((project, unit), pull)
@@ -1595,7 +1602,7 @@ class Kit:
         for project, repo in sorted(self.role_repos(caller).items()):
             gh = Gh(self.home, caller.name, repo, self.run)
             try:
-                pulls = [*gh.pages(f"repos/{repo}/pulls", {"state": "closed", "sort": "updated", "direction": "desc"}), *gh.open_pulls()]
+                pulls = [*gh.pages(f"repos/{repo}/pulls", {"state": "closed", "sort": "updated", "direction": "desc"}), *self.open_pulls_of_repo(caller, repo)]
             except (Refused, ValueError):
                 continue
             for pull in pulls:
