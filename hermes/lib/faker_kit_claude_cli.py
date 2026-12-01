@@ -15,6 +15,7 @@ from faker_kit_gh import Refused
 
 CLAUDE_BIN_ENV = "FAKER_KIT_CLAUDE_BIN"
 SYSTEM_DIRS_ENV = "FAKER_KIT_CLAUDE_SYSTEM_DIRS"
+NO_ACCOUNT_HOME_ENV = "FAKER_KIT_CLAUDE_NO_ACCOUNT_HOME"
 RECORD_FILE = "claude-path"
 SYSTEM_DIRS = ("/usr/local/bin", "/opt/homebrew/bin")
 PROBE_SECONDS = 30
@@ -54,8 +55,9 @@ def global_npm_prefix(npm: Path) -> Path | None:
 
 def account_homes(env: Mapping[str, str]) -> list[Path]:
     homes: list[Path] = []
-    with contextlib.suppress(KeyError):
-        homes.append(Path(pwd.getpwuid(os.getuid()).pw_dir))
+    if NO_ACCOUNT_HOME_ENV not in env:
+        with contextlib.suppress(KeyError):
+            homes.append(Path(pwd.getpwuid(os.getuid()).pw_dir))
     if env.get("HOME", "").startswith("/") and Path(env["HOME"]) not in homes:
         homes.append(Path(env["HOME"]))
     return homes

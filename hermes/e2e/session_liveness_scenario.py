@@ -12,6 +12,8 @@ from kanban_scenario import BOT, CHIEF, PROJECT, json_of
 from pickup_scenario import card_body, cron
 from session_summary_scenario import claude_calls
 
+PLATFORM_INJECTED = {"LC_CTYPE", "LC_ALL"} | ({"__CF_USER_TEXT_ENCODING"} if sys.platform == "darwin" else set())
+
 if TYPE_CHECKING:
     from kanban_scenario import Board
     from run_dispatch_e2e import Run
@@ -294,8 +296,8 @@ def liveness_steps(run: Run, board: Board) -> None:
              and {"--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence"} <= set(argv) and {"Bash", "Edit", "Write", "WebFetch"} <= set(after("--disallowedTools")[:8])
              and not {"--dangerously-skip-permissions", "--allow-dangerously-skip-permissions"} & set(argv), json.dumps(argv)[:400])
     run.step("session probe 4: the child gets only PATH, LANG, a scratch HOME and TMPDIR and the kit's login folder, no token, key or secret, and runs in the throwaway clone, deleted afterwards",
-             set(penv) - {"LC_CTYPE", "LC_ALL"} <= {"PATH", "LANG", "HOME", "TMPDIR", "CLAUDE_CONFIG_DIR"} and penv["CLAUDE_CONFIG_DIR"] == str(login)
-             and penv["HOME"].startswith(str(scratch)) and penv["TMPDIR"] == penv["HOME"] and last["cwd"].startswith(str(scratch)) and last["cwd"].endswith("/repo")
+             set(penv) - PLATFORM_INJECTED <= {"PATH", "LANG", "HOME", "TMPDIR", "CLAUDE_CONFIG_DIR"} and penv["CLAUDE_CONFIG_DIR"] == str(login)
+             and penv["HOME"].startswith(str(scratch)) and penv["TMPDIR"] == penv["HOME"] and last["cwd"].startswith(str(scratch.resolve())) and last["cwd"].endswith("/repo")
              and not any(secret in json.dumps([argv, penv]) for secret in SECRETS.values()) and not Path(last["cwd"]).exists() and list(scratch.glob("probe-*")) == [],
              json.dumps(sorted(penv)))
     add("lv-nohelp", 5, first)

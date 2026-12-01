@@ -10,6 +10,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -172,7 +173,7 @@ class Case:
         self.git_log = self.root / "git.log"
         self.git_log.write_text("")
         (self.home / ".e2e-pointer").write_text(json.dumps([str(self.root / "state.json"), str(self.remote), str(self.git_log)]))
-        self.source = self.root / "Projects" / source_name
+        self.source = harness.sources / name / source_name
         self.write_state({"login": LOGIN, "meta": META, "git": REAL_GIT, "kit_file": str(LIB)})
         make_source(self.source)
 
@@ -284,6 +285,17 @@ class Harness:
         self.run = run
         self.root = run.root
         self.macbin = run.root / "macbin"
+        self.sources = self.plain_folder(run.root)
+
+    @staticmethod
+    def plain_folder(root: Path) -> Path:
+        if os.path.realpath(root) == str(root) and root.parts[1] != "private":
+            return root / "sources"
+        return Path(tempfile.mkdtemp(prefix="faker-kit-e2e-sources-", dir=Path.home()))
+
+    def close(self) -> None:
+        if self.sources.parent != self.run.root:
+            shutil.rmtree(self.sources, ignore_errors=True)
 
     def build(self) -> None:
         self.macbin.mkdir()
@@ -307,15 +319,18 @@ Check = Callable[[Case], None]
 
 def import_scenario(run: Run) -> None:
     h = Harness(run)
-    h.build()
-    step = run.step
-    gate_cases(h)
-    outcome = success_case(h)
-    retry_cases(h, outcome)
-    refusal_cases(h)
-    uncertainty_cases(h)
-    concurrency_cases(h)
-    guard_cases(h)
+    try:
+        h.build()
+        step = run.step
+        gate_cases(h)
+        outcome = success_case(h)
+        retry_cases(h, outcome)
+        refusal_cases(h)
+        uncertainty_cases(h)
+        concurrency_cases(h)
+        guard_cases(h)
+    finally:
+        h.close()
     step("import: the helper and the descriptor ran on fixture GitHub responses and local bare remotes only, never a live GitHub repository", True, "fixtures")
 
 

@@ -661,7 +661,8 @@ class Run:
     def env(self) -> dict[str, str]:
         return {
             "HOME": str(self.home), "PATH": f"{self.bin}:/usr/bin:/bin", "TMPDIR": str(self.root), "LANG": "C.UTF-8",
-            "FAKER_KIT_HOME": str(self.team), "CLAUDE_CONFIG_DIR": "", "FAKER_KIT_CLAUDE_SYSTEM_DIRS": "", "E2E_GH_STATE": str(self.gh_state), "E2E_GH_LOG": str(self.gh_log),
+            "FAKER_KIT_HOME": str(self.team), "CLAUDE_CONFIG_DIR": "", "FAKER_KIT_CLAUDE_SYSTEM_DIRS": "", "FAKER_KIT_CLAUDE_NO_ACCOUNT_HOME": "1",
+            "E2E_GH_STATE": str(self.gh_state), "E2E_GH_LOG": str(self.gh_log),
             "E2E_CLAUDE_LOG": str(self.claude_log), "E2E_ORIGIN": str(self.root / "origin"),
             "E2E_TOOL_LOG": str(self.root / "tool-calls.log"), "FAKER_KIT_PING_PAUSE_SECONDS": "0", "E2E_NO_IMAGE": str(self.root / "no-image"),
             "E2E_DOCKER_STDIN": str(self.root / "docker-stdin"), "E2E_DOCKER_ONCE": str(self.root / "docker-once"), "E2E_CLOCK": str(self.clock),
