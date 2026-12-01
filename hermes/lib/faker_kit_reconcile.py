@@ -6,6 +6,7 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from faker_kit_card_watch import ENDED_THREADS
 from faker_kit_cards import CardLoop, Merged, bound_pr_url, complete_card, completion_pending, let_go, park_card, part_entry, part_key, waiting_reason
 from faker_kit_gh import Refused, scrub
 from faker_kit_items import blocking
@@ -17,6 +18,7 @@ from faker_kit_refusals import Refusals
 from faker_kit_text import refresh
 
 PullReader = Callable[[str, int], dict]
+Discover = Callable[[], dict[tuple[str, str], set[int]]]
 SHA = re.compile(r"\A[0-9a-f]{40}\Z")
 MERGER = re.compile(r"[^A-Za-z0-9-]")
 CLOSED_UNIT_STATES = ("merged", "abandoned", "closed", "done")
@@ -272,13 +274,21 @@ def part_units(kanban: Kanban, part: Card, cards: list[Card], part_id: int) -> t
                  and (c.id in linked or (c.header.fields.get("Part") == str(part_id) and c.header.fields.get("Project") == project)))
 
 
-def units_prs(kanban: Kanban, units: tuple[Card, ...], repo: str | None) -> tuple[tuple[int, ...], str | None]:
+def found_prs(card: Card, discover: Discover | None) -> tuple[int, ...]:
+    fields = card.header.fields if card.header else {}
+    thread = fields.get("Thread-state")
+    if discover is None or thread == "running" or (card.status == "running" and thread not in ENDED_THREADS):
+        return ()
+    return tuple(sorted(discover().get((fields.get("Project", ""), card.slug), ())))
+
+
+def units_prs(kanban: Kanban, units: tuple[Card, ...], repo: str | None, discover: Discover | None = None) -> tuple[tuple[int, ...], str | None]:
     found: set[int] = set()
     for unit in units:
         prs, problem = card_prs(kanban, unit, repo)
         if problem:
             return (), problem
-        found.update(prs)
+        found.update(prs or found_prs(unit, discover))
     return tuple(sorted(found)), None
 
 
@@ -304,7 +314,7 @@ def candidate_cards(cards: list[Card], kind: str, project: str | None = None, ow
     return found
 
 
-def card_item(kanban: Kanban, cards: list[Card], by_key: dict[str, Card], card: Card, kind: str, repos: dict[str, str]) -> Tracked | None:
+def card_item(kanban: Kanban, cards: list[Card], by_key: dict[str, Card], card: Card, kind: str, repos: dict[str, str], discover: Discover | None = None) -> Tracked | None:
     fields = card.header.fields if card.header else {}
     repo = repos.get(fields.get("Project", ""))
     units: tuple[Card, ...] = ()
@@ -315,18 +325,20 @@ def card_item(kanban: Kanban, cards: list[Card], by_key: dict[str, Card], card: 
         prs = tuple(sorted(set(bound or entry["prs"])))
         if not prs and not problem:
             units = part_units(kanban, card, cards, entry["id"])
-            prs, problem = units_prs(kanban, units, repo)
+            prs, problem = units_prs(kanban, units, repo, discover)
     else:
         ident, outcome = card.slug, fields.get("Outcome", DEFAULT_OUTCOME)
         stages = {**serving_stages(by_key, fields), **dict(line.partition("=")[::2] for line in card.header.lines("Stage"))} if card.header else {}
         prs, problem = card_prs(kanban, card, repo)
+        if not prs and not problem:
+            prs = found_prs(card, discover)
     return Tracked(ident, kind, fields.get("Project", ""), repo, prs, outcome, stages, card, problem, units) if prs or problem or units else None
 
 
 class CardPass:
     def __init__(self, kanban: Kanban, cards: list[Card], kind: str, repos: dict[str, str], budget: Budget, checkpoint: Checkpoint,
-                 project: str | None = None, owner: str | None = None) -> None:
-        self.kanban, self.cards, self.kind, self.repos, self.budget, self.checkpoint = kanban, cards, kind, repos, budget, checkpoint
+                 project: str | None = None, owner: str | None = None, discover: Discover | None = None) -> None:
+        self.kanban, self.cards, self.kind, self.repos, self.budget, self.checkpoint, self.discover = kanban, cards, kind, repos, budget, checkpoint, discover
         self.by_key = {c.key: c for c in cards if c.key}
         self.todo = checkpoint.order(candidate_cards(cards, kind, project, owner))
         checkpoint.keep_only(self.todo)
@@ -338,7 +350,7 @@ class CardPass:
                 self.reach.unreached = tuple(c.id for c in self.todo[index:])
                 return
             try:
-                item = card_item(self.kanban, self.cards, self.by_key, card, self.kind, self.repos)
+                item = card_item(self.kanban, self.cards, self.by_key, card, self.kind, self.repos, self.discover)
             except KanbanError as err:
                 self.reach.unread[card.id] = scrub(str(err))[:160]
                 self.checkpoint.mark(card)
@@ -450,7 +462,7 @@ class CardSettler(Settler):
             if not already_merged(card, state, pr) or acceptance_moves(card, extra):
                 self.loop.update(int(item.ident), state, prs, None, False, self.now, extra=extra, history=f"merged by {merged_by}" if state == "merged" and merged_by else None)
             return
-        mark_unit(self.kanban, card, state, pr, self.now, item.repo, extra)
+        mark_unit(self.kanban, card, state, pr, self.now, item.repo, extra, item.prs if state == "merged" else ())
 
 
 def already_merged(card: Card, state: str, pr: int | None) -> bool:
@@ -462,11 +474,11 @@ def acceptance_moves(card: Card, extra: dict[str, str | None] | None) -> bool:
     return extra is not None and card.header is not None and card.header.fields.get("Acceptance") != extra["Acceptance"]
 
 
-def mark_unit(kanban: Kanban, card: Card, state: str, pr: int | None, now: float, repo: str | None, extra: dict[str, str | None] | None = None) -> None:
+def mark_unit(kanban: Kanban, card: Card, state: str, pr: int | None, now: float, repo: str | None, extra: dict[str, str | None] | None = None, also: Iterable[int] = ()) -> None:
     header = card.header
     moved = not already_merged(card, state, pr)
     if header is not None and (moved or acceptance_moves(card, extra)):
-        prs = sorted({*recorded_prs(header.fields.get("PRs", "")), *([pr] if pr else [])})
+        prs = sorted({*recorded_prs(header.fields.get("PRs", "")), *([pr] if pr else []), *also})
         changes: dict[str, str | None] = {"State": state, "PRs": ",".join(str(p) for p in prs) or None, **(extra or {})}
         if moved:
             changes["Updated"] = str(float(now))

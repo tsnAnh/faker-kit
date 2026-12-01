@@ -61,7 +61,9 @@ def kanban_main():
     clock = float(os.environ.get("E2E_CLOCK", "1"))
     for run in st["runs"]:
         expires = run.get("claim_expires")
-        if run["ended_at"] is None and isinstance(expires, (int, float)) and expires < clock:
+        silent = st.get("no_heartbeat_after")
+        quiet = bool(silent) and clock - max(run.get("last_heartbeat_at") or 0, run["started_at"]) >= silent
+        if run["ended_at"] is None and ((isinstance(expires, (int, float)) and expires < clock) or quiet):
             stale = next((t for t in st["tasks"] if t["id"] == run["task_id"]), None)
             run["ended_at"], run["status"] = clock, "reclaimed"
             if stale is not None and stale["status"] == "running":

@@ -16,6 +16,9 @@ from faker_kit_text import refresh
 
 EXPIRY_WINDOW = 30 * 60
 EXTEND_BELOW = 2 * 3600
+HEARTBEAT_EVERY = 3600
+ENDED_THREADS = ("completed", "failed", "interrupted")
+CAUSE_LIST = 5
 DRAFT_AFTER_SESSION_MINUTES = 30
 READY = "faker-kit loop ready"
 LIVE_PARTS = ("in-progress", "ready-to-merge")
@@ -61,6 +64,8 @@ def live_unit(card: Card, open_units: dict[tuple[str, str], dict]) -> dict | Non
     pull = open_units.get((fields.get("Project", ""), card.slug))
     if pull is not None:
         return {"pr": pull}
+    if card.header and card.header.fields.get("Thread-state") in ENDED_THREADS:
+        return None
     if card.header and (card.header.fields.get("Run") or card.header.lines("Session")):
         return {"session": session_of(card.header) or "launched"}
     return None
@@ -91,10 +96,15 @@ def session_ended(kanban: Kanban, card: Card, pull: dict, summary_time: Callable
     return float(max(ends)) if ends else None
 
 
+def heartbeat_due(run: dict[str, object], now: float) -> bool:
+    seen = [v for v in (run.get("last_heartbeat_at"), run.get("started_at")) if isinstance(v, (int, float)) and not isinstance(v, bool)]
+    return bool(seen) and now - max(seen) >= HEARTBEAT_EVERY
+
+
 def sweep(kanban: Kanban, card: Card, now: float) -> tuple[str, bool] | None:
     run = kanban.live_run(card.id)
     expires = run.get("claim_expires") if run else None
-    if run is None or not isinstance(expires, (int, float)) or expires - now >= EXTEND_BELOW:
+    if run is None or not isinstance(expires, (int, float)) or (expires - now >= EXTEND_BELOW and not heartbeat_due(run, now)):
         return None
     left = minutes(expires - now)
     try:
@@ -122,17 +132,40 @@ def duplicate_groups(rows: list[EvidenceRow]) -> list[dict]:
             for (kind, _), found in groups.items() if len(found) > 1]
 
 
+CAUSES = {
+    "done_not_closed": "faker-kit loop reconcile (a merged pull request closes its card; a card Kanban refused retries on its own hold)",
+    "stale": "faker-kit loop reconcile (re-claims a live unit and heartbeats it); faker-kit loop thread <unit> --state running|completed|failed|interrupted for a T3 unit",
+    "waiting_on_cap": "none: the unit launches when a running unit's pull request merges (faker-kit pickup status shows the free slots)",
+    "waiting_on_dependency": "none: the unit follows the cards it waits on; finish or close those",
+    "truly_idle": "pickup launches it when it is on; otherwise write its brief and run faker-kit launch, or close it with faker-kit loop close",
+}
+STALE_CLASSES = ("claim_expiring", "stale_blocked", "live_not_running")
+DONE_CLASSES = ("merged_not_done",)
+
+
+def cause_view(found: dict[str, list[str]]) -> dict[str, dict]:
+    return {name: {"count": len(found.get(name, [])), "cards": found.get(name, [])[:CAUSE_LIST], "more": max(0, len(found.get(name, [])) - CAUSE_LIST), "fix": fix}
+            for name, fix in CAUSES.items()}
+
+
 def check(kanban: Kanban, role: str, project: str | None, open_units: dict[tuple[str, str], dict], now: float, bot: str | None = None, evidence: bool = False,
-          summary_time: Callable[[dict], float | None] | None = None, budget: Budget | None = None, checkpoint: Checkpoint | None = None) -> dict:
+          summary_time: Callable[[dict], float | None] | None = None, budget: Budget | None = None, checkpoint: Checkpoint | None = None,
+          free_slots: Callable[[list[Card], str], int | None] | None = None) -> dict:
     scope = None if role == "chief" else project
     cards = kanban.cards(False)
     by_id = {c.id: c for c in cards}
     reviewing = items_by_unit(cards)
     known = {(c.header.fields.get("Project", ""), c.slug) for c in cards if c.header and unit_card(c, None)}
     findings: list[dict] = []
+    causes: dict[str, list[str]] = {}
     sweeps = role != "chief" and kanban.board().dispatch_mode == EXTERNAL
 
+    def tally(cause: str, card: Card) -> None:
+        causes.setdefault(cause, []).append(card.ref or card.id)
+
     def report(kind: str, card: Card | None, subject: str, saw: str, fix: str, action: bool = True) -> None:
+        if card is not None and (kind in DONE_CLASSES or kind in STALE_CLASSES):
+            tally("done_not_closed" if kind in DONE_CLASSES else "stale", card)
         findings.append({"class": kind, "card": card.id if card else None, "subject": subject, "saw": saw, "fix": fix, "needs_action": action,
                          "line": f"{card.id if card else 'no card'} {subject}: {saw}; fix: {fix}"})
 
@@ -180,9 +213,13 @@ def check(kanban: Kanban, role: str, project: str | None, open_units: dict[tuple
                        "the owning session addresses each item and the reviewer approves or resolves the thread (the kit closes the item on its next faker-kit item scan); "
                        "only the owner waives one, through the chief: faker-kit item waive <card> --reason TEXT")
             if role == "project" and bot and project and needs_brief(card, bot, project) and not live_unit(card, open_units):
+                tally("truly_idle", card)
                 report("needs_brief", card, subject, "ready, but only a title and no owner decisions, so pickup never launches it", "ask the chief for a brief or owner decisions", False)
                 return
             live = live_unit(card, open_units)
+            if not live and card.status in ("ready", "todo"):
+                free = free_slots(cards, fields.get("Project", "")) if free_slots is not None else None
+                tally("waiting_on_dependency" if card.status == "todo" or fields.get("Waits-on") else "waiting_on_cap" if free == 0 else "truly_idle", card)
             draft = live.get("pr") if live else None
             if summary_time is not None and draft is not None and draft.get("draft"):
                 ended = session_ended(kanban, card, draft, summary_time)
@@ -207,6 +244,7 @@ def check(kanban: Kanban, role: str, project: str | None, open_units: dict[tuple
             report("part_inconsistent", card, subject, f"ledger {state}, no unit card running ({', '.join(f'{u.id} {u.status}' for u in units)})",
                    f"{RECONCILE} (in {owner_bot}'s chat), or faker-kit loop set {ident} --state waiting --waits-on <project>#<n>")
         elif units and all(u.status == "done" for u in units) and card.status in ("ready", "todo"):
+            tally("done_not_closed", card)
             report("part_inconsistent", card, subject, f"every unit card done, part card {card.status}", f"{RECONCILE}, or faker-kit loop set {ident} --state <merged|abandoned>")
 
     todo = [c for c in cards if c.header is not None and not c.archived and (unit_card(c, scope) or (role == "chief" and chief_part(c)))]
@@ -235,7 +273,7 @@ def check(kanban: Kanban, role: str, project: str | None, open_units: dict[tuple
                 continue
             report("live_not_running", None, f"unit {unit} in {proj}", f"PR #{pull['number']} open, no unit card", f"faker-kit loop unit {unit} --pr {pull['number']}")
     action = [f for f in findings if f["needs_action"]]
-    return {"findings": findings, "lines": [f["line"] for f in findings], "ok": not action and reach.complete, "needs_action": bool(action), **reach.view()}
+    return {"findings": findings, "lines": [f["line"] for f in findings], "ok": not action and reach.complete, "needs_action": bool(action), "causes": cause_view(causes), **reach.view()}
 
 
 def claimable(card: Card, project: str, bot: str, open_units: dict[tuple[str, str], dict]) -> bool:

@@ -218,4 +218,5 @@ class T3CodeLauncher:
             "after": "the thread starts", "read": READ_TOOL, "then": f"pipe the result to: faker-kit session verify {self.unit}",
             "expect": chosen, "on_difference": "report the unit failed to the owner and interrupt the thread",
         }
+        fields["record_thread"] = f"after the call, record the reply's threadId: faker-kit loop thread {self.unit} --state running --thread <threadId>"
         return LaunchResult(fields)
