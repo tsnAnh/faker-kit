@@ -52,6 +52,7 @@ import pickup_scenario
 import prompt_size_scenario
 import ready_scenario
 import refresh_scenario
+import requirements_packet_scenario
 import review_items_scenario
 import routing_scenario
 import session_conflicts_scenario
@@ -100,11 +101,11 @@ def sha(letter: str) -> str:
 
 
 FAKE_GH = r'''
-import json, os, re, sys, urllib.parse
-from pathlib import Path
+import json, os, re, sys
 
-state_path = Path(os.environ["E2E_GH_STATE"])
-state = json.loads(state_path.read_text())
+state_path = os.environ["E2E_GH_STATE"]
+with open(state_path) as stored:
+    state = json.load(stored)
 root_state = state
 args = sys.argv[1:]
 with open(os.environ["E2E_GH_LOG"], "a") as log:
@@ -117,8 +118,9 @@ if state.get("gh_auth"):
 
 
 def save():
-    staged = state_path.with_name(f".{state_path.name}.{os.getpid()}")
-    staged.write_text(json.dumps(root_state))
+    staged = os.path.join(os.path.dirname(state_path), f".{os.path.basename(state_path)}.{os.getpid()}")
+    with open(staged, "w") as handle:
+        handle.write(json.dumps(root_state))
     os.replace(staged, state_path)
 
 
@@ -177,6 +179,7 @@ def pull_row(pull):
 
 
 if args[0] == "api":
+    import urllib.parse
     positional, fields, method = options(args[1:])
     split = urllib.parse.urlsplit(positional[0])
     route = split.path
@@ -373,6 +376,7 @@ elif args[:2] == ["issue", "close"]:
     save()
 elif args[:2] == ["repo", "clone"]:
     import subprocess
+    from pathlib import Path
     origin = Path(os.environ["E2E_ORIGIN"])
     if not (origin / ".git").exists():
         subprocess.run(["git", "init", "-q", "-b", "main", str(origin)], check=True)
@@ -1150,15 +1154,15 @@ def launch_scenario(run: Run) -> None:
              "Before any `faker-kit handoff` or brief, read the files the change touches" in chief and "batch every open requirement into ONE `clarify` to the owner" in chief
              and "Skip the clarify only for a pure bug fix whose expected behaviour is already obvious from the report." in chief
              and "Never approve a bot's design choice that adds a new pattern (a switch, screen, flag) without asking the owner." in chief
-             and "then a line `Owner decisions: <the same text as --decisions>`" in chief, "")
+             and "then a line `Owner decisions: <the `owner_decisions` line `faker-kit handoff` printed>`, then a line `Requirements packet:" in chief, "")
     templates = [(HERMES / "templates" / name).read_text() for name in ("fix-issue-brief.md", "triage-incident-brief.md")]
     run.step("the dispatch skill puts an open requirement to the owner with clarify or back to the chief, and has the OWNER DECISIONS brief field before VERIFY",
              "Never decide an open requirement or UI choice yourself: put it to the owner with `clarify` (real options, recommended first) or return it to the chief." in dispatch
              and "ACCEPTANCE, OWNER DECISIONS, CHANGES, NEEDS-MAC-TEST, VERIFY," in dispatch
              and all(re.search(r"^OWNER DECISIONS: none: \S", t, re.M) for t in templates), "")
-    chief_handoff = "Owner decisions: <the owner's answers, or none: <why>>"
+    chief_handoff = "Owner decisions: <the packet's decisions with their sources, or none: <why> for a bug fix>"
     run.step("the brief's OWNER DECISIONS: none line (the shipped templates), the chief's handoff line, and launch's check stay as inputs",
-             chief_handoff in chief and "then a line `Owner decisions: <the same text as --decisions>`" in chief, "")
+             chief_handoff in chief and "then a line `Owner decisions: <the `owner_decisions` line `faker-kit handoff` printed>`, then a line `Requirements packet:" in chief, "")
     shipped = [path for path in [*HERMES.rglob("*"), HERMES.parent / "AGENTS.md"]
                if path.is_file() and path.suffix in {".md", ".py", ".sh", ".yaml", ".yml", ".json", ".txt"}
                and not {"e2e", "vendor", "__pycache__"} & set(path.relative_to(HERMES.parent).parts)]
@@ -4784,7 +4788,7 @@ def scenario_owner_merge(c: Ctx) -> None:
 
 def scenario_pickup(c: Ctx) -> None:
     run = c.run()
-    pickup_scenario.pickup_scenario(run)
+    pickup_scenario.pickup_scenario(run, shop_and_crm, ready_head, check_run)
     pickup_limits_step(run)
 
 
@@ -4843,6 +4847,8 @@ SCENARIOS: dict[str, Callable[[Ctx], None]] = {
     "kanban-text": lambda c: kanban_text_scenario.kanban_text_scenario(c.run()),
     "kanban-backfill": lambda c: kanban_text_scenario.kanban_backfill_scenario(c.run()),
     "kanban-close": lambda c: kanban_text_scenario.kanban_close_scenario(c.run()),
+    "requirements-packet": lambda c: requirements_packet_scenario.requirements_packet_scenario(c.run()),
+    "requirements-packet-rules": lambda c: requirements_packet_scenario.requirements_packet_rules_scenario(c.run()),
     "card-refs": lambda c: card_refs_scenario.card_refs_scenario(c.run()),
     "card-refs-backfill": lambda c: card_refs_scenario.card_backfill_refs_scenario(c.run()),
     "card-prefixes": lambda c: card_prefix_scenario.card_prefix_scenario(c.run()),

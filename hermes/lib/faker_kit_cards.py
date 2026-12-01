@@ -5,7 +5,7 @@ import json
 import os
 import re
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from faker_kit_gh import scrub
@@ -31,6 +31,7 @@ from faker_kit_loop import (
     show_view,
 )
 from faker_kit_merge import unit_of
+from faker_kit_packet import stored_packet, with_packet_text
 from faker_kit_refs import belongs_elsewhere, clean_phrase, ensure_prefix, find_ref, foreign, known_ref, next_ref, numbered, owner_of, with_ref
 from faker_kit_session_card import steered
 from faker_kit_text import WAITING_FOR_ACCEPTANCE, pull_numbers, refresh, summary_of
@@ -251,8 +252,9 @@ def part_entry(card: Card) -> dict:
         if stage not in STAGES:
             raise shape
         stages[stage] = ref
+    packet = stored_packet(header.text)
     return {"id": ident, "project": fields["Project"], "bot": fields["Bot"], "part": summary_of(header, card.title), "decisions": fields.get("Decisions", ""),
-            "outcome": outcome, "stages": stages, "state": state, "prs": prs, "waits_on": fields.get("Waits-on"),
+            **({"packet": packet} if packet else {}), "outcome": outcome, "stages": stages, "state": state, "prs": prs, "waits_on": fields.get("Waits-on"),
             "added": number(fields.get("Added"), card, "Added"), "updated": number(fields.get("Updated"), card, "Updated"), "reported": fields.get("Reported")}
 
 
@@ -305,8 +307,9 @@ class CardLoop:
     def entries(self) -> list[dict]:
         return sorted((part_entry(c) for c in part_cards(self.kanban)), key=lambda e: e["id"])
 
-    def add(self, project: str, owner_bot: str, repo: str, text: str, decisions: str, now: float, outcome: str = DEFAULT_OUTCOME, title: str | None = None) -> dict:
-        part, owner_decisions = check_new(text, decisions, outcome)
+    def add(self, project: str, owner_bot: str, repo: str, text: str, decisions: str, now: float, outcome: str = DEFAULT_OUTCOME, title: str | None = None,
+            packet: dict | None = None) -> dict:
+        part, owner_decisions = check_new(text, decisions, outcome, packet)
         with self.locked():
             self.kanban.require_external()
             held_part(self.entries(), project, part)
@@ -315,13 +318,25 @@ class CardLoop:
             card_title = with_ref(ref, clean_phrase(title, ref))
             next_id = max(max((e["id"] for e in self.entries()), default=0), ledger_max(self.home, self.bot)) + 1
             for _ in range(5):
-                entry = new_entry(next_id, project, owner_bot, part, owner_decisions, outcome, now)
+                entry = new_entry(next_id, project, owner_bot, part, owner_decisions, outcome, now, packet)
                 header = refresh(entry_header(entry).with_fields({"Ref": ref}), part, repo)
+                header = replace(header, text=with_packet_text(header.text, packet)) if packet else header
                 made = self.kanban.create(NewCard(part_key(next_id), card_title, header, self.bot, self.bot, outcome_contract(outcome, repo), completion_contract(repo)))
                 if made.title == card_title and made.ref == ref and made.header is not None and made.header.fields.get("Project") == project:
                     return {**part_row(entry), "card": made.id, "ref": ref, "title": card_title, **prefix_note(project, ref, registered)}
                 next_id += 1
         raise LoopError("could not reserve a part id; run the handoff again")
+
+    def store_packet(self, part_id: int, packet: dict, now: float) -> dict:
+        with self.locked():
+            self.kanban.require_external()
+            card = self.kanban.find_card(part_key(part_id), archived=True)
+            if card is None or card.header is None:
+                raise LoopError(f"no part {part_id}; faker-kit loop lists them")
+            entry = part_entry(card)
+            fresh = replace(card.header.with_fields({"Updated": str(float(now))}), text=with_packet_text(card.header.text, packet))
+            self.kanban.edit_body_if_changed(card.id, fresh, card.header)
+        return {**entry, "packet": packet}
 
     def update(self, part_id: int, state: str | None, prs: list[int], waits_on: str | None, reported: bool, now: float, evidence: list[str] | None = None,
                head: Callable[[str, list[int]], str | None] | None = None, extra: dict[str, str | None] | None = None,
