@@ -360,7 +360,9 @@ class WaitExpired(Hold):
 
 
 class PutFailed(Refused):
-    pass
+    def __init__(self, message: str, landed: bool | None) -> None:
+        super().__init__(message)
+        self.landed = landed
 
 
 class Kit:
@@ -1047,9 +1049,16 @@ class Kit:
                     verdict = merge_verdict(snapshot)
                     if not isinstance(verdict, Merge):
                         raise Refused(verdict.reason)
-                    landed = self.put_merge(gh, repo, pr, head)
                     if override is not None:
-                        self.record_override(bot, pr, landed, override, verdict.bypassed)
+                        self.intend_override(bot, pr, head, override, verdict.bypassed)
+                    try:
+                        landed = self.put_merge(gh, repo, pr, head)
+                    except PutFailed as failed:
+                        if override is not None:
+                            self.finish_override(bot, pr, head, override, verdict.bypassed, "refused" if failed.landed is False else "unconfirmed")
+                        raise
+                    if override is not None:
+                        self.finish_override(bot, pr, head, override, verdict.bypassed, "merged")
                     return landed, verdict.bypassed, marked
             self.sleep(min(MERGE_WAIT_POLL_SECONDS, wait - elapsed))
 
@@ -1297,12 +1306,30 @@ class Kit:
             return {**result, "completion": "pending", "detail": f"{result.get('detail', '')}; {scrub(str(err))}; faker-kit loop reconcile closes the card in the kit"}
         return {**result, "completion": "pending"}
 
-    def record_override(self, bot: Bot, pr: int, head: str, override: Override, bypassed: tuple[str, ...]) -> None:
-        row = {"at": self.now(), "bot": bot.name, "repo": str(bot.repo), "pr": pr, "head": head, "source": override.source, "reason": scrub(override.reason)[:300], "bypassed": list(bypassed)}
+    def record_override(self, bot: Bot, pr: int, head: str, override: Override, bypassed: tuple[str, ...], phase: str) -> None:
+        row = {"at": self.now(), "bot": bot.name, "repo": str(bot.repo), "pr": pr, "head": head, "phase": phase, "source": override.source,
+               "reason": scrub(override.reason)[:300], "bypassed": list(bypassed)}
         path = self.home / "merge" / "overrides.jsonl"
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a") as out:
-            out.write(json.dumps(row, sort_keys=True) + "\n")
+        try:
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a") as out:
+                out.write(json.dumps(row, sort_keys=True) + "\n")
+                out.flush()
+                os.fsync(out.fileno())
+        except OSError as err:
+            raise Refused(f"the override ledger merge/overrides.jsonl cannot be written ({scrub(str(err))})") from err
+
+    def intend_override(self, bot: Bot, pr: int, head: str, override: Override, bypassed: tuple[str, ...]) -> None:
+        try:
+            self.record_override(bot, pr, head, override, bypassed, "intent")
+        except Refused as err:
+            raise Refused(f"#{pr} was not merged: {err}; an override is recorded before it merges, so fix the ledger and ask again") from err
+
+    def finish_override(self, bot: Bot, pr: int, head: str, override: Override, bypassed: tuple[str, ...], phase: str) -> None:
+        try:
+            self.record_override(bot, pr, head, override, bypassed, phase)
+        except Refused as err:
+            print(f"faker-kit: the override ledger has the intent row for #{pr} but not its outcome ({phase}): {err}", file=sys.stderr)
 
     def put_merge(self, gh: Gh, repo: str, pr: int, head: str) -> str:
         try:
@@ -1311,7 +1338,7 @@ class Kit:
             landed = self.landed_after_error(gh, pr, head)
             if landed:
                 return head
-            raise PutFailed(self.put_failure(pr, landed, err)) from err
+            raise PutFailed(self.put_failure(pr, landed, err), landed) from err
         return head
 
     @staticmethod
