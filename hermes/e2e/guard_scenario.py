@@ -377,7 +377,8 @@ def custom_rules(host: Host) -> None:
     host.step("guard: an untrusted_readers glob wraps the output of a command inside a subshell, a brace group, a compound command, $( ), backticks, and process substitution",
               not wrong, f"{len(grouped) * 2} results" if not wrong else wrong[0])
     host.policy()
-    asked = {command: host.terminal(command, "ong-xay", label="bootstrap read-only") for command in ("faker-kit status <(rm -rf x)", "faker-kit status >(tee y)", "faker-kit status; (rm -rf x)", "echo $(rm -rf x)")}
+    sneaks = ("faker-kit status <(rm -rf x)", "faker-kit status >(tee y)", "faker-kit status; (rm -rf x)", "echo $(rm -rf x)")
+    asked = {command: host.terminal(command, "ong-xay", label="bootstrap read-only") for command in sneaks}
     host.step("guard: a process substitution or subshell after a read-only faker-kit command still goes to the bootstrap bot's approval", all(action(v) == "approve" for v in asked.values()),
               str({c: action(v) for c, v in asked.items()}))
 

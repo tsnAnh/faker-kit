@@ -37,7 +37,7 @@ CHAT_TOOLS = ("message_agent", "clarify", "todo_*", "skills_list", "skill_view",
 PATH_ARGS = {"write_file": ("path",), "patch": ("path",), "read_file": ("path",), "search_files": ("path",)}
 PROGRAM = "faker-kit"
 QUOTING = re.compile(r"""["'`\\]""")
-SEGMENT_SPLIT = re.compile(r"\|\||&&|[;|&\n]|\$\(|`|\)")
+SEGMENT_SPLIT = re.compile(r"\|\||&&|[;|&\n]|\$?\(|`|\)")
 ENV_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=\S*$")
 
 NAME = re.compile(r"\A[a-z0-9][a-z0-9_-]{0,63}\Z")
@@ -140,7 +140,7 @@ def command_segments(command: str) -> list[str]:
     out = []
     for raw in SEGMENT_SPLIT.split(command or ""):
         words = raw.strip().split()
-        while words and ENV_ASSIGN.match(words[0]):
+        while words and (ENV_ASSIGN.match(words[0]) or words[0] in SHELL_KEYWORDS):
             words.pop(0)
         if words:
             words[0] = Path(words[0]).name
@@ -575,10 +575,11 @@ def scan_shell_cached(text: str) -> tuple[tuple[str, ...], str]:
     segments: list[str] = []
     current: list[str] = []
     clean: list[str] = []
-    quote, nested, line_start, i, size = "", 0, 0, 0, len(text)
+    quote, line_start, i, size, ticks = "", 0, 0, len(text), False
     pending: list[tuple[str | None, bool]] = []
     closers: list[str] = []
     word_parens: list[bool] = []
+    frames: list[tuple[int, str]] = []
     next_boundary = True
 
     def put(chunk: str) -> None:
@@ -611,17 +612,20 @@ def scan_shell_cached(text: str) -> tuple[tuple[str, ...], str]:
             if char == quote[-1]:
                 quote = ""
             elif quote == '"' and text.startswith("$(", i):
-                nested += 1
+                if opener := arithmetic_closer(text, i, bool(closers), current):
+                    closers.append(opener)
+                frames.append((len(word_parens), ")"))
+                word_parens.append(True)
+                quote, next_boundary = "", True
+                clean.append('"')
                 cut("$(")
                 i += 2
                 continue
             elif quote == '"' and char == "`":
-                cut(char)
-                i += 1
-                continue
-            elif quote == '"' and char == ")" and nested:
-                nested -= 1
-                cut(char)
+                frames.append((len(word_parens), "`"))
+                quote = ""
+                clean.append('"')
+                cut("$(")
                 i += 1
                 continue
         elif char == "\\":
@@ -668,11 +672,30 @@ def scan_shell_cached(text: str) -> tuple[tuple[str, ...], str]:
             continue
         elif char == "(":
             word_parens.append(bool(word_parens and word_parens[-1] and i and text[i - 1] == "("))
-        elif char in ";|&`)":
-            closes_word = bool(word_parens.pop()) if char == ")" and word_parens else False
-            next_boundary = char not in "`)" or (char == ")" and not closes_word)
             cut(char)
             i += 1
+            next_boundary = True
+            continue
+        elif char == "`":
+            reopens = bool(frames) and frames[-1] == (len(word_parens), "`")
+            cut(")" if reopens or ticks else "$(")
+            if reopens:
+                quote = '"'
+                clean.append(quote)
+                frames.pop()
+            else:
+                ticks = not ticks
+            i += 1
+            continue
+        elif char in ";|&)":
+            closes_word = bool(word_parens.pop()) if char == ")" and word_parens else False
+            next_boundary = char != ")" or not closes_word
+            cut(char)
+            i += 1
+            if char == ")" and frames and frames[-1] == (len(word_parens), ")"):
+                quote = '"'
+                clean.append(quote)
+                frames.pop()
             continue
         elif char == "\n":
             next_boundary = True
