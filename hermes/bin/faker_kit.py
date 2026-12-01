@@ -70,7 +70,7 @@ from faker_kit_conflicts import (
     with_detail,
 )
 from faker_kit_conflicts import decide as decide_conflict
-from faker_kit_cron_list import cron_jobs
+from faker_kit_cron_list import cron_copies, cron_jobs
 from faker_kit_env import CLAUDE_CONFIG_DIR, EnvFileError, parse_env_file, set_env, use_bot_env
 from faker_kit_gh import NAME, Coded, Gh, Refused, Runner, credential_problem, credential_state, fix_git_protocol, run_gh, scrub
 from faker_kit_guard.policy import (
@@ -87,6 +87,7 @@ from faker_kit_guard.policy import (
     parse_policy,
 )
 from faker_kit_guard.t3code import SECRET_SHAPES
+from faker_kit_hooks import WAKE_POLLS, Answered, stale_events, verdict
 from faker_kit_host import GITHUB_CODES, Tool, clean, envelope, reconcile_tunnel, run_tool
 from faker_kit_import import GITHUB_REPO, ImportRefused
 from faker_kit_import import prepare as prepare_import
@@ -219,6 +220,7 @@ EXIT_AMBIGUOUS = 3
 EXIT_ACTION = 4
 DIGEST_RECONCILE_SHARE = 0.6
 EXIT_PARTIAL = 5
+EXIT_HOOKS = 6
 MATCH_MAX_CHARS = 100
 SHA = re.compile(r"\A[0-9a-f]{40}\Z")
 UPDATED_AT = re.compile(r"\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z")
@@ -254,7 +256,9 @@ def post_ping(url: str, headers: dict[str, str], body: bytes) -> int | str:
     try:
         conn.request("POST", parts.path or "/", body=body, headers=headers)
         answer = conn.getresponse()
-        return Redirected(answer.status, answer.getheader("Location") or "") if 300 <= answer.status < 400 else answer.status
+        if 300 <= answer.status < 400:
+            return Redirected(answer.status, answer.getheader("Location") or "")
+        return Answered(answer.status, answer.read(2048).decode("utf-8", "replace")) if 200 <= answer.status < 300 else answer.status
     except (OSError, http.client.HTTPException) as err:
         return f"unreachable ({err.__class__.__name__})"
     finally:
@@ -2189,6 +2193,8 @@ class Kit:
             chief = next((b.name for b in self.policy().bots.values() if b.role == "chief"), None)
             changes = self.profiles.ensure_jobs(bot.name, "project-jobs.md", intervals, bot.slack_channel, active, chief)
             out["jobs_created"], out["jobs_removed"] = changes.created, changes.removed
+            if changes.duplicates:
+                out["jobs_duplicates_removed"] = changes.duplicates
             if chief is None:
                 out["chief_news"] = "no chief bot on this machine, so faker-kit-chief-news is not set up"
             out["jobs_active"] = active
@@ -2196,6 +2202,8 @@ class Kit:
             active = self.profiles.github_login(home, self.machine_login())
             changes = self.profiles.ensure_jobs(bot.name, "chief-jobs.md", {}, None, active)
             out["jobs_created"], out["jobs_removed"] = changes.created, changes.removed
+            if changes.duplicates:
+                out["jobs_duplicates_removed"] = changes.duplicates
             out["jobs_active"] = active
         return out
 
@@ -2312,7 +2320,11 @@ class Kit:
         if webhook_url:
             out["webhooks"] = self.webhooks(webhook_url, [(name, repo)])
             out["loaded"], failed, unreachable = self.load_routes(name, out["webhooks"], reload_gateway)
-            out["events"] = self.probe_events(name, repo, webhook_url, parse_env_file(self.root / ".env").get(secret_env(name), ""), True)
+            out["events"], out["layers"], restarted = self.verify_hooks(name, repo, out["webhooks"], webhook_url, parse_env_file(self.root / ".env").get(secret_env(name), ""),
+                                                                        reload_gateway, bool(out.get("jobs_active")))
+            if restarted:
+                out["events_reloaded"] = "restart (the loaded routes did not list every event)"
+            out["hook_failures"] = self.hook_failures(out["layers"])
         trust_checkout(checkout, os.environ.get(CLAUDE_CONFIG_DIR, ""))
         steps: list[str] = []
         if webhook_url:
@@ -2325,6 +2337,9 @@ class Kit:
             if failed:
                 steps.append(f"The webhook routes are not live: {'; '.join(failed)}. The gateway did not load them without a restart, "
                              f"so the owner runs `{GATEWAY_RESTART}` in their own shell, then faker-kit add-project {repo} again to prove them")
+        if webhook_url and stale_events(out["events"]):
+            steps.append(f"The gateway loaded {name}'s routes with fewer events than the kit's: the owner runs `{GATEWAY_RESTART}` in their own shell, "
+                         f"then faker-kit add-project {repo} again to prove them")
         if rename:
             held = self.names_held(policy, rename["from"])
             if held:
@@ -2489,6 +2504,8 @@ class Kit:
         row: dict = {"project": project.project, "bot": project.bot, "repo": project.repo, "routes_loaded": False, "public_path_live": None, "reason": None}
         route = next(iter(routes(project.bot)))
         row["events"] = self.probe_events(project.bot, project.repo, machine.webhook_url, secret, gateway_up)
+        jobs = self.job_state(project.bot)
+        row["layers"] = self.hook_layers(project.bot, [], row["events"], jobs, jobs, True, False)
         if not secret:
             row["reason"] = "No webhook secret is saved for this project yet."
         elif not gateway_up:
@@ -2542,6 +2559,9 @@ class Kit:
                 issues.append(("routes_not_loaded", f"The gateway has not loaded the routes for {row['project']}.", "reload_routes"))
             elif row["public_path_live"] is False:
                 issues.append(("public_path_down", f"The public address for {row['project']} is not answering.", "reconnect_public_path"))
+            if up:
+                seen = [f"wake: {row['layers']['wake']['cause']}"] if row["layers"]["wake"]["state"] == "failed" else []
+                issues.extend(("hook_layer_failed", f"{row['project']} {line}", None) for line in [*seen, *(f"delivery: {e} {v}" for e, v in row["events"].items() if v.startswith("ignored"))])
         data = {"kit": kit, "gateway": {"reachable": up, "port": urlsplit(self.listener_base()).port}, "github": {"state": state}, "projects": rows,
                 "owner_credential": self.host_credential(),
                 "issues": [{"code": code, "message": message} for code, message, _ in issues]}
@@ -2768,11 +2788,20 @@ class Kit:
                     synced["labels"] = self.sync_labels(bot)
                 refreshed.append(synced)
         skills = self.expose_kit_skills(["default", *policy.bots], machine)
-        hooks = self.webhooks(machine.webhook_url, [(p.bot, p.repo) for p in machine.projects]) if machine and machine.webhook_url else []
+        base = (machine.webhook_url if machine else None) or ""
+        hooks = self.webhooks(base, [(p.bot, p.repo) for p in machine.projects]) if machine and base else []
+        layers: dict[str, dict] = {}
+        for item in (machine.projects if machine and base and self.gateway_answers() else ()):
+            mine = [h for h in hooks if h["url"].startswith(route_url(base, item.bot, ""))]
+            self.load_routes(item.bot, mine, False)
+            secret = parse_env_file(self.root / ".env").get(secret_env(item.bot), "")
+            _, layers[item.project], _ = self.verify_hooks(item.bot, item.repo, mine, base, secret, False, self.profiles.github_login(self.profiles.home(item.bot), self.machine_login()))
         if config:
             self.keep_machine(config)
         self.profiles.register_update_step()
-        return {"projects": projects, "refreshed": refreshed, "skills": skills, "webhooks": hooks, **({"failed_projects": failed} if failed else {})}
+        broken = [f"{project} {line}" for project, found in layers.items() for line in self.hook_failures(found)]
+        return {"projects": projects, "refreshed": refreshed, "skills": skills, "webhooks": hooks, **({"layers": layers} if layers else {}),
+                **({"hook_failures": broken} if broken else {}), **({"failed_projects": failed} if failed else {})}
 
     def webhooks(self, base_url: str, projects: list[tuple[str, str]], github: bool = True) -> list[dict]:
         listener = ("platforms", "webhook")
@@ -2835,7 +2864,8 @@ class Kit:
                 for h in hooks if isinstance(h, dict)}
 
     def probe_events(self, bot: str, repo: str, base_url: str | None, secret: str, gateway_up: bool) -> dict[str, str]:
-        sent = {event: name for name, route in routes(bot).items() for event in route["events"]}
+        made = routes(bot)
+        sent = {event: name for name, route in made.items() for event in route["events"]}
         if not secret or not gateway_up:
             return dict.fromkeys(sent, "unverifiable")
         registered = self.hook_events(repo)
@@ -2847,13 +2877,86 @@ class Kit:
             answers = [self.post(f"{self.listener_base()}/p/{bot}/webhooks/{name}", headers, body)]
             if base_url:
                 answers.append(self.post(route_url(base_url, bot, name), headers, body))
-            if any(isinstance(a, int) and not 200 <= a < 300 for a in answers) or (registered is not None and event not in registered.get(name, set())):
+            judged = [verdict(a, event, bool(made[name]["filters"])) for a in answers if isinstance(a, int) and 200 <= a < 300]
+            refused = next((v for v in judged if not v.accepted), None)
+            if any(isinstance(a, int) and not 200 <= a < 300 for a in answers):
+                verdicts[event] = "not delivered"
+            elif refused:
+                verdicts[event] = f"ignored: {refused.why}"
+            elif registered is not None and event not in registered.get(name, set()):
                 verdicts[event] = "not delivered"
             elif registered is None or len(answers) < 2 or not all(isinstance(a, int) for a in answers):
                 verdicts[event] = "unverifiable"
             else:
                 verdicts[event] = "delivered"
         return verdicts
+
+    def job_state(self, bot: str) -> dict:
+        code, text = self.tool(["hermes", "-p", bot, "cron", "list", "--all"], 60)
+        if code != 0:
+            return {"readable": False}
+        wanted = {route["cron_job"] for route in routes(bot).values()}
+        return {"readable": True, "copies": {name: found for name, found in cron_copies(text).items() if name in wanted}}
+
+    def route_drift(self, bot: str) -> list[str]:
+        stored = value_at(mapping(self.root / "config.yaml"), ("platforms", "webhook", "extra", "routes"))
+        stored = stored if isinstance(stored, dict) else {}
+        drift = []
+        for name, route in routes(bot).items():
+            have = stored.get(name)
+            if not isinstance(have, dict):
+                drift.append(f"{name} is not in the gateway's configuration")
+            elif list(have.get("events") or ()) != route["events"] or have.get("cron_job") != route["cron_job"]:
+                drift.append(f"{name} is configured with events {list(have.get('events') or ())} and job {have.get('cron_job')!r}, not the kit's")
+        return drift
+
+    def hook_layers(self, bot: str, hooks: list[dict], events: dict[str, str], before: dict, after: dict, expect_enabled: bool, drift: bool = True) -> dict:
+        route_cause = "; ".join([*(f"{h['url'].rsplit('/', 1)[-1]} answered {h['ping']}" for h in hooks if h.get("ping") not in (None, "ok")), *(self.route_drift(bot) if drift else [])])
+        wrong = [f"{event} {state}" for event, state in events.items() if state not in ("delivered", "unverifiable")]
+        unreachable = [f"{h['url'].rsplit('/', 1)[-1]} {h['public_cause']}" for h in hooks if h.get("public_cause")]
+        delivery_cause = "; ".join([*wrong, *(f"public path: {text}" for text in unreachable)])
+        wake_state, wake_cause = self.wake_state(bot, events, before, after, expect_enabled)
+        return {"route": {"state": "failed" if route_cause else "ok", "cause": route_cause or None},
+                "delivery": {"state": "failed" if delivery_cause else ("unverifiable" if "unverifiable" in events.values() else "ok"), "cause": delivery_cause or None},
+                "wake": {"state": wake_state, "cause": wake_cause}}
+
+    def wake_state(self, bot: str, events: dict[str, str], before: dict, after: dict, expect_enabled: bool) -> tuple[str, str | None]:
+        if not after.get("readable"):
+            return "unverifiable", f"wake unverifiable: `hermes -p {bot} cron list --all` could not be read, so the job and its runs are unseen"
+        for job, found in ((name, after["copies"].get(name, [])) for name in {r["cron_job"] for r in routes(bot).values()}):
+            if not found:
+                return "failed", f"the route's job {job} is not registered for {bot}; faker-kit refresh registers it"
+            if len(found) > 1:
+                return "failed", (f"{len(found)} copies of {job} ({', '.join(c['id'] for c in found)}); the gateway cannot resolve an ambiguous name, so an event fires none; "
+                                  "faker-kit refresh keeps one")
+            if expect_enabled and not found[0]["enabled"]:
+                return "failed", f"the route's job {job} is paused"
+        accepted = any(events.get(e) == "delivered" for e in next(iter(routes(bot).values()))["events"])
+        if not accepted:
+            return "unverifiable", "wake unverifiable: no probe was accepted, so no run was expected"
+        job = next(iter({r["cron_job"] for r in routes(bot).values()}))
+        if before.get("readable") and before["copies"].get(job, [{}])[0].get("last_run") != after["copies"][job][0].get("last_run"):
+            return "ok", None
+        return "unverifiable", (f"wake unverifiable: the gateway accepted the probe but {job}'s Last run in `hermes -p {bot} cron list` did not change within {WAKE_POLLS} reads; "
+                                "the kit reads no run ledger of the gateway")
+
+    def verify_hooks(self, bot: str, repo: str, hooks: list[dict], base_url: str, secret: str, restart_allowed: bool, expect_enabled: bool) -> tuple[dict[str, str], dict, bool]:
+        before = self.job_state(bot)
+        events = self.probe_events(bot, repo, base_url, secret, True)
+        restarted = False
+        if stale_events(events) and restart_allowed and self.restart_gateway() is None:
+            events, restarted = self.probe_events(bot, repo, base_url, secret, True), True
+        after = self.job_state(bot)
+        for _ in range(WAKE_POLLS - 1):
+            if not before.get("readable") or self.wake_state(bot, events, before, after, expect_enabled)[0] != "unverifiable":
+                break
+            self.sleep(PING_PAUSE_SECONDS)
+            after = self.job_state(bot)
+        return events, self.hook_layers(bot, hooks, events, before, after, expect_enabled), restarted
+
+    @staticmethod
+    def hook_failures(layers: dict) -> list[str]:
+        return [f"{name}: {layer['cause']}" for name, layer in layers.items() if layer["state"] == "failed"]
 
 
 def secret_flag(cmd: argparse.ArgumentParser) -> None:
@@ -2881,7 +2984,8 @@ def parser() -> argparse.ArgumentParser:
     secret_flag(cmd)
     cmd = sub.add_parser("projects")
     secret_flag(cmd)
-    cmd = sub.add_parser("add-project")
+    cmd = sub.add_parser("add-project", description="Set a repository up as a project. Verifies each webhook hook by layer (route, delivery, wake): exits 6 with one "
+                         "`webhook <layer>: <cause>` line per failed layer, and a gateway answer of 200 ignored is reported as `ignored: <why>`, never as delivered")
     cmd.add_argument("repo", help="OWNER/REPO. A project has one repository; for a renamed one, give the new name with the project's own --bot and --project: "
                      "GitHub's repository id decides it is the same one and the stored name is updated in place (--check shows it, a second run changes nothing)")
     cmd.add_argument("--bot")
@@ -3142,6 +3246,9 @@ def main(argv: list[str] | None = None, run: Runner = run_gh, cloud: Cloud | Non
     if isinstance(out, dict) and out.get("failed_projects"):
         print("faker-kit: install finished, but " + "; ".join(f"project {f['project']} ({f['repo']}): {f['error']}" for f in out["failed_projects"]), file=sys.stderr)
         return EXIT_PARTIAL
+    if isinstance(out, dict) and out.get("hook_failures"):
+        print("\n".join(f"faker-kit: webhook {line}" for line in out["hook_failures"]), file=sys.stderr)
+        return EXIT_HOOKS
     if isinstance(out, dict) and out.get("status") == "ambiguous":
         print("faker-kit: refused: more than one pull request matches; nothing was merged, ask the owner which one and run --pr <number>", file=sys.stderr)
         return EXIT_AMBIGUOUS

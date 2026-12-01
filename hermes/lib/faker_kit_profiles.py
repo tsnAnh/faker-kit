@@ -1,17 +1,20 @@
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import hashlib
 import json
 import os
 import re
 import shutil
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from typing import NamedTuple
 
 from faker_kit_claude_cli import check_login, missing_message, resolve_claude
 from faker_kit_coding_rule import BOT_CODING_RULE
-from faker_kit_cron_list import cron_jobs
+from faker_kit_cron_list import cron_copies, cron_jobs
 from faker_kit_env import CLAUDE_CONFIG_DIR, parse_env_file, set_env
 from faker_kit_gh import Refused
 from faker_kit_incidents import redact
@@ -43,6 +46,7 @@ UPDATE_STEP_SECONDS = 1800
 class JobChanges(NamedTuple):
     created: list[str]
     removed: list[str]
+    duplicates: list[str]
 
 
 class Profiles:
@@ -216,12 +220,37 @@ class Profiles:
     def github_login(self, home: Path, machine_login: bool) -> bool:
         return bool(parse_env_file(home / ".env").get("GH_TOKEN")) or machine_login
 
+    @contextlib.contextmanager
+    def job_lock(self, bot: str) -> Iterator[None]:
+        lock = self.state / "jobs" / f"{bot}.lock"
+        lock.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with lock.open("a") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            yield
+
     def ensure_jobs(self, bot: str, spec: str, intervals: dict[str, str], slack_channel: str | None, enabled: bool, chief: str | None = None) -> JobChanges:
-        existing = cron_jobs(hermes("-p", bot, "cron", "list", "--all"))
+        with self.job_lock(bot):
+            return self.register_jobs(bot, spec, intervals, slack_channel, enabled, chief)
+
+    def keep_one(self, bot: str, copies: dict[str, list[dict]], wanted: set[str], records: dict[str, dict]) -> tuple[dict[str, dict], list[str]]:
+        kept: dict[str, dict] = {}
+        dropped: list[str] = []
+        for name, found in copies.items():
+            recorded = (records.get(name) or {}).get("id")
+            keeper = next((c for c in found if c["id"] == recorded), None) or next((c for c in found if c["enabled"]), found[0])
+            kept[name] = keeper
+            if name in wanted:
+                for extra in (c for c in found if c is not keeper):
+                    hermes("-p", bot, "cron", "remove", extra["id"])
+                    dropped.append(name)
+        return kept, dropped
+
+    def register_jobs(self, bot: str, spec: str, intervals: dict[str, str], slack_channel: str | None, enabled: bool, chief: str | None = None) -> JobChanges:
         jobs = cron_spec(self.pkg / "cron" / spec, bot, chief)
+        records = self.job_records(bot)
+        existing, duplicates = self.keep_one(bot, cron_copies(hermes("-p", bot, "cron", "list", "--all")), {job["name"] for job in jobs}, records)
         scripts = {job["name"]: self.job_script(bot, self.pkg / "cron" / "scripts" / job["script"]) for job in jobs if job["script"]}
         libraries = [self.job_script(bot, self.pkg / folder / name) for folder, name in GATE_LIBRARIES] if scripts else []
-        records = self.job_records(bot)
         digests = {}
         created = []
         edited = False
@@ -252,9 +281,9 @@ class Profiles:
             if enabled and not current["enabled"]:
                 hermes("-p", bot, "cron", "resume", current["id"])
         removed = self.retire_jobs(bot, spec, existing, {target.name for target, _ in scripts.values()})
-        if created or edited or removed:
+        if created or edited or removed or duplicates:
             self.record_jobs(bot, digests)
-        return JobChanges(created, removed)
+        return JobChanges(created, removed, duplicates)
 
     def retire_jobs(self, bot: str, spec: str, existing: dict[str, dict], kept_scripts: set[str]) -> list[str]:
         removed = []
