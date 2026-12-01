@@ -18,6 +18,7 @@ from faker_kit_text import refresh
 PullReader = Callable[[str, int], dict]
 Discover = Callable[[], dict[tuple[str, str], set[int]]]
 SHA = re.compile(r"\A[0-9a-f]{40}\Z")
+MERGER = re.compile(r"[^A-Za-z0-9-]")
 CLOSED_UNIT_STATES = ("merged", "abandoned", "closed", "done")
 ABANDONED_STATES = ("abandoned", "taken-back")
 
@@ -54,6 +55,7 @@ class Seen:
     merge_commit: str
     merged_at: str
     draft: bool = False
+    merged_by: str = ""
 
 
 @dataclass
@@ -91,7 +93,8 @@ def seen_pull(raw: dict, repo: str, number: int) -> Seen:
     if state not in ("open", "closed") or "merged_at" not in raw or (merged_at is not None and not isinstance(merged_at, str)) or (merged_at and state != "closed"):
         raise Unreadable(f"GitHub's answer for #{number} has no usable state or merged_at")
     head = str((raw.get("head") or {}).get("sha") or "")
-    return Seen(number, state == "open", bool(merged_at), str(raw["html_url"]), head, str(raw.get("merge_commit_sha") or ""), str(merged_at or ""), raw.get("draft") is True)
+    return Seen(number, state == "open", bool(merged_at), str(raw["html_url"]), head, str(raw.get("merge_commit_sha") or ""), str(merged_at or ""), raw.get("draft") is True,
+                MERGER.sub("", str((raw.get("merged_by") or {}).get("login") or "")) if merged_at and isinstance(raw.get("merged_by"), dict) else "")
 
 
 def read_seen(read: PullReader, repo: str, number: int) -> Seen:
@@ -382,24 +385,24 @@ class CardSettler(Settler):
         if card is None:
             return "refused", {"completion": "refused", "classification": "unknown", "detail": "the entry has no card"}
         if card.status == "done":
-            self.mark(item, card, "merged", last.number, None)
+            self.mark(item, card, "merged", last.number, None, merged_by=last.merged_by)
             return "done", {}
         open_units = self.open_units(item) if item.kind == "part" else []
         if open_units:
             return "waiting", {"card": card.id, "units": open_units}
         if self.kanban.given_up_on_stale_claim(card):
-            self.mark(item, card, "merged", last.number)
+            self.mark(item, card, "merged", last.number, merged_by=last.merged_by)
             return "stale_blocked", {"card": card.id, "completion": "stale_blocked", "unblock": f"hermes kanban unblock {card.id}",
                                      "detail": "Kanban gave this card up after a stale kit claim; the owner or chief can run the unblock line, then loop reconcile completes it"}
         if not SHA.match(last.merge_commit) or not SHA.match(last.head):
             said = f"GitHub reports no merge commit for #{last.number} yet; loop reconcile completes the card once it does"
-            self.mark(item, card, "merged", last.number, said)
+            self.mark(item, card, "merged", last.number, said, merged_by=last.merged_by)
             return "pending", {"card": card.id, "head": last.head, "completion": "pending", "classification": "unknown", "detail": said, **self.park(card, said)}
         merged = Merged(last.number, last.url, last.head, last.merge_commit)
         result = self.refusals.attempt(card.id, last.number, last.head, self.now, lambda: complete_card(self.kanban, card, item.outcome, merged, item.stages))
         done = result["completion"] == "done"
         waiting = None if done else waiting_reason(result)
-        self.mark(item, card, "merged", last.number, waiting)
+        self.mark(item, card, "merged", last.number, waiting, merged_by=last.merged_by)
         if done:
             return "done", {}
         parked = self.park(card, waiting or "") if result.get("held") else {}
@@ -423,7 +426,7 @@ class CardSettler(Settler):
         if card is None or card.status == "done":
             return
         said = f"the {item.outcome} evidence is not recorded on the card yet"
-        self.mark(item, card, "merged", last.number, said)
+        self.mark(item, card, "merged", last.number, said, merged_by=last.merged_by)
         if card.status == "ready":
             park_card(self.kanban, card.id, said, False)
         elif card.status == "running" and self.kanban.live_run(card.id) is not None:
@@ -444,12 +447,12 @@ class CardSettler(Settler):
         payload: dict[str, object] = {"pr_url": live.url, "head_sha": live.head}
         return self.kanban.evidence_add(card.id, run_id, "pr_published", payload)
 
-    def mark(self, item: Tracked, card: Card, state: str, pr: int | None, waiting: str | None = None) -> None:
+    def mark(self, item: Tracked, card: Card, state: str, pr: int | None, waiting: str | None = None, merged_by: str = "") -> None:
         extra = {"Acceptance": waiting} if state == "merged" else None
         if item.kind == "part":
             prs = sorted({*([pr] if pr else []), *(item.prs if item.units else ())})
             if not already_merged(card, state, pr) or acceptance_moves(card, extra):
-                self.loop.update(int(item.ident), state, prs, None, False, self.now, extra=extra)
+                self.loop.update(int(item.ident), state, prs, None, False, self.now, extra=extra, history=f"merged by {merged_by}" if state == "merged" and merged_by else None)
             return
         mark_unit(self.kanban, card, state, pr, self.now, item.repo, extra, item.prs if state == "merged" else ())
 

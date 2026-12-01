@@ -72,6 +72,10 @@ def events(rows: list[dict], ready: set[int]) -> list[tuple[str, str]]:
         for kind, head in kinds:
             key = f"{number}|{kind}|{head}"
             found.append((key, f"Chief news: unit {row['unit']} pull request #{number} {row['url']} {kind}."))
+        for item in row.get("items") or []:
+            if state == "open" and isinstance(item, dict) and {"key", "class", "reviewer", "why"} <= set(item):
+                found.append((f"{number}|review|{item['key']}", f"Chief news: unit {row['unit']} pull request #{number} {row['url']} has an open review item "
+                                                                f"({item['class']} from {item['reviewer']}): {item['why']}."))
     return found
 
 

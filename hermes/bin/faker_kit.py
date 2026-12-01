@@ -53,6 +53,7 @@ from faker_kit_cards import (
     unit_rows,
     waiting_reason,
 )
+from faker_kit_cards import clean_reason as clean_item_reason
 from faker_kit_cloud import CHECKOUT, EFFORT_LEVELS, SESSION_ID, Cloud, CloudError, trust_checkout
 from faker_kit_conflicts import (
     NO_ACTION,
@@ -93,6 +94,8 @@ from faker_kit_import import verify as verify_import
 from faker_kit_incident_sources import FetchJson, fetch_json
 from faker_kit_incidents import FetchStatus, IncidentStore, Watch, fetch_status
 from faker_kit_issues import LABELS, IssueStore, Reports
+from faker_kit_item_scan import Scan, find_item, item_listing, run_scan
+from faker_kit_items import chief_reason, is_item, open_item, with_close
 from faker_kit_kanban import EXTERNAL, Card, Kanban, KanbanError, KanbanRunner, cutover, hermes_runner
 from faker_kit_launch import (
     DISPATCH_FILE,
@@ -193,9 +196,9 @@ UPDATED_AT = re.compile(r"\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z")
 LOOP_ACTIONS = {"chief": ("show", "set", "digest", "migrate", "reconcile", "backfill", "close", "check", "align", "title", "ci"),
                 "project": ("show", "set", "migrate", "unit", "reconcile", "ready", "backfill", "close", "check", "title", "thread")}
 ROLE_COMMANDS = {
-    "project": {"launch", "merge", "status", "andon", "incidents", "issues", "loop", "news", "session", "pickup", "host"},
+    "project": {"launch", "merge", "status", "andon", "incidents", "issues", "loop", "news", "session", "item", "pickup", "host"},
     "bootstrap": {"add-project", "launch", "status", "andon", "refresh", "import"},
-    "chief": {"status", "handoff", "loop", "add-project", "merge", "refresh", "pickup", "host"},
+    "chief": {"status", "handoff", "loop", "item", "add-project", "merge", "refresh", "pickup", "host"},
 }
 HOST_BOT_ROLES = ("chief", "project")
 OWNER_ONLY = {"install", "runner", "projects", "host"}
@@ -1057,13 +1060,28 @@ class Kit:
                 if named and named.group(1) in chief and not from_fork(pull, gh.repo):
                     numbers.setdefault(int(pull["number"]), named.group(1))
         tracked = []
+        cards = self.review_cards(bot) if numbers else []
         for number, unit in sorted(numbers.items()):
             detail = gh.pull(number)
             head = str((detail.get("head") or {}).get("sha") or "")
             state = "merged" if detail.get("merged_at") else "closed" if detail.get("state") == "closed" else "open"
             tracked.append({"unit": unit, "number": number, "url": f"https://github.com/{gh.repo}/pull/{number}", "state": state,
-                            "draft": bool(detail.get("draft")), "head": head if SHA.match(head) else ""})
+                            "draft": bool(detail.get("draft")), "head": head if SHA.match(head) else "", "items": self.review_news(bot, unit, cards)})
         return {"tracked": tracked}
+
+    def review_cards(self, bot: Bot) -> list[Card]:
+        try:
+            return self.kanban(bot).cards(False) if cutover(self.home) else []
+        except KanbanError:
+            return []
+
+    def review_news(self, bot: Bot, unit: str, cards: list[Card]) -> list[dict]:
+        found = []
+        for card in cards:
+            if is_item(card, str(bot.project)) and open_item(card) and card.header and card.header.fields.get("Unit") == unit and (why := chief_reason(card, self.now())):
+                fields = card.header.fields
+                found.append({"key": str(card.key), "class": fields.get("Item"), "reviewer": fields.get("Reviewer"), "why": why})
+        return found
 
     def project_line(self, bot: Bot) -> str:
         cord = self.andon.read(bot.name)
@@ -1718,6 +1736,43 @@ class Kit:
                 return {**row, "action": TELL_OWNER, "line": owner_line(fact, base, "delivery")}
         return {**row, "action": "steered", "session": session}
 
+    def item_scan_deps(self, caller: Bot, kanban: Kanban) -> Scan:
+        return Scan(kanban, Gh(self.home, caller.name, str(caller.repo), self.run), caller.name, str(caller.project), self.acting_login(caller), self.now, self.stamp,
+                    self.cloud.steer, lambda: Loop(self.home, caller.name).locked(), lambda card, pull: self.conflict_card(kanban, card, caller, pull))
+
+    def item_command(self, caller: Bot, action: str, ref: str | None, reason: str | None, dry_run: bool) -> dict:
+        if not cutover(self.home):
+            return {"dry_run": dry_run, "skipped": "the Kanban cutover is not done, so there is no unit card to link a review item to", "items": [], "skipped_pulls": [], "lines": []}
+        kanban = self.kanban(caller)
+        if action == "list":
+            return {"items": item_listing(kanban.cards(True), None if caller.role == "chief" else str(caller.project))}
+        if action == "waive":
+            if caller.role != "chief" or not ref or not reason:
+                raise Refused("item waive runs in the chief of staff's chat with the owner's reason: faker-kit item waive <card> --reason TEXT")
+            card = find_item(kanban.cards(True), ref, None)
+            if card.archived or card.header is None or card.header.fields.get("State") != "open":
+                raise Refused(f"review item {ref} is already closed; nothing was changed")
+            with Loop(self.home, caller.name).locked():
+                kanban.require_external()
+                kanban.edit_body(card.id, with_close(card.header, "waived", f"the owner waived it: {clean_item_reason(reason)}", self.now()))
+                kanban.archive(card.id)
+            return {"card": card.id, "waived": True}
+        if caller.role != "project":
+            raise Refused(f"item {action} runs in a project bot's chat or job")
+        if action == "close":
+            if not ref:
+                raise Refused("item close takes a review item: faker-kit item close <card>")
+            card = find_item(kanban.cards(True), ref, str(caller.project))
+            number = int(card.header.fields.get("PRs", "0") or 0) if card.header else 0
+            out = run_scan(self.item_scan_deps(caller, kanban), False, number)
+            after = find_item(kanban.cards(True), card.id, str(caller.project))
+            if not after.archived:
+                raise Refused(f"review item {ref} is still open on GitHub: the reviewer's approval or the thread's resolution closes it, not the author; the chief waives it only for the owner")
+            return {**out, "closed": after.id}
+        if ref:
+            raise Refused("item scan takes no item; it walks every open pull request of this machine's login in this project")
+        return run_scan(self.item_scan_deps(caller, kanban), dry_run)
+
     def andon_command(self, caller: Bot | None, action: str, words: list[str]) -> dict:
         project = caller is not None and caller.role == "project"
         name = caller.name if project and caller else MACHINE
@@ -1861,6 +1916,7 @@ class Kit:
         if webhook_url:
             out["webhooks"] = self.webhooks(webhook_url, [(name, repo)])
             out["loaded"], failed, unreachable = self.load_routes(name, out["webhooks"], reload_gateway)
+            out["events"] = self.probe_events(name, repo, webhook_url, parse_env_file(self.root / ".env").get(secret_env(name), ""), True)
         trust_checkout(checkout, os.environ.get(CLAUDE_CONFIG_DIR, ""))
         steps: list[str] = []
         if webhook_url:
@@ -2024,6 +2080,7 @@ class Kit:
     def probe_project(self, machine: Machine, project: Project, secret: str, gateway_up: bool) -> dict:
         row: dict = {"project": project.project, "bot": project.bot, "repo": project.repo, "routes_loaded": False, "public_path_live": None, "reason": None}
         route = next(iter(routes(project.bot)))
+        row["events"] = self.probe_events(project.bot, project.repo, machine.webhook_url, secret, gateway_up)
         if not secret:
             row["reason"] = "No webhook secret is saved for this project yet."
         elif not gateway_up:
@@ -2356,8 +2413,39 @@ class Kit:
         if current is None:
             self.run(["api", "-X", "POST", f"repos/{repo}/hooks", "--input", "-"], input=json.dumps({"name": "web", **body}))
             return "created"
+        if set(current.get("events") or ()) == set(events) and current.get("active") is True:
+            return "unchanged"
         self.run(["api", "-X", "PATCH", f"repos/{repo}/hooks/{int(current['id'])}", "--input", "-"], input=json.dumps(body))
         return "updated"
+
+    def hook_events(self, repo: str) -> dict[str, set[str]] | None:
+        try:
+            hooks = json.loads(self.run(["api", f"repos/{repo}/hooks?per_page=100"]) or "[]")
+        except (Refused, ValueError):
+            return None
+        return {urlsplit(str((h.get("config") or {}).get("url") or "")).path.rsplit("/", 1)[-1]: set(h.get("events") or ())
+                for h in hooks if isinstance(h, dict)}
+
+    def probe_events(self, bot: str, repo: str, base_url: str | None, secret: str, gateway_up: bool) -> dict[str, str]:
+        sent = {event: name for name, route in routes(bot).items() for event in route["events"]}
+        if not secret or not gateway_up:
+            return dict.fromkeys(sent, "unverifiable")
+        registered = self.hook_events(repo)
+        body = json.dumps({"zen": "faker-kit event probe"}).encode()
+        verdicts: dict[str, str] = {}
+        for event, name in sent.items():
+            headers = {"Content-Type": "application/json", "X-GitHub-Event": event,
+                       "X-Hub-Signature-256": "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()}
+            answers = [self.post(f"{self.listener_base()}/p/{bot}/webhooks/{name}", headers, body)]
+            if base_url:
+                answers.append(self.post(route_url(base_url, bot, name), headers, body))
+            if any(isinstance(a, int) and not 200 <= a < 300 for a in answers) or (registered is not None and event not in registered.get(name, set())):
+                verdicts[event] = "not delivered"
+            elif registered is None or len(answers) < 2 or not all(isinstance(a, int) for a in answers):
+                verdicts[event] = "unverifiable"
+            else:
+                verdicts[event] = "delivered"
+        return verdicts
 
 
 def secret_flag(cmd: argparse.ArgumentParser) -> None:
@@ -2456,6 +2544,11 @@ def parser() -> argparse.ArgumentParser:
     cmd.add_argument("ref", nargs="?", metavar="UNIT-OR-PR", help="summary, steer: the unit id or pull request number; conflicts takes none")
     cmd.add_argument("--dry-run", action="store_true", help="summary: show what would be read and stored; conflicts: show which pull requests would get a follow-up; writes and sends nothing")
     cmd.add_argument("--session", help="steer: the session id or link to ask once for its closing summary")
+    cmd = sub.add_parser("item")
+    cmd.add_argument("action", choices=["scan", "list", "close", "waive"])
+    cmd.add_argument("ref", nargs="?", metavar="ITEM", help="close, waive: the review item's card id or key")
+    cmd.add_argument("--reason", help="waive: the owner's reason, from the chief of staff only")
+    cmd.add_argument("--dry-run", action="store_true", help="scan: show what would be created, closed or steered; writes and sends nothing")
     cmd = sub.add_parser("pickup")
     cmd.add_argument("action", nargs="?", choices=["status", "on", "off"], default="status")
     cmd.add_argument("--no-job", action="store_true", help="status: skip reading the babysit job's next run (the wake gate uses this)")
@@ -2561,6 +2654,10 @@ def run_command(args: argparse.Namespace, kit: Kit, who: str, stdin: IO[bytes]) 
         if caller is None or caller.role != "chief":
             raise Refused("handoff runs in the chief of staff's chat or job")
         return kit.handoff(caller, args.project, args.part, args.decisions, args.outcome, args.title)
+    if args.command == "item":
+        if caller is None:
+            raise Refused("item runs in a project bot's or the chief of staff's chat or job")
+        return kit.item_command(caller, args.action, args.ref, args.reason, args.dry_run)
     if args.command == "pickup":
         return kit.pickup_command(caller, args.action, not args.no_job)
     if args.command == "andon":
