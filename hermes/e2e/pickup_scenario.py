@@ -5,9 +5,11 @@ import re
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ci_classification_scenario import CI_BYPASSED, CI_CASES, CI_TEXT, ci_case
 from kanban_scenario import BOT, CHIEF, FOOTER, PROJECT, Board, head_of, json_of
 from kanban_visibility_scenario import part_body
 
@@ -39,7 +41,7 @@ def cron(_argv: list[str], _seconds: int) -> tuple[int, str]:
     return 0, CRON_LIST
 
 
-def pickup_scenario(run: Run) -> None:
+def pickup_scenario(run: Run, shop_and_crm: Callable[..., None], ready_head: Callable[[int], str], check_run: Callable[..., dict]) -> None:
     guard = run.team / "guard.yaml"
     guard.write_text(guard.read_text().replace("max_in_flight_total: 500", "max_in_flight_total: 20").replace("max_in_flight_per_project: 50", "max_in_flight_per_project: 5"))
     bots = run.team / "bots.yaml"
@@ -258,3 +260,48 @@ def pickup_scenario(run: Run) -> None:
              all(t["status"] == "ready" and t["body"] == body for t, body in (
                  (next(x for x in board.state()["tasks"] if x["id"] == i), next(x for x in naive if x["id"] == i)["body"]) for i in chief_ids)),
              ", ".join(sorted(chief_ids)))
+
+    for unit in ("w-old", "w-mid"):
+        board.edit_card(key(unit), status="done")
+
+    def ci_never_blocks(number: int, kind: str) -> None:
+        slug = kind.replace("_", "-")
+        stuck_unit, free_unit, waiting_unit = f"ci-{slug}", f"free-{slug}", f"after-{slug}"
+        head = ready_head(number)
+        runs, notes, pushed = ci_case(run, check_run, kind, number)
+
+        def seed(state: dict) -> None:
+            state["pulls"][0]["body"] = f"Unit: {stuck_unit}\n\nthe change"
+            state["check_runs"][head] = runs
+            state["annotations"].update(notes)
+            if pushed:
+                state.setdefault("commit_dates", {})[head] = pushed
+
+        shop_and_crm(run, [(number, f"Change for {kind}", f"dispatch/{stuck_unit}", "ready")])
+        run.update_gh(seed)
+        bound = project("loop", "unit", stuck_unit, "--title", "Visitors see the fixture change", "--pr", str(number))
+        free = add(free_unit, card_body(free_unit, goal, decisions, 40.0))
+        waiting = add(waiting_unit, card_body(waiting_unit, goal, decisions, 41.0))
+        board.set(links=[*board.state()["links"], [board.by_key()[key(stuck_unit)]["id"], waiting]])
+        line = next((row for row in project("status")[1].splitlines() if row.startswith(f"#{number} ")), "")
+        run.step(f"ci never blocks work, {kind}: the open pull request's head reads as that CI state in status, and its unit card is bound to it",
+                 bound[0] == 0 and CI_TEXT[kind] in line, line or bound[2])
+        offered = listed()
+        run.step(f"ci never blocks work, {kind}: pickup status lists the independent ready unit card and not the one that waits on the blocked unit's card",
+                 offered == [free], json.dumps(offered))
+        started = project("launch", "--brief-file", str(run.brief(f"{free_unit}.md", "/faker-mode\nbuild the independent change\n")))
+        run.step(f"ci never blocks work, {kind}: launch of the independent unit's brief starts a session and claims its card",
+                 started[0] == 0 and json_of(started).get("card", {}).get("claim") == "claimed" and status_of(free_unit) == "running" and len(live_runs(free_unit)) == 1,
+                 started[2].strip() or started[1][:160])
+        held = project("launch", "--brief-file", str(run.brief(f"{waiting_unit}.md", "/faker-mode\nbuild the dependent change\n")))
+        run.step(f"ci never blocks work, {kind}: a unit whose card has the blocked unit's card as a prerequisite still waits, because that is a dependency and not CI",
+                 held[0] != 0 and "todo, not ready" in held[2] and live_runs(waiting_unit) == [] and CI_TEXT[kind] not in held[2], held[2].strip())
+        refused = project("merge", "--pr", str(number))
+        approved = project("merge", "--pr", str(number), "--owner-approved")
+        merged_now = [m["pr"] for m in run.merged()]
+        run.step(f"ci never blocks work, {kind}: merge without owner approval still refuses with the CI class, and --owner-approved still merges and prints it",
+                 refused[0] == 1 and CI_TEXT[kind] in refused[2] and approved[0] == 0 and merged_now == [number] and CI_BYPASSED[kind] in approved[1], refused[2].strip() + approved[1].strip())
+        for unit in (free_unit, waiting_unit, stuck_unit):
+            board.edit_card(key(unit), status="done")
+    for number, kind in enumerate(CI_CASES, 51):
+        ci_never_blocks(number, kind)

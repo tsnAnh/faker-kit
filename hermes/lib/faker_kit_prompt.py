@@ -19,7 +19,9 @@ ANDON_FOOTER = (
 SUMMARY_FOOTER = (
     "\nClosing summary rule: before ending, post a pull request comment starting `Closing summary:` with Done, Skipped, Open questions, Blockers. "
     "Open the pull request ready, or if you cannot finish a draft whose body begins `Unit: <unit-id>` with that summary. "
-    "Never guess an open requirement: copy the existing pattern or leave it out, and list it under Open questions.\n"
+    "Never guess an open requirement: copy the existing pattern or leave it out, and list it under Open questions. "
+    "No hosted CI (not started, billing, queued): keep working, run the local checks, name them and their result, "
+    "write `hosted CI evidence missing: <cause>`, never claim CI passed.\n"
 )
 SUMMARY_RULE = SUMMARY_FOOTER.strip().removeprefix("Closing summary rule: ")
 FAKER_FOOTER = (

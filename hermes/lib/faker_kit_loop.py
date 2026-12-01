@@ -87,10 +87,10 @@ def same_part(a: str, b: str) -> bool:
     return " ".join(a.casefold().split()) == " ".join(b.casefold().split())
 
 
-def check_new(text: str, decisions: str, outcome: str) -> tuple[str, str]:
+def check_new(text: str, decisions: str, outcome: str, packet: dict | None = None) -> tuple[str, str]:
     if outcome not in OUTCOMES:
         raise LoopError(f"--outcome must be one of {', '.join(OUTCOMES)}")
-    return clean_part(text), clean_decisions(decisions)
+    return clean_part(text), packet["summary"] if packet else clean_decisions(decisions)
 
 
 def held_part(parts: list[dict], project: str, part: str) -> None:
@@ -99,8 +99,8 @@ def held_part(parts: list[dict], project: str, part: str) -> None:
         raise LoopError(f"part {held['id']} already holds this for {project} ({held['state']}); follow up with {held['bot']} about it instead of handing it out again")
 
 
-def new_entry(part_id: int, project: str, bot: str, part: str, decisions: str, outcome: str, now: float) -> dict:
-    return {"id": part_id, "project": project, "bot": bot, "part": part, "decisions": decisions,
+def new_entry(part_id: int, project: str, bot: str, part: str, decisions: str, outcome: str, now: float, packet: dict | None = None) -> dict:
+    return {"id": part_id, "project": project, "bot": bot, "part": part, "decisions": decisions, **({"packet": packet} if packet else {}),
             "outcome": outcome, "stages": {}, "state": "handed-out", "prs": [], "waits_on": None, "added": now, "updated": now, "reported": None}
 
 
@@ -187,15 +187,25 @@ class Loop:
         tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False))
         tmp.replace(self.path)
 
-    def add(self, project: str, bot: str, text: str, decisions: str, now: float, outcome: str = DEFAULT_OUTCOME) -> dict:
-        part, owner_decisions = check_new(text, decisions, outcome)
+    def add(self, project: str, bot: str, text: str, decisions: str, now: float, outcome: str = DEFAULT_OUTCOME, packet: dict | None = None) -> dict:
+        part, owner_decisions = check_new(text, decisions, outcome, packet)
         with self.locked():
             data = self.read()
             held_part(data["parts"], project, part)
-            entry = new_entry(max((int(p["id"]) for p in data["parts"]), default=0) + 1, project, bot, part, owner_decisions, outcome, now)
+            entry = new_entry(max((int(p["id"]) for p in data["parts"]), default=0) + 1, project, bot, part, owner_decisions, outcome, now, packet)
             data["parts"].append(entry)
             self.write(data)
         return entry
+
+    def store_packet(self, part_id: int, packet: dict, now: float) -> dict:
+        with self.locked():
+            data = self.read()
+            index = next((i for i, p in enumerate(data["parts"]) if p["id"] == part_id), None)
+            if index is None:
+                raise LoopError(f"no part {part_id}; faker-kit loop lists them")
+            data["parts"][index] = {**data["parts"][index], "packet": packet, "updated": now}
+            self.write(data)
+        return data["parts"][index]
 
     def update(self, part_id: int, state: str | None, prs: list[int], waits_on: str | None, reported: bool, now: float, evidence: list[str] | None = None) -> dict:
         check_update(state, prs, waits_on)

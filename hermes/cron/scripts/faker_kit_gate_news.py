@@ -44,13 +44,26 @@ def write_news(data: dict) -> None:
             temp.unlink(missing_ok=True)
 
 
-def tracked() -> list[dict] | None:
+def news_report() -> dict | None:
     try:
         done = subprocess.run([gate.WRAPPER, "news"], env=gate.child_env(), capture_output=True, text=True, timeout=gate.TIMEOUT_SECONDS, check=False)
-        rows = json.loads(done.stdout).get("tracked") if done.returncode == 0 else None
-    except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
+        report = json.loads(done.stdout) if done.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError):
         return None
+    return report if isinstance(report, dict) else None
+
+
+def tracked(report: dict | None = None) -> list[dict] | None:
+    rows = (report if report is not None else news_report() or {}).get("tracked")
     return [row for row in rows if isinstance(row, dict) and {"unit", "number", "url", "state", "draft", "head"} <= set(row)] if isinstance(rows, list) else None
+
+
+def request_events(report: dict | None) -> list[tuple[str, str]]:
+    rows = (report or {}).get("requests")
+    return [(f"{row['number']}|merge request needs the owner|{row['head']}|{row['at']}",
+             f"Chief news: pull request #{row['number']} {row['url']} has a merge request that needs the owner: its new head changed the diff the owner approved, "
+             "so it is not merged; ask the owner whether it still merges.")
+            for row in rows if isinstance(row, dict) and {"number", "url", "head", "at"} <= set(row)] if isinstance(rows, list) else []
 
 
 def ready_numbers(lines: list[str]) -> set[int]:
@@ -103,7 +116,8 @@ def fire(profile: str, since: float) -> str | None:
 
 
 def deliver(lines: list[str], now: float) -> str | None:
-    rows = tracked()
+    report = news_report()
+    rows = tracked(report)
     data = read_news()
     sent = set(data.get("sent") or [])
     pending = [entry for entry in data.get("pending") or [] if isinstance(entry, dict) and "key" in entry and "line" in entry]
@@ -113,6 +127,7 @@ def deliver(lines: list[str], now: float) -> str | None:
         if not data:
             sent |= {key for key, line in fresh if key.split("|")[1] in ("merged", "closed")}
             fresh = [(key, line) for key, line in fresh if key not in sent]
+        fresh += [(key, line) for key, line in request_events(report) if key not in known]
         pending += [{"key": key, "line": line} for key, line in fresh]
     if not pending:
         if not data and rows is not None:

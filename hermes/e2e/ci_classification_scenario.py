@@ -11,6 +11,29 @@ if TYPE_CHECKING:
 PAYMENTS = "The job was not started because recent account payments have failed or your spending limit needs to be increased. Check your billing settings."
 CRM = "acme/crm"
 CHIEF = "chanh-van"
+CI_CASES = ("billing_blocked", "never_started", "queued_over_threshold", "red")
+CI_TEXT = {"billing_blocked": "CI billing blocked", "never_started": "CI never started", "queued_over_threshold": "CI queued over threshold", "red": "checks have not all passed (1 failed"}
+CI_BYPASSED = {**CI_TEXT, "red": "failed check check"}
+
+
+def ci_case(run: Run, check_run: Callable[..., dict], kind: str, number: int) -> tuple[list[dict], dict[str, list], str | None]:
+    now = datetime.fromtimestamp(run.clock, UTC)
+    suite, ident = (200 + number) * 100, str(1000 + number)
+
+    def ago(seconds: float) -> str:
+        return (now - timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def finished(conclusion: str, began: float, ended: float, note: str) -> tuple[list[dict], dict[str, list], str | None]:
+        done = {**check_run("check", suite, conclusion), "id": int(ident), "started_at": ago(began), "completed_at": ago(ended), "output": {"annotations_count": 1}}
+        return [done], {ident: [{"message": note}]}, None
+
+    if kind == "billing_blocked":
+        return finished("failure", 3, 0, PAYMENTS)
+    if kind == "never_started":
+        return [], {}, ago(31 * 60)
+    if kind == "queued_over_threshold":
+        return [{**check_run("check", suite, "", "in_progress"), "id": int(ident), "started_at": ago(31 * 60)}], {}, None
+    return finished("failure", 300, 60, "Process completed with exit code 1.")
 
 
 def ci_classification_scenario(run: Run, shop_and_crm: Callable[..., None], ready_head: Callable[[int], str], check_run: Callable[..., dict], bed: Callable[[Run], object], project: str) -> None:

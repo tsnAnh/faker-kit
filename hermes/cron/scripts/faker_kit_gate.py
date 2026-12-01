@@ -3,6 +3,7 @@ import json
 import math
 import os
 import pwd
+import re
 import subprocess
 import sys
 from contextlib import suppress
@@ -150,8 +151,11 @@ def collapse(lines: list[str]) -> list[str]:
     return list(kept.values())
 
 
+ELAPSED = re.compile(r"\b\d+ (?:min|h)\b")
+
+
 def digest_of(text: str) -> str:
-    return hashlib.sha256(text.encode()).hexdigest()
+    return hashlib.sha256(ELAPSED.sub("elapsed", text).encode()).hexdigest()
 
 
 def stable_line(fields: list[str]) -> str:
@@ -274,7 +278,7 @@ def write_state(path: Path, state: GateState) -> None:
 
 
 def fingerprint(lines: list[str]) -> str:
-    return hashlib.sha256("\n".join(lines).encode()).hexdigest()
+    return digest_of("\n".join(lines))
 
 
 def failed_run_reason(job: str, since: float) -> str | None:

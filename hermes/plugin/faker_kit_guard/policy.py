@@ -50,7 +50,7 @@ HOME_PRIVATE_FILE = r"(?:oauth|auth)[\w.-]*|webhook_subscriptions\.json|[\w.-]*\
 SECRET_TEXT = re.compile(
     r"(?<![\w.-])\.env(?:\.(?!example(?![\w-])|sample(?![\w-])|template(?![\w-])|dist(?![\w-]))[\w-]+)*(?![\w.-])"
     r"|\.ssh(?![\w-])|\.config/gh(?![\w-])|\.git-credentials|\.netrc(?![\w-])|\.aws/credentials|\bid_(?:rsa|ed25519|ecdsa)(?![\w-])"
-    r"|login\.keychain|(?<![\w.-])(?:host-secret|webhook_subscriptions\.json)(?![\w-])|" + HOME_ROOT + r"/(?:[^\s'\";&|<>()`]*/)?(?:" + HOME_PRIVATE_FILE + r")(?![\w-])",
+    r"|login\.keychain|(?<![\w.-])(?:host-secret|owner-message-key|webhook_subscriptions\.json)(?![\w-])|" + HOME_ROOT + r"/(?:[^\s'\";&|<>()`]*/)?(?:" + HOME_PRIVATE_FILE + r")(?![\w-])",
     re.I,
 )
 PATCH_FILE = re.compile(r"^\*\*\* (?:Add|Update|Delete) File: (.+)$", re.M)

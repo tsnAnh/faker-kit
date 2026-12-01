@@ -14,6 +14,7 @@ faker-kit gives Claude Code Lauren Tan's pstack working methods and their compan
 | [Dispatch work with Hermes](how-to/dispatch-with-hermes.md) | Let cloud agents turn what you ask for into pull requests you only merge |
 | [The trust ladder](explanation/trust-ladder.md) | Understand why the kit routes every correction down five layers |
 | [Every skill](reference/skills.md) | Look up a skill, who it is for, and a prompt to try |
+| [The requirements packet](reference/requirements-packet.md) | See the one JSON form a handoff carries the owner's decisions in |
 | [Models](reference/models.md) | See how upstream model names map to ours |
 | [Claude Code terms](../plugins/trust-ladder/references/compat.md) | Read the table that maps the upstream skills' terms to Claude Code |
 

@@ -4,6 +4,7 @@ import re
 from dataclasses import replace
 
 from faker_kit_kanban import Header
+from faker_kit_packet import STORED as STORED_PACKET
 
 SECTION_TITLE = "Session summary (a claim, not proof):"
 SECTION_END = "End of session summary."
@@ -22,7 +23,7 @@ def appended(text: str, section: str) -> str:
 
 
 def carry_sections(old: str, new: str) -> str:
-    for found in (STORED.search(old), STEERED.search(old), *FOLLOWUP.finditer(old), *NOTE_LINE.finditer(old)):
+    for found in (STORED.search(old), STORED_PACKET.search(old), STEERED.search(old), *FOLLOWUP.finditer(old), *NOTE_LINE.finditer(old)):
         if found and found.group(0) not in new:
             new = appended(new, found.group(0))
     return new
