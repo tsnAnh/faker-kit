@@ -261,7 +261,7 @@ def fallback_scenario(run: Run, machine_yaml: str, agent_turn: dict[str, str], b
              "names the owner command in one next line, and exits 6 naming the route layer",
              code == EXIT_HOOKS and err.count("faker-kit: webhook route: crm-bot-pr answered 404; crm-bot-issues answered 404") == 1 and fresh.restarts() == restarts
              and bot_turn["loaded"] == "no (hot path failed: crm-bot-pr answered 404; crm-bot-issues answered 404)" and bot_turn["webhooks_live"] is False
-             and len(bot_turn["next"]) == 1 and "hermes -p default gateway restart" in bot_turn["next"][0], out[:300])
+             and len(bot_turn["next"]) == 1 and "faker-kit gateway restart" in bot_turn["next"][0], out[:300])
 
 
 def calls_of(run: Run) -> list[list[str]]:
@@ -330,7 +330,7 @@ def layers_scenario(run: Run, machine_yaml: str, agent_turn: dict[str, str], boo
              code == 6 and states(broken) == {"route": "ok", "delivery": "failed", "wake": "ok"}
              and broken["events"]["pull_request"] == "ignored: the loaded route does not list pull_request"
              and broken["events"]["push"] == "delivered" and err.count("faker-kit: webhook delivery: pull_request ignored: the loaded route does not list pull_request") == 1
-             and any("hermes -p default gateway restart" in step for step in broken["next"]) and stale.restarts() == restarts and secret not in err,
+             and any("faker-kit gateway restart" in step for step in broken["next"]) and stale.restarts() == restarts and secret not in err,
              json.dumps([broken.get("events", {}).get("pull_request"), err.strip()[:200]]))
 
     stale = stale_gateway()

@@ -13,6 +13,7 @@ import platform
 import re
 import secrets
 import stat
+import subprocess
 import sys
 import time
 from collections.abc import Callable
@@ -88,6 +89,7 @@ from faker_kit_conflicts import (
 from faker_kit_conflicts import decide as decide_conflict
 from faker_kit_cron_list import cron_copies, cron_jobs
 from faker_kit_env import CLAUDE_CONFIG_DIR, EnvFileError, parse_env_file, set_env, use_bot_env
+from faker_kit_gateway import DRAIN_DEFAULT, DRAIN_MAX, GatewayRestart, last_line, process_listing
 from faker_kit_gh import NAME, Coded, Gh, Refused, Runner, credential_problem, credential_state, fix_git_protocol, run_gh, scrub
 from faker_kit_guard.policy import (
     DEFAULT_HEARTBEAT_EVERY,
@@ -273,9 +275,9 @@ UPDATED_AT = re.compile(r"\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z")
 LOOP_ACTIONS = {"chief": ("show", "set", "digest", "migrate", "reconcile", "backfill", "close", "check", "align", "title", "ci"),
                 "project": ("show", "set", "migrate", "unit", "reconcile", "ready", "backfill", "close", "check", "title", "thread")}
 ROLE_COMMANDS = {
-    "project": {"launch", "merge", "status", "andon", "incidents", "issues", "loop", "news", "session", "item", "pickup", "host", "packet"},
-    "bootstrap": {"add-project", "launch", "status", "andon", "refresh", "import"},
-    "chief": {"status", "handoff", "packet", "loop", "item", "add-project", "merge", "refresh", "pickup", "host"},
+    "project": {"launch", "merge", "status", "andon", "incidents", "issues", "loop", "news", "session", "item", "pickup", "host", "packet", "gateway"},
+    "bootstrap": {"add-project", "launch", "status", "andon", "refresh", "import", "gateway"},
+    "chief": {"status", "handoff", "packet", "loop", "item", "add-project", "merge", "refresh", "pickup", "host", "gateway"},
 }
 HOST_BOT_ROLES = ("chief", "project")
 OWNER_ONLY = {"install", "runner", "projects", "host"}
@@ -291,7 +293,7 @@ PING_ATTEMPTS = 6
 PING_PAUSE_ENV = "FAKER_KIT_PING_PAUSE_SECONDS"
 PING_PAUSE_SECONDS = float(os.environ.get(PING_PAUSE_ENV) or 1.0)
 PING_TIMEOUT_SECONDS = 5
-GATEWAY_RESTART = "hermes -p default gateway restart"
+GATEWAY_RESTART = "faker-kit gateway restart"
 Poster = Callable[[str, dict[str, str], bytes], "int | str"]
 Refresher = Callable[[Path], str]
 
@@ -391,6 +393,8 @@ class Kit:
         self.claude_state = claude_state
         self.kanban_runner = kanban_runner
         self.monotonic = monotonic
+        self.gateway_spawn: Callable[[str, int], None] = self.spawn_gateway_worker
+        self.process_rows: Callable[[], str] = process_listing
         self.kanbans: dict[str, Kanban] = {}
         self.pass_pulls: dict[tuple[str, str], list[dict]] = {}
         self.run, self.now, self.fetch_api, self.fetch_url, self.sleep, self.post = run, now, fetch_api, fetch_url, sleep, post
@@ -2600,9 +2604,9 @@ class Kit:
                              f"{'; '.join(causes)}. Then faker-kit add-project {repo} again proves it")
             if failed:
                 steps.append(f"The webhook routes are not live: {'; '.join(failed)}. The gateway did not load them without a restart, "
-                             f"so the owner runs `{GATEWAY_RESTART}` in their own shell, then faker-kit add-project {repo} again to prove them")
+                             f"so run `{GATEWAY_RESTART}` (it waits for running kit commands, restarts, and checks the gateway answers), then faker-kit add-project {repo} again to prove them")
         if webhook_url and stale_events(out["events"]):
-            steps.append(f"The gateway loaded {name}'s routes with fewer events than the kit's: the owner runs `{GATEWAY_RESTART}` in their own shell, "
+            steps.append(f"The gateway loaded {name}'s routes with fewer events than the kit's: run `{GATEWAY_RESTART}`, "
                          f"then faker-kit add-project {repo} again to prove them")
         if rename:
             held = self.names_held(policy, rename["from"])
@@ -2621,9 +2625,29 @@ class Kit:
                 if any(name.lower() == old.lower() for name in table)]
         return held + (["projects"] if machine and any(p.repo.lower() == old.lower() for p in machine.projects) else [])
 
-    def restart_gateway(self) -> str | None:
+    def spawn_gateway_worker(self, run_id: str, drain: int) -> None:
+        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "gateway", "restart", "--worker", "--run-id", run_id, "--drain", str(drain)],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+    def gateway_command(self, action: str, drain: int, worker_id: str | None) -> list[str]:
+        restart = GatewayRestart(self.home, lambda: (lambda p: clean(p, self.secrets_known()) if p else None)(self.restart_gateway(None)),
+                                 self.gateway_answers, self.now, self.sleep, self.monotonic, self.process_rows)
+        if action == "status":
+            up = self.gateway_answers()
+            line = f"gateway {'answering' if up else 'not answering'}; last restart: {last_line(self.home)}"
+            if not up:
+                raise Refused(line)
+            return [line]
+        if not 0 <= drain <= DRAIN_MAX:
+            raise Refused(f"--drain takes 0 to {DRAIN_MAX} seconds")
+        result = restart.work(worker_id or "", drain) if worker_id is not None else restart.follow(drain, self.gateway_spawn)
+        if result.get("state") not in ("ok", "joined", "requested", "running"):
+            raise Refused(str(result.get("line")))
+        return [str(result.get("line"))]
+
+    def restart_gateway(self, wait: float | None = 120) -> str | None:
         try:
-            hermes("-p", "default", "gateway", "restart", timeout=120)
+            hermes("-p", "default", "gateway", "restart", timeout=wait)
         except InstallError as err:
             return f"the gateway restart failed ({err})"
         return None
@@ -3348,6 +3372,13 @@ def parser() -> argparse.ArgumentParser:
     cmd = sub.add_parser("pickup")
     cmd.add_argument("action", nargs="?", choices=["status", "on", "off"], default="status")
     cmd.add_argument("--no-job", action="store_true", help="status: skip reading the babysit job's next run (the wake gate uses this)")
+    cmd = sub.add_parser("gateway", description="Restart the Hermes gateway after the kit commands that are running finish (bounded by --drain), wait for its health check, "
+                         "and print one line ok or failed with the cause. The restart runs in a detached worker so it survives the gateway stopping the calling turn; "
+                         "status prints whether the gateway answers and how the last restart ended")
+    cmd.add_argument("action", choices=["restart", "status"])
+    cmd.add_argument("--drain", type=int, default=DRAIN_DEFAULT, help=f"seconds to wait for running kit commands before restarting anyway (0 to {DRAIN_MAX}, default {DRAIN_DEFAULT})")
+    cmd.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
+    cmd.add_argument("--run-id", default="", help=argparse.SUPPRESS)
     cmd = sub.add_parser("andon")
     cmd.add_argument("action", nargs="?", choices=["show", "raise", "clear"], default="show")
     cmd.add_argument("reason", nargs="*")
@@ -3476,6 +3507,8 @@ def run_command(args: argparse.Namespace, kit: Kit, who: str, stdin: IO[bytes]) 
         return kit.item_command(caller, args.action, args.ref, args.reason, args.dry_run, args.resolution)
     if args.command == "pickup":
         return kit.pickup_command(caller, args.action, not args.no_job)
+    if args.command == "gateway":
+        return kit.gateway_command(args.action, args.drain, args.run_id or "worker" if args.worker else None)
     if args.command == "andon":
         return kit.andon_command(caller, args.action, args.reason)
     return run_runner(args)
@@ -3495,7 +3528,8 @@ def main(argv: list[str] | None = None, run: Runner = run_gh, cloud: Cloud | Non
          now: Callable[[], float] = time.time, fetch_api: FetchJson = fetch_json, fetch_url: FetchStatus = fetch_status,
          sleep: Callable[[float], None] = time.sleep, post: Poster = post_ping, tool: Tool = run_tool, refresher: Refresher = refresh,
          stdin: IO[bytes] | None = None, claude_state: ClaudeState = claude_cli_state, kanban_runner: Callable[[str], KanbanRunner] = hermes_runner,
-         monotonic: Callable[[], float] = time.monotonic) -> int:
+         monotonic: Callable[[], float] = time.monotonic, gateway_spawn: Callable[[str, int], None] | None = None,
+         process_rows: Callable[[], str] = process_listing) -> int:
     given = sys.argv[1:] if argv is None else argv
     try:
         args = parser().parse_args(argv)
@@ -3513,6 +3547,8 @@ def main(argv: list[str] | None = None, run: Runner = run_gh, cloud: Cloud | Non
     try:
         kit = Kit(run, cloud, now=now, fetch_api=fetch_api, fetch_url=fetch_url, sleep=sleep, post=post, tool=tool, refresher=refresher, claude_state=claude_state,
                   kanban_runner=kanban_runner, monotonic=monotonic)
+        kit.gateway_spawn = gateway_spawn or kit.spawn_gateway_worker
+        kit.process_rows = process_rows
         out = run_command(args, kit, bot or current_bot(), stdin or sys.stdin.buffer)
     except Exception as err:
         known = (Refused, CloudError, PolicyError, AndonError, LoopError, MachineError, InstallError, RunnerError, yaml.YAMLError)

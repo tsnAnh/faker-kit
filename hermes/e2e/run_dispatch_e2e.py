@@ -469,7 +469,7 @@ if args[:1] == ["run"]:
 '''
 
 FAKE_HERMES = r'''
-import json, os, sys
+import json, os, sys, time
 from pathlib import Path
 
 
@@ -619,7 +619,14 @@ elif args[:1] == ["send"]:
     pass
 elif args[:1] == ["kanban"]:
     kanban_main()
-elif args[:1] != ["gateway"]:
+elif args[:1] == ["gateway"]:
+    hold = os.environ.get("E2E_GATEWAY_HOLD")
+    while hold and not os.path.exists(hold):
+        time.sleep(0.1)
+    if os.environ.get("E2E_GATEWAY_FAIL"):
+        sys.stderr.write("service did not start: " + os.environ["E2E_GATEWAY_FAIL"])
+        sys.exit(1)
+else:
     sys.exit(2)
 '''.replace("#KANBAN#", kanban_scenario.FAKE_KANBAN)
 
@@ -3432,7 +3439,7 @@ def profile_approval_scenario(run: Run, work: Path) -> None:
              "with webhooks_live false, ping 404 per hook, and one next line naming the routes and the owner command",
              code == faker_kit.EXIT_HOOKS and err.count("faker-kit: webhook route: crm-bot-pr answered 404; crm-bot-issues answered 404") == 1
              and [h["ping"] for h in down["webhooks"]] == ["404", "404"] and down["webhooks_live"] is False and len(down["next"]) == 1
-             and "crm-bot-pr answered 404" in down["next"][0] and "crm-bot-issues answered 404" in down["next"][0] and "hermes -p default gateway restart" in down["next"][0]
+             and "crm-bot-pr answered 404" in down["next"][0] and "crm-bot-issues answered 404" in down["next"][0] and "faker-kit gateway restart" in down["next"][0]
              and len(other.sleeps) >= 10 and secret not in out + err, out[:400])
     run.step("a listener that answers 404 leaves every event not delivered",
              set(down["events"].values()) == {"not delivered"} and sorted(down["events"]) == sorted([*PR_EVENTS, "issues"]), json.dumps(down["events"])[:300])
@@ -4954,6 +4961,7 @@ SCENARIOS: dict[str, Callable[[Ctx], None]] = {
     "loop-budget": lambda c: importlib.import_module("loop_budget_scenario").loop_budget_scenario(c.run()),
     "pickup": scenario_pickup,
     "metrics": lambda c: importlib.import_module("metrics_scenario").metrics_scenario(c.run()),
+    "gateway-restart": lambda c: importlib.import_module("gateway_restart_scenario").gateway_restart_scenario(c.run()),
     "pickup-limit": lambda c: pickup_limit_scenario.pickup_limit_scenario(c.run()),
     "parallel-units": lambda c: parallel_units_scenario.parallel_units_scenario(c.run()),
     "session-summary": lambda c: session_summary_scenario.session_scenario(c.run()),
