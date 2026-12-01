@@ -36,6 +36,9 @@ guard:
   # Incident settings for `faker-kit incidents`, by repository. They stay on this machine, never in the repository.
   # incident_settings:
   #   OWNER/REPO: {main_checks: true, health: [{name: api, url: "https://api.example.com/health"}], andon_on_red: false}
+  # Platform checks for `faker-kit merge`, by repository: a pull request that changes a path matching `paths` merges only when the check named `context` is green on its head.
+  # platform_checks:
+  #   OWNER/REPO: [{paths: ["apps/ios/**"], context: "ios-test"}]
 
 # One project bot per repository. Each plays the long-lived coordinator chat for its project.
 projects:

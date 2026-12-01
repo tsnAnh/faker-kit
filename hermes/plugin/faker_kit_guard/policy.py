@@ -189,6 +189,7 @@ class Policy:
     alert_hosts: frozenset[str] = frozenset()
     t3code_projects: dict[str, str] = field(default_factory=dict)
     incident_settings: dict[str, dict[str, object]] = field(default_factory=dict)
+    platform_checks: dict[str, tuple[dict[str, object], ...]] = field(default_factory=dict)
     bots: dict[str, Bot] = field(default_factory=dict)
     home: Path = field(default_factory=faker_kit_home)
 
@@ -316,6 +317,27 @@ def parse_incident_settings(value: object) -> dict[str, dict[str, object]]:
     raise PolicyError("guard.yaml incident_settings must map OWNER/REPO to main_checks, health, sources, and andon_on_red")
 
 
+def parse_platform_checks(value: object) -> dict[str, tuple[dict[str, object], ...]]:
+    problem = "guard.yaml platform_checks must map OWNER/REPO to a list of {paths: [repository path globs], context: <check name>}"
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise PolicyError(problem)
+    found: dict[str, tuple[dict[str, object], ...]] = {}
+    for repo, rules in value.items():
+        if not isinstance(repo, str) or not REPO.match(repo) or not isinstance(rules, list):
+            raise PolicyError(problem)
+        for rule in rules:
+            paths = rule.get("paths") if isinstance(rule, dict) else None
+            context = rule.get("context") if isinstance(rule, dict) else None
+            if (not isinstance(rule, dict) or set(rule) != {"paths", "context"} or not isinstance(paths, list) or not paths
+                    or not all(isinstance(p, str) and 0 < len(p) <= 200 and not p.startswith("/") and ".." not in p.split("/") for p in paths)
+                    or not isinstance(context, str) or not context.strip() or len(context) > 100):
+                raise PolicyError(problem)
+        found[repo.lower()] = tuple({"paths": list(rule["paths"]), "context": rule["context"]} for rule in rules)
+    return found
+
+
 def parse_policy(data: object, bots: object = None, home: Path | None = None) -> Policy:
     if not isinstance(data, dict) or data.get("version") != GUARD_VERSION:
         raise PolicyError("guard.yaml must be a mapping with version: 2")
@@ -344,6 +366,7 @@ def parse_policy(data: object, bots: object = None, home: Path | None = None) ->
         alert_hosts=parse_alert_hosts(data.get("alert_hosts")),
         t3code_projects=parse_t3code_projects(data.get("t3code_projects")),
         incident_settings=parse_incident_settings(data.get("incident_settings")),
+        platform_checks=parse_platform_checks(data.get("platform_checks")),
         bots=parsed_bots,
         home=home or faker_kit_home(),
     )

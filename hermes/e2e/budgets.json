@@ -35,6 +35,7 @@
   "loop": 8.0,
   "loop-budget": 16.0,
   "merge": 16.0,
+  "merge-gate": 12.0,
   "merged-gates": 12.0,
   "merged-ready": 12.0,
   "no-setup-pr": 8.0,

@@ -143,15 +143,21 @@ from faker_kit_merge import (
     UNIT_LINE,
     CiState,
     Evidence,
+    Merge,
     MergeLock,
+    Override,
+    PlatformRule,
+    Snapshot,
+    Wait,
     card_refusal,
     classify_ci,
-    decide,
     from_fork,
-    gated_checks,
     instant,
     label_refusal,
     label_state,
+    merge_verdict,
+    override_in,
+    platform_rules,
     startup_candidates,
     startup_quote,
     token,
@@ -726,7 +732,7 @@ class Kit:
             "t3code": lambda dispatch: T3CodeLauncher(parse_settings(dispatch.t3code, dispatch.default_branch), self.home, owner, unit_id(Path(brief_file).name), self.now),
         }
 
-    def evidence(self, gh: Gh, pr: int, head: str, default: str, pull: dict) -> Evidence:
+    def evidence(self, gh: Gh, pr: int, head: str, default: str, pull: dict, platforms: tuple[PlatformRule, ...] = ()) -> Evidence:
         head_info = pull.get("head") or {}
         ref = str(head_info.get("ref") or "")
         owner = str(((head_info.get("repo") or {}).get("owner") or {}).get("login") or str(head_info.get("label") or "").partition(":")[0])
@@ -735,12 +741,31 @@ class Kit:
         return Evidence(runs, statuses, gh.reviews(pr),
                         gh.head_pulls(head), head_runs,
                         ref, gh.branch_pulls(owner, ref) if owner and ref else None, gh.timeline(pr), str(pull.get("created_at") or ""),
-                        head_tree is not None and head_tree == gh.workflows_tree(default), self.ci_state(gh, head, runs, statuses, head_runs))
+                        head_tree is not None and head_tree == gh.workflows_tree(default), self.ci_state(gh, head, runs, statuses),
+                        self.changed_files(gh, pr, platforms))
 
-    def ci_state(self, gh: Gh, head: str, runs: list[dict], statuses: list[dict], head_runs: list[dict]) -> CiState:
-        counted, counted_statuses = gated_checks(runs, statuses, head_runs, gh.repo)
+    @staticmethod
+    def changed_files(gh: Gh, pr: int, platforms: tuple[PlatformRule, ...]) -> list[str] | None:
+        if not platforms:
+            return []
+        try:
+            return gh.pull_files(pr)
+        except (Refused, ValueError):
+            return None
+
+    def platforms_of(self, repo: str) -> tuple[PlatformRule, ...]:
+        try:
+            return platform_rules(self.policy().platform_checks.get(repo.lower()), f"guard.yaml platform_checks for {repo}")
+        except ValueError as err:
+            raise Refused(str(err)) from err
+
+    def snapshot(self, gh: Gh, pr: int, head: str, default: str, pull: dict, override: Override | None = None) -> Snapshot:
+        platforms = self.platforms_of(gh.repo)
+        return Snapshot(pr, head, gh.repo, default, self.evidence(gh, pr, head, default, pull, platforms), platforms, override)
+
+    def ci_state(self, gh: Gh, head: str, runs: list[dict], statuses: list[dict]) -> CiState:
         quotes: dict[int, str] = {}
-        for run in startup_candidates(counted):
+        for run in startup_candidates(runs):
             try:
                 quote = startup_quote(gh.annotations(int(run["id"])))
             except Refused:
@@ -753,7 +778,7 @@ class Kit:
                 pushed = ((gh.commit(head).get("commit") or {}).get("committer") or {}).get("date")
             except Refused:
                 pushed = None
-        return classify_ci(counted, counted_statuses, quotes, pushed, self.now())
+        return classify_ci(runs, statuses, quotes, pushed, self.now())
 
     def ci_causes(self, caller: Bot) -> dict:
         causes: dict[tuple[str, str], dict] = {}
@@ -765,7 +790,7 @@ class Kit:
                     head = str((pull.get("head") or {}).get("sha") or "")
                     if from_fork(pull, gh.repo) or not SHA.match(head):
                         continue
-                    state = self.ci_state(gh, head, gh.check_runs(head), gh.statuses(head), gh.head_runs(head))
+                    state = self.ci_state(gh, head, gh.check_runs(head), gh.statuses(head))
                     if state.kind in CI_STUCK_KINDS:
                         cause = state.detail if state.kind == "billing_blocked" else state.kind
                         row = causes.setdefault((gh.repo.split("/")[0], cause), {"org": gh.repo.split("/")[0], "kind": state.kind, "cause": cause, "repos": []})
@@ -829,6 +854,7 @@ class Kit:
             raise Refused(f"{chosen[0]} merges only when the owner asked for it in their own message: add --owner-approved; a bot never picks its own merge targets")
         if all_projects and caller.role != "chief":
             raise Refused("--all-projects is for the chief of staff; a project bot merges its own project with --open")
+        message = self.owner_message(caller) if owner_approved else None
         if caller.role == "chief":
             if not all_projects and (not project or not owner_approved):
                 raise Refused("the chief of staff merges only when the owner asks: faker-kit merge --project <project> --pr <number> --owner-approved")
@@ -842,10 +868,16 @@ class Kit:
                 raise Refused(f"{caller.name} merges only its own project's pull requests; the chief of staff merges for another project")
             bots, approved = [caller], owner_approved
         if pr is not None:
-            return self.merge_named(bots[0], pr, approved, seconds, caller if owner_approved else None)
+            return self.merge_named(bots[0], pr, approved, seconds, caller if owner_approved else None, override_in(message.words, pr, message.source) if message else None)
         if match is not None:
             return self.merge_matching(bots[0], match, seconds, caller)
         return self.merge_open(bots, seconds, all_projects, caller)
+
+    def owner_message(self, caller: Bot) -> OwnerMessage:
+        try:
+            return read_owner_message(self.home, caller.name, self.now())
+        except Refused as err:
+            raise Refused(f"--owner-approved is the owner's own request, and only a turn that carries the owner's own message may make it: {err}") from err
 
     def acting_login(self, bot: Bot) -> str:
         try:
@@ -937,8 +969,8 @@ class Kit:
         counts = {status: sum(1 for r in results if r["status"] == status) for status in ("merged", "refused", "not attempted")}
         return {"results": results, **counts, "unreadable": len(unreadable), "complete": not (counts["refused"] or counts["not attempted"] or unreadable)}
 
-    def merge_named(self, bot: Bot, pr: int, owner_approved: bool, wait: int, asker: Bot | None = None) -> dict:
-        landed = self.merge(bot, pr, owner_approved, wait, ready=owner_approved, asker=asker)
+    def merge_named(self, bot: Bot, pr: int, owner_approved: bool, wait: int, asker: Bot | None = None, override: Override | None = None) -> dict:
+        landed = self.merge(bot, pr, owner_approved, wait, ready=owner_approved, asker=asker, override=override)
         try:
             author = str((Gh(self.home, bot.name, str(bot.repo), self.run).pull(pr).get("user") or {}).get("login") or "")
             login = self.acting_login(bot)
@@ -948,10 +980,10 @@ class Kit:
             landed.update(author=author, named_by_owner=True)
         return landed
 
-    def merge(self, bot: Bot, pr: int, owner_approved: bool = False, wait: int = 0, ready: bool = False, asker: Bot | None = None) -> dict:
+    def merge(self, bot: Bot, pr: int, owner_approved: bool = False, wait: int = 0, ready: bool = False, asker: Bot | None = None, override: Override | None = None) -> dict:
         waited: dict[str, int] = {}
         try:
-            head, bypassed, marked = self.land(bot, pr, owner_approved, wait, waited, ready)
+            head, bypassed, marked = self.land(bot, pr, owner_approved, wait, waited, ready, override)
         except Hold as hold:
             if owner_approved and asker is not None:
                 hold.args = (f"{hold}; {self.keep_request(bot, pr, asker)}",)
@@ -963,6 +995,8 @@ class Kit:
             landed["marked_ready"] = True
         if owner_approved:
             landed["owner_approved"] = True
+        if override is not None:
+            landed["override"] = {"reason": override.reason, "source": override.source}
         if bypassed:
             landed["bypassed"] = list(bypassed)
         if wait:
@@ -973,7 +1007,7 @@ class Kit:
         return landed
 
     def land(self, bot: Bot, pr: int, owner_approved: bool, wait: int = 0, waited: dict[str, int] | None = None,
-             ready: bool = False) -> tuple[str, tuple[str, ...], bool]:
+             ready: bool = False, override: Override | None = None) -> tuple[str, tuple[str, ...], bool]:
         repo = str(bot.repo)
         gh = Gh(self.home, bot.name, repo, self.run)
         started, polls, checked, marked = self.now(), 0, "", False
@@ -1001,19 +1035,22 @@ class Kit:
                         raise Refused(refused)
                     marked = True
                     data = {**data, "draft": False}
-                evidence = self.evidence(gh, pr, head, default, data)
-                probe = decide(pr, head, evidence, repo, default, False) if wait else None
+                snapshot = self.snapshot(gh, pr, head, default, data, override)
+                probe = merge_verdict(replace(snapshot, override=None)) if wait else None
                 elapsed = int(self.now() - started)
                 if waited is not None:
                     waited.update(seconds=elapsed, polls=polls)
-                if probe is not None and probe.pending:
+                if isinstance(probe, Wait):
                     if elapsed >= wait:
-                        raise WaitExpired(f"{probe.message}; still pending after waiting {elapsed} seconds over {polls} polls (bound {wait})")
+                        raise WaitExpired(f"{probe.reason}; still pending after waiting {elapsed} seconds over {polls} polls (bound {wait})")
                 else:
-                    verdict = decide(pr, head, evidence, repo, default, owner_approved)
-                    if verdict.action != "merge":
-                        raise Refused(verdict.message)
-                    return self.put_merge(gh, repo, pr, head), verdict.bypassed, marked
+                    verdict = merge_verdict(snapshot)
+                    if not isinstance(verdict, Merge):
+                        raise Refused(verdict.reason)
+                    landed = self.put_merge(gh, repo, pr, head)
+                    if override is not None:
+                        self.record_override(bot, pr, landed, override, verdict.bypassed)
+                    return landed, verdict.bypassed, marked
             self.sleep(min(MERGE_WAIT_POLL_SECONDS, wait - elapsed))
 
     def request_command(self, caller: Bot, pr: int | None, project: str | None, owner_approved: bool, wait: str | None, everything: bool, all_projects: bool, match: str | None,
@@ -1176,7 +1213,7 @@ class Kit:
                 current = request_of(fresh.header) if fresh is not None else None
                 if fresh is None or fresh.header is None or current is None or current.state != PENDING or current.at != request.at:
                     return {"status": "pending", "reason": "the request changed while it was read"}, None
-                landed, _bypassed, _marked = self.land(bot, pr, True, 0, None, False)
+                landed, _bypassed, _marked = self.land(bot, pr, True, 0, None, False, override_in(request.words, pr, request.source))
                 kanban.edit_body(fresh.id, fresh.header.with_fields({**request_changes(replace(request, state=MERGED, note="merged")), "Merged-by": merger_text(request.source, request.head, landed)}))
         except Refused as err:
             return self.waiting(request, now, str(err))
@@ -1259,6 +1296,13 @@ class Kit:
         except KanbanError as err:
             return {**result, "completion": "pending", "detail": f"{result.get('detail', '')}; {scrub(str(err))}; faker-kit loop reconcile closes the card in the kit"}
         return {**result, "completion": "pending"}
+
+    def record_override(self, bot: Bot, pr: int, head: str, override: Override, bypassed: tuple[str, ...]) -> None:
+        row = {"at": self.now(), "bot": bot.name, "repo": str(bot.repo), "pr": pr, "head": head, "source": override.source, "reason": scrub(override.reason)[:300], "bypassed": list(bypassed)}
+        path = self.home / "merge" / "overrides.jsonl"
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a") as out:
+            out.write(json.dumps(row, sort_keys=True) + "\n")
 
     def put_merge(self, gh: Gh, repo: str, pr: int, head: str) -> str:
         try:
@@ -1375,12 +1419,11 @@ class Kit:
         except Refused:
             problems["unreadable"].append("reviews")
         try:
-            runs, statuses, head_runs = gh.check_runs(head), gh.statuses(head), gh.head_runs(head)
-            state = self.ci_state(gh, head, runs, statuses, head_runs)
+            runs, statuses = gh.check_runs(head), gh.statuses(head)
+            state = self.ci_state(gh, head, runs, statuses)
             if state.kind == "failed" or state.stuck:
-                counted, counted_statuses = gated_checks(runs, statuses, head_runs, gh.repo)
-                failed = [r.get("completed_at") for r in counted if r.get("status") == "completed" and str(r.get("conclusion") or "").lower() not in PASSING_CONCLUSIONS]
-                failed += [s.get("updated_at") for s in counted_statuses if str(s.get("state") or "").lower() not in ("success", "pending")]
+                failed = [r.get("completed_at") for r in runs if r.get("status") == "completed" and str(r.get("conclusion") or "").lower() not in PASSING_CONCLUSIONS]
+                failed += [s.get("updated_at") for s in statuses if str(s.get("state") or "").lower() not in ("success", "pending")]
                 times = [at for at in map(review_instant, failed) if at is not None]
                 problems["ci"] = {"kind": state.kind, "detail": "" if state.kind == "billing_blocked" else state.detail,
                                   "at": max(times) if times and state.kind in ("failed", "billing_blocked") else None}
@@ -1450,8 +1493,8 @@ class Kit:
         detail = gh.pull(number)
         head = str((detail.get("head") or {}).get("sha") or "")
         who = re.sub(r"[^A-Za-z0-9_\[\]-]", "?", str((pull.get("user") or {}).get("login") or "ghost"))[:40]
-        verdict = decide(number, head, self.evidence(gh, number, head, default, detail), gh.repo, default)
-        gate = {"merge": "ready to merge", "refuse": f"blocked: {verdict.message}"}[verdict.action]
+        verdict = merge_verdict(self.snapshot(gh, number, head, default, detail))
+        gate = "ready to merge" if isinstance(verdict, Merge) else f"blocked: {verdict.message}"
         labels = label_state(detail)
         if labels != "labeled":
             gate = f"blocked: {unlabeled_text(labels)}"
@@ -1709,8 +1752,8 @@ class Kit:
 
         def checks(pull: dict) -> str | None:
             number, head = int(pull["number"]), str((pull.get("head") or {}).get("sha") or "")
-            verdict = decide(number, head, self.evidence(gh, number, head, default, pull), repo, default, False)
-            return None if verdict.action == "merge" else verdict.message
+            verdict = merge_verdict(self.snapshot(gh, number, head, default, pull))
+            return None if isinstance(verdict, Merge) else verdict.message
 
         def write(number: int, head: str) -> str | None:
             with MergeLock(self.home, caller.name).locked():
@@ -2529,7 +2572,7 @@ class Kit:
 
     def names_held(self, policy: Policy, old: str) -> list[str]:
         machine = self.kept_machine()
-        held = [f"guard.{key}" for key, table in (("t3code_projects", policy.t3code_projects), ("incident_settings", policy.incident_settings))
+        held = [f"guard.{key}" for key, table in (("t3code_projects", policy.t3code_projects), ("incident_settings", policy.incident_settings), ("platform_checks", policy.platform_checks))
                 if any(name.lower() == old.lower() for name in table)]
         return held + (["projects"] if machine and any(p.repo.lower() == old.lower() for p in machine.projects) else [])
 

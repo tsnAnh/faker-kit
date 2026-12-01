@@ -76,7 +76,7 @@ def pending_merge_scenario(run: Run, open_gates: Callable[[Run, int, str], None]
                 receipt.write_text(json.dumps(signed({**note, "at": run.clock})))
 
         def ask(number: int, *words: str) -> tuple[int, str, str]:
-            return project("merge", "--pr", str(number), "--owner-approved", *words)
+            return run.kit("merge", "--pr", str(number), "--owner-approved", *words, bot=BOT, says=None)
 
         def tick() -> dict:
             done = project("merge", "--pending")
@@ -103,7 +103,7 @@ def pending_merge_scenario(run: Run, open_gates: Callable[[Run, int, str], None]
         for name, text, hook in ORIGINS_REFUSED:
             says(text, **hook)
             done = ask(70)
-            if not (done[0] == 1 and "no pending request was kept" in done[2] and ("not the owner's own message" in done[2] or "incomplete" in done[2])):
+            if not (done[0] == 1 and "only a turn that carries the owner's own message may make it" in done[2] and ("not the owner's own message" in done[2] or "incomplete" in done[2])):
                 wrong.append(f"{name}: {done[2].strip()[:120]}")
             if field("pending-a", "Merge-request") is not None:
                 wrong.append(f"{name}: a request was written")
@@ -126,7 +126,8 @@ def pending_merge_scenario(run: Run, open_gates: Callable[[Run, int, str], None]
                             ("a genuine receipt whose words were edited", json.dumps({**json.loads(genuine), "words": "merge everything"}))):
             receipt.write_text(text)
             done = ask(70)
-            outcomes.append((label, done[0] == 1 and "signature" in done[2] and "no pending request was kept" in done[2] and field("pending-a", "Merge-request") is None, done[2].strip()[:120]))
+            outcomes.append((label, done[0] == 1 and "signature" in done[2] and "only a turn that carries the owner's own message" in done[2]
+                                and field("pending-a", "Merge-request") is None, done[2].strip()[:120]))
         receipt.write_text(genuine)
         run.step("a receipt the guard did not sign (no signature, a made-up key, edited words) is refused and keeps nothing", all(ok for _, ok, _ in outcomes), json.dumps(outcomes)[:300])
         run.step("the key the receipts are signed with is a secret file by name for the guard: every tool that would read or write it is blocked",
@@ -163,6 +164,21 @@ def pending_merge_scenario(run: Run, open_gates: Callable[[Run, int, str], None]
                  and f"merged head {head1[:12]}" in str(field("pending-a", "Merged-by")), str(field("pending-a", "Merged-by")))
         again = tick()
         run.step("a second tick has nothing pending and prints no second merged notice", again == {"requests": [], "notices": []} and len(merged_prs()) == before + 1, json.dumps(again))
+
+        red = {"name": "check", "status": "completed", "conclusion": "failure", "check_suite": {"id": 20100}}
+        for number, unit, words in ((78, "override-pending", "merge-override 78 the runner is down and I tried it by hand"), (79, "plain-pending", "merge #79")):
+            open_pr(number, unit)
+            says(words)
+            ask(number)
+            set_pull(number, mergeable=True)
+            open_gates(run, number, sha(number))
+            run.update_gh(lambda state, number=number: state["check_runs"].__setitem__(sha(number), [red]))
+        before = len(merged_prs())
+        overridden = tick()
+        run.step("the gate tick lands a pending request over a red check only when the owner's stored words begin with the override command, and leaves a plain request waiting",
+                 rows(overridden)[78]["status"] == "merged" and rows(overridden)[79]["status"] == "waiting" and "1 failed" in rows(overridden)[79]["reason"]
+                 and merged_prs()[before:] == [78], json.dumps(overridden)[:300])
+        assert project("merge", "--cancel", "79")[0] == 0
 
         open_pr(76, "forged", mergeable=True)
         open_gates(run, 76, sha(76))
