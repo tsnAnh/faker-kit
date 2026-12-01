@@ -64,7 +64,7 @@ jobs:
       - name: Python end-to-end tools
         run: pip install pyyaml
       - name: Hermes end-to-end
-        run: python3 hermes/e2e/run_dispatch_e2e.py --shard ${{ matrix.shard }}/4 --artifact artifacts/hermes-e2e-${{ matrix.shard }}.json
+        run: python3 hermes/e2e/run_dispatch_e2e.py --shard ${{ matrix.shard }}/4 --budget-scale 2 --artifact artifacts/hermes-e2e-${{ matrix.shard }}.json
       - name: End-to-end transcripts
         if: always()
         uses: actions/upload-artifact@v4

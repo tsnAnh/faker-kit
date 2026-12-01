@@ -8,6 +8,7 @@ from pathlib import Path
 
 from faker_kit_cards import CardLoop, Merged, bound_pr_url, complete_card, completion_pending, let_go, park_card, part_entry, part_key, waiting_reason
 from faker_kit_gh import Refused, scrub
+from faker_kit_items import blocking
 from faker_kit_kanban import Card, Kanban, KanbanError
 from faker_kit_loop import CLOSED, DEFAULT_OUTCOME, Loop
 from faker_kit_merge_request import MERGED_BY_GITHUB
@@ -180,6 +181,9 @@ def publish(found: Findings, item: Tracked, live: Seen, settle: Settler) -> None
 
 
 def land(found: Findings, item: Tracked, last: Seen, settle: Settler | None) -> None:
+    if isinstance(settle, CardSettler) and item.kind == "unit" and (waiting := settle.open_items(item)):
+        found.waiting.append({"id": item.ident, "card": item.card.id if item.card else item.ident, "items": waiting})
+        return
     if item.outcome != DEFAULT_OUTCOME and item.outcome not in item.stages:
         if isinstance(settle, CardSettler) and item.kind == "unit":
             settle.landed(item, last)
@@ -362,6 +366,9 @@ class CardSettler(Settler):
             return []
         linked = self.kanban.parents(card.id)
         return [*(p for p in linked if self.unit_open(self.cards.get(p))), *(u.id for u in item.units if u.id not in linked and self.unit_open(u))]
+
+    def open_items(self, item: Tracked) -> list[str]:
+        return [c.id for c in blocking(list(self.cards.values()), item.project, item.ident)]
 
     @staticmethod
     def unit_open(unit: Card | None) -> bool:
