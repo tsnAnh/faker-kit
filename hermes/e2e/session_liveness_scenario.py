@@ -142,7 +142,7 @@ def liveness_steps(run: Run, board: Board) -> None:
              steered[0] == 0 and field("lv-nopush", "Finished").endswith("(inferred from GitHub only; a cloud session's own state cannot be read)")
              and field("lv-nopush", "Output").startswith("GitHub facts: no output")
              and field("lv-nopush", "Output").endswith("Session account: unavailable (claude exited 3)")
-             and board.by_key()[key("lv-nopush")]["status"] == "scheduled" and [f["class"] for f in seen] == ["finished_no_output"] and "replace with a fresh brief" in seen[0]["line"],
+             and board.by_key()[key("lv-nopush")]["status"] == "scheduled" and [f["class"] for f in seen] == ["finished_no_output"] and "replace: the owner decides" in seen[0]["line"],
              board.by_key()[key("lv-nopush")]["status"] + "|" + json.dumps(seen)[:250] + str(steered[:2]) + field("lv-nopush", "Output")[-40:])
     mutations = board.mutations()
     assert project("loop", "reconcile")[0] == 0
@@ -189,7 +189,7 @@ def liveness_steps(run: Run, board: Board) -> None:
     run.clock += HOUR + 300
     assert project("loop", "reconcile")[0] == 0
     run.step("session liveness 3: a branch that moved but stayed silent an hour after the steer is reported as replace, never as finished, and nothing is relaunched",
-             classes("lv-amb-a") == ["replace"] and field("lv-amb-a", "Finished") == "" and "replace with a fresh brief" in findings("lv-amb-a")[0]["line"]
+             classes("lv-amb-a") == ["replace"] and field("lv-amb-a", "Finished") == "" and "replace: the owner decides" in findings("lv-amb-a")[0]["line"]
              and board.by_key()[key("lv-amb-a")]["status"] == "running", json.dumps(findings("lv-amb-a"))[:300])
 
     add("lv-fin", 1, first)

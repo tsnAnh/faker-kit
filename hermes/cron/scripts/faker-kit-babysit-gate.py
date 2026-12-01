@@ -63,11 +63,13 @@ def settle_cards() -> tuple[dict[str, str], dict[str, str], bool]:
     notices: dict[str, str] = {}
     for row in report.get("blocked") or []:
         if isinstance(row, dict) and row.get("blocked") is True:
-            found[f"blocked:{row.get('card')}"] = (f"faker-kit loop reconcile: unit {row.get('unit')} (card {row.get('card')}) was blocked: its session left no pull request after the one steer. "
-                                                   f"The kit never relaunches it (a second paid session). Replace it once yourself without asking: "
-                                                   f"faker-kit loop close {row.get('unit')} --as superseded --reason \"no pull request after the steer\", "
-                                                   f"then faker-kit loop unit {row.get('unit')}-2 --title \"<the unit's title>\", write its brief again and launch it; "
-                                                   f"if {row.get('unit')} already ends in -2, tell the owner once instead")
+            unit = row.get("unit")
+            found[f"blocked:{row.get('card')}"] = (
+                f"faker-kit loop reconcile: unit {unit} (card {row.get('card')}) is replace: its session left no pull request after the one steer and the card is blocked. "
+                "The owner decides, because a replacement is a second paid session; the kit never relaunches it and you launch nothing until the owner's decision is recorded in your store. "
+                f"Ask the owner once: replace or drop. Then close it with faker-kit loop close {unit} --as superseded (replace) or --as abandoned (drop) "
+                "--reason \"<the owner's decision>\""
+            )
         elif isinstance(row, dict):
             found[f"block-refused:{row.get('card')}:{row.get('detail', '')}"] = f"faker-kit loop reconcile: could not block unit {row.get('unit')} ({row.get('detail', '')}); the next pass retries"
     for row in entries.get("refused") or []:

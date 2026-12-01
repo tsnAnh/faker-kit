@@ -550,9 +550,10 @@ class Gates:
         self.program("loop-reconcile", json.dumps({**RECONCILE_QUIET, "blocked": [blocked]}))
         told = self.tick(BABYSIT)
         twice = self.tick(BABYSIT)
-        step("pickup gate: a unit blocked after its one steer is reported once and then stays quiet",
-             wakes(told.stdout) and "unit stuck-unit (card t_44) was blocked" in told.stdout and self.silent(twice)
-             and "faker-kit loop close stuck-unit --as superseded" in told.stdout and "faker-kit loop unit stuck-unit-2" in told.stdout, self.say(told))
+        step("pickup gate: a unit blocked after its one steer is reported once as replace, the owner decides, and the text names no launch command; then it stays quiet",
+             wakes(told.stdout) and "unit stuck-unit (card t_44) is replace" in told.stdout and self.silent(twice)
+             and "The owner decides" in told.stdout and "faker-kit loop close stuck-unit --as superseded" in told.stdout
+             and not any(word in told.stdout for word in ("faker-kit launch", "loop unit", "stuck-unit-2", "yourself", "without asking")), self.say(told))
         self.program("loop-reconcile", json.dumps(RECONCILE_QUIET))
         self.program("pickup-status")
         self.reset()

@@ -137,6 +137,8 @@ def brief_refusals(run: Run, bot: str) -> None:
         ("a brief with no OWNER DECISIONS line", run.brief("undecided.md", "/faker-mode\n\nGOAL: add a toggle.\n", decided=False), "OWNER DECISIONS"),
         ("a brief whose CHANGES line says none",
          run.brief("research.md", "/faker-mode\n\nGOAL: research ad performance and write a report.\nCHANGES: none: research and a written report\n", changes=False), "changes no repository"),
+        ("a brief with no CHANGES line", run.brief("no-changes.md", "/faker-mode\n\nGOAL: research ad performance.\n", changes=False), "CHANGES: repository:"),
+        ("a brief with an empty CHANGES value", run.brief("empty-changes.md", "/faker-mode\n\nGOAL: research ad performance.\nCHANGES:   \n", changes=False), "CHANGES: repository: "),
         ("a brief whose CHANGES line says research", run.brief("research-only.md", "/faker-mode\n\nGOAL: research ads.\nCHANGES: research ad performance\n", changes=False), "changes no repository"),
         ("a brief over the length limit", run.brief("long.md", "/faker-mode\nOWNER DECISIONS: none: x\nCHANGES: repository: x\n" + "x" * 60_000), "longer than 60000"),
         ("a brief outside the bot's briefs folder", elsewhere, "briefs"),
@@ -149,14 +151,13 @@ def brief_refusals(run: Run, bot: str) -> None:
         code, _, err = run.kit("launch", "--brief-file", str(brief))
         if code != 1 or needle not in err:
             wrong.append(f"{name}: {err.strip()[:120]}")
-    run.step("t3code: every brief refusal of the cloud launch that guards money or a secret still refuses", not wrong, f"{len(cases)} refusals" if not wrong else wrong[0])
+    run.step("t3code: every brief refusal of the cloud launch that guards a paid session or a secret still refuses",
+             not wrong, f"{len(cases)} refusals" if not wrong else wrong[0])
     run.step("t3code: those refusals started no cloud session and wrote no prepared launch", claude_calls(run) == before and len(records(run, bot)) == kept, "")
     started = claude_calls(run)
     proceeds = {}
     for name, brief, flags, needle in (
         ("a brief that does not start with /faker-mode", run.brief("loose.md", "Add a CSV export.\n"), (), "did not start with /faker-mode"),
-        ("a brief with no CHANGES line", run.brief("no-changes.md", "/faker-mode\n\nGOAL: add a toggle.\n", changes=False), (), "launched as a repository change"),
-        ("a brief with an empty CHANGES value", run.brief("empty-changes.md", "/faker-mode\n\nGOAL: add a toggle.\nCHANGES:   \n", changes=False), (), "launched as a repository change"),
         ("a model the claude CLI does not take", good, ("--model", "gpt-5"), "default model is used"),
         ("an effort the claude CLI does not take", good, ("--effort", "ultra"), "default effort is used"),
     ):
@@ -164,7 +165,7 @@ def brief_refusals(run: Run, bot: str) -> None:
         printed = json.loads(out) if code == 0 and out.strip() else {}
         proceeds[name] = code == 0 and needle in str(printed.get("notice", "")) and str(printed.get("session", "")).startswith("https://claude.ai/code/")
     first = json.loads(run.claude_log.read_text().splitlines()[started])["argv"][1]
-    run.step("t3code: a brief with no /faker-mode first line, no or an empty CHANGES line, or a model or effort value the claude CLI does not take launches with a notice that names the fix",
+    run.step("t3code: a brief with no /faker-mode first line, or a model or effort value the claude CLI does not take, launches with a notice that names the fix",
              all(proceeds.values()) and claude_calls(run) == started + len(proceeds) and first.startswith("/faker-mode\n\nAdd a CSV export."), json.dumps(proceeds))
     run.kit("andon", "raise", "bad", "merge", "landed")
     code, _, err = run.kit("launch", "--brief-file", str(good))
