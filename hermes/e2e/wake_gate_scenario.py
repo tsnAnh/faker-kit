@@ -554,6 +554,14 @@ class Gates:
         step("pickup gate: a unit blocked after its one steer is reported once and then stays quiet",
              wakes(told.stdout) and "unit stuck-unit (card t_44) was blocked" in told.stdout and self.silent(twice)
              and "faker-kit loop close stuck-unit --as superseded" in told.stdout and "faker-kit loop unit stuck-unit-2" in told.stdout, self.say(told))
+        step("pickup gate: the one replacement is logged on the card (the close reason names the replacement), is allowed once, and a launch is named only with the claim-first path",
+             "replaced by stuck-unit-2" in told.stdout and "you replace it once, logged on the card" in told.stdout and "the chief is told once by chief news" in told.stdout
+             and "a second replacement needs the owner" in told.stdout and "the launch claims the card" in told.stdout, self.say(told))
+        self.program("loop-reconcile", json.dumps({**RECONCILE_QUIET, "blocked": [{"unit": "stuck-unit-2", "card": "t_45", "blocked": True, "reason": "x"}]}))
+        second = self.tick(BABYSIT)
+        step("pickup gate: a unit that is already a replacement is reported as replace for the owner to decide, and the text names no launch command",
+             wakes(second.stdout) and "unit stuck-unit-2 (card t_45) was blocked" in second.stdout and "already a replacement" in second.stdout and "the owner decides" in second.stdout
+             and not any(word in second.stdout for word in ("faker-kit launch", "loop unit", "stuck-unit-2-2", "yourself", "without asking")), self.say(second))
         self.program("loop-reconcile", json.dumps(RECONCILE_QUIET))
         self.program("pickup-status")
         self.reset()

@@ -94,25 +94,22 @@ def parallel_units_scenario(run: Run) -> None:
     disjoint, bare = launch("o-c", pairs["o-c"]), launch("o-d")
     by_glob, both_globs, sibling = launch("o-e", pairs["o-e"]), launch("o-f", pairs["o-f"]), launch("o-g", pairs["o-g"])
     a_id = card("o-a")["id"]
-    run.step("parallel units: a unit whose TOUCHES sit inside a running unit's folder launches anyway, claims its card and prints a notice naming that unit",
-             claimed(first) and "Touches: src/api, docs/*.md" in card("o-a")["body"] and claimed(second) and "launching o-b anyway" in str(json_of(second).get("notice"))
-             and "running unit o-a" in str(json_of(second).get("notice")) and f"card {a_id}" in str(json_of(second).get("notice")) and card("o-b")["status"] == "running",
-             str(json_of(second).get("notice"))[:240])
+    run.step("parallel units: a unit whose TOUCHES sit inside a running unit's folder is refused naming that unit and 'wait for its PR or change the paths', and its card stays ready",
+             claimed(first) and "Touches: src/api, docs/*.md" in card("o-a")["body"] and second[0] != 0 and "running unit o-a" in second[2]
+             and f"card {a_id}" in second[2] and "wait for its PR or change the paths" in second[2] and card("o-b")["status"] == "ready", second[2].strip()[:240])
     run.step("parallel units: a glob in either unit is compared the same way, so docs/guide.md meets docs/*.md and two globs on docs/ meet, while src/apix/ is not inside src/api/",
-             claimed(by_glob) and "running unit o-a" in str(json_of(by_glob).get("notice")) and claimed(both_globs) and "running unit o-a" in str(json_of(both_globs).get("notice"))
-             and claimed(sibling) and "overlaps" not in str(json_of(sibling).get("notice")), f"{json_of(by_glob).get('notice')} {json_of(both_globs).get('notice')}"[:200])
-    run.step("parallel units: disjoint TOUCHES and a unit with no TOUCHES line run beside the first with no overlap notice",
-             claimed(disjoint) and claimed(bare) and "Touches" not in card("o-d")["body"] and "overlaps" not in str(json_of(disjoint).get("notice")), disjoint[2].strip()[:160])
-    add("o-i")
-    checked = launch("o-i", "src/api/", "--check")
-    run.step("parallel units: launch --check prints the overlap notice, stays ok and starts and claims nothing",
-             json_of(checked).get("ok") is True and json_of(checked).get("started") is False and "running unit o-a" in checked[1] and card("o-i")["status"] == "ready",
+             by_glob[0] != 0 and "running unit o-a" in by_glob[2] and both_globs[0] != 0 and "running unit o-a" in both_globs[2] and claimed(sibling),
+             f"{by_glob[2].strip()[:100]} {both_globs[2].strip()[:100]}")
+    run.step("parallel units: disjoint TOUCHES and a unit with no TOUCHES line run beside the first",
+             claimed(disjoint) and claimed(bare) and "Touches" not in card("o-d")["body"], disjoint[2].strip()[:160])
+    checked = launch("o-b", pairs["o-b"], "--check")
+    run.step("parallel units: launch --check prints the overlap refusal beside the other refusals and starts and claims nothing",
+             json_of(checked).get("ok") is False and json_of(checked).get("started") is False and "running unit o-a" in checked[1] and card("o-b")["status"] == "ready",
              (checked[1] + checked[2]).strip()[:200])
-    finish(["o-a", "o-b", "o-c", "o-d", "o-e", "o-f", "o-g"])
-    released = launch("o-i", "src/api/")
-    run.step("parallel units: once the overlapping units are done the same paths launch with no overlap notice",
-             claimed(released) and "Touches: src/api" in card("o-i")["body"] and "overlaps" not in str(json_of(released).get("notice")) and "running unit" not in str(json_of(released).get("notice")),
-             released[2].strip()[:160])
+    finish(["o-a"])
+    released = launch("o-b", pairs["o-b"])
+    run.step("parallel units: when the first unit finishes its hold is released and the second launches",
+             claimed(released) and "Touches: src/api/users.py" in card("o-b")["body"], released[2].strip()[:160])
     bad_lines = {"an absolute path": "/etc/passwd", "a path that climbs": "src/../secrets", "an empty value": "", "eleven paths": ", ".join(f"p{i}/" for i in range(11))}
     problems = {}
     for index, (label, value) in enumerate(bad_lines.items()):
@@ -124,7 +121,12 @@ def parallel_units_scenario(run: Run) -> None:
              all(claimed(result) and "TOUCHES: line is ignored" in str(json_of(result).get("notice")) and "optional line" in str(json_of(result).get("notice")) for result in problems.values())
              and claimed(twice) and "2 TOUCHES: lines; their paths are joined" in str(json_of(twice).get("notice")) and "Touches: a, b" in card("o-twice")["body"]
              and all("Touches" not in card(f"o-h{index}")["body"] for index in range(len(bad_lines))), json.dumps({k: str(json_of(v).get("notice"))[:70] for k, v in problems.items()}))
-    finish(["o-i", "o-twice", *(f"o-h{index}" for index in range(len(bad_lines)))])
+    add("o-twice-meets")
+    meets = project("launch", "--brief-file", str(run.brief("o-twice-meets.md", "/faker-mode\nbuild it\nTOUCHES: x/\nTOUCHES: b/sub/\n")))
+    run.step("parallel units: the joined paths of several TOUCHES lines still meet a running unit's, so the unit is refused naming it and the card stays ready",
+             meets[0] != 0 and "running unit o-twice" in meets[2] and "wait for its PR or change the paths" in meets[2] and "drop b/sub from the line" in meets[2]
+             and card("o-twice-meets")["status"] == "ready", meets[2].strip()[:240])
+    finish(["o-b", "o-c", "o-d", "o-g", "o-twice", *(f"o-h{index}" for index in range(len(bad_lines)))])
 
     repository({"max_in_flight": 1, "t3code": {"project": T3_PROJECT, "max_in_flight": 1}})
     machine(per_project=2, t3code=4)

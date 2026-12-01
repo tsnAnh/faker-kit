@@ -94,7 +94,8 @@ def fix_text(flag: Flag, unit: str, session: str, steered: bool, has_pr: bool = 
         return (f"session unresponsive and nothing readable on GitHub; replace with a fresh brief: write a new brief, run faker-kit loop close {unit} --as superseded --reason TEXT, "
                 "then launch it as a new unit; never a second session while the first can still push")
     if flag.cls == REPLACE:
-        return (f"session unresponsive; replace with a fresh brief: write a new brief, run faker-kit loop close {unit} --as superseded --reason TEXT, then launch it as a new unit; "
+        return (f"session unresponsive; replace with a fresh brief: write a new brief, run faker-kit loop close {unit} --as superseded --reason TEXT, then launch it as a new unit "
+                "(one replacement per unit, logged by the close reason; a unit that already ends in -2 is the owner's decision: launch nothing); "
                 "the kit never relaunches and a second session is never started while the first can still push")
     if has_pr:
         return (f"read-only: faker-kit session probe {unit} reads the session's own account (the kit runs it for you, at most every 3 hours, when GitHub shows nothing); "

@@ -1236,7 +1236,7 @@ def sessions_only_for_changes(run: Run) -> None:
     notice = str(json.loads(out).get("notice", "")) if code == 0 else ""
     run.step("launch of a brief whose CHANGES line has no repository: form goes ahead and the notice prints the form, the example and the line it found",
              code == 0 and "found: CHANGES: add a button" in notice and "CHANGES: repository: <what the pull request changes>" in notice and
-             "CHANGES: repository: a CSV export button" in notice, err.strip() or notice)
+             "CHANGES: repository: a CSV export button" in notice and "the line to use: `CHANGES: repository: add a button`" in notice, err.strip() or notice)
     sessions = started()
     code, out, err = run.kit("launch", "--brief-file", str(run.brief("admob-csv-export.md", admob.replace("none: research and a written report", "repository: a CSV export button"), changes=False)))
     run.step("the same brief with CHANGES: repository: starts a session", code == 0 and started() == sessions + 1, out.strip() or err.strip())
@@ -1532,7 +1532,7 @@ def merge_scenario(run: Run) -> None:
     run.update_gh(review_only_checks())
     result = run.merge(1)
     run.step("merge refuses a head whose only checks are the review workflow's own jobs: they are not CI",
-             refused(result, ci_needle) and untouched(result) and "faker-kit merge --pr 1 --owner-approved" in result[2], result[2].strip())
+             refused(result, ci_needle) and untouched(result) and "faker-kit merge --pr 1 --owner-approved, only on the owner's own request" in result[2], result[2].strip())
     run.update_gh(lambda state: state["check_runs"][head].append(check_run("check", 20100)))
     code, out, err = run.kit("status")
     line = next((row for row in out.splitlines() if row.startswith("#1 ")), "")

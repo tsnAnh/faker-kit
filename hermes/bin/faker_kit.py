@@ -206,7 +206,7 @@ from faker_kit_t3code import READ_BACK_BYTES, T3CodeLauncher, check_t3code_backe
 from faker_kit_text import pull_numbers
 from faker_kit_text import refresh as refresh_text
 from faker_kit_thread import NEEDS_DECISION, NEEDS_VERDICT, THREAD_ID, THREAD_STATES, USAGE, park, record
-from faker_kit_touches import TOUCHES_FIELD, overlap_notice, parse_touches
+from faker_kit_touches import TOUCHES_FIELD, overlap_refusal, parse_touches
 from faker_kit_units import SESSION_URL
 from install_config import InstallError, config_set, hermes, mapping, value_at
 
@@ -565,7 +565,8 @@ class Kit:
                 found.append(f"{NOT_A_CHANGE}; {CHANGES_FORMAT}; found: {re.sub(r'[\x00-\x1f\x7f]', ' ', declared.group(0))[:80]}")
             elif declared is None or not REPOSITORY_CHANGE.match(value):
                 seen = re.sub(r"[\x00-\x1f\x7f]", " ", declared.group(0))[:80] if declared else "no CHANGES: line"
-                checks.note(f"found: {seen}; launched as a repository change; {CHANGES_FORMAT}")
+                fix = f"; the line to use: `CHANGES: repository: {re.sub(r'[\x00-\x1f\x7f]', ' ', value)[:80].strip() or '<what the pull request changes>'}`"
+                checks.note(f"found: {seen}; launched as a repository change{fix}; {CHANGES_FORMAT}")
         if len(text) > MAX_BRIEF_CHARS:
             found.append(f"the brief is longer than {MAX_BRIEF_CHARS} characters; write the detail into a file in the repository and point to it")
         if SECRET_SHAPES.search(text):
@@ -597,12 +598,11 @@ class Kit:
         limited = on_t3code or (dispatch is not None and read_pickup(self.home).enabled)
         cards = kanban.cards(False) if limited or touches else []
         refusals = [t3code_slots(cards, project, self.policy().max_in_flight_t3code).refusal(unit) if on_t3code else self.slots_for(cards, project).refusal(unit)] if limited else []
+        if touches:
+            refusals.append(overlap_refusal(unit, project, touches, cards))
         for refusal in refusals:
             if refusal:
                 checks.run(partial(self.refuse, refusal))
-        overlap = overlap_notice(unit, project, touches, cards) if touches else None
-        if overlap:
-            checks.note(overlap)
         return (kanban, card) if card is not None else None
 
     def require_ready_card(self, target: Bot, unit: str, card: Card | None) -> None:
@@ -812,7 +812,8 @@ class Kit:
     def merge_command(self, caller: Bot | None, pr: int | None, project: str | None, owner_approved: bool, wait: str | None = None,
                       everything: bool = False, all_projects: bool = False, match: str | None = None, cancel: int | None = None, pending: bool = False) -> dict:
         if caller is None or caller.role not in ("project", "chief"):
-            raise Refused("merge runs in a project bot's chat (faker-kit merge --pr <number>) or the chief of staff's chat (faker-kit merge --project <project> --pr <number> --owner-approved)")
+            raise Refused("merge runs in a project bot's chat (faker-kit merge --pr <number>) or the chief of staff's chat "
+                          "(faker-kit merge --project <project> --pr <number> --owner-approved, only on the owner's own request)")
         if pending or cancel is not None:
             return self.request_command(caller, pr, project, owner_approved, wait, everything, all_projects, match, cancel, pending)
         chosen = [flag for flag, on in (("--pr", pr is not None), ("--open", everything), ("--all-projects", all_projects), ("--match", match is not None)) if on]
