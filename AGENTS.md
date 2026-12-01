@@ -42,7 +42,7 @@ There is no single check command. CI runs these jobs in parallel (`.github/workf
 | `lint` | `node scripts/agent-checks/ratchet.mjs check`, `node scripts/agent-checks/import-boundaries.mjs`, `node scripts/agent-checks/rule-fixtures.mjs`, `ruff check`, `mypy` |
 | `validate` | `node scripts/sync-upstream.mjs --check`, `node scripts/validate.mjs`, `node scripts/gen-catalog.mjs --check` |
 | `commit-messages` | `node scripts/check-commit-messages.mjs` |
-| `hermes-e2e` (four matrix jobs) | `python3 hermes/e2e/run_dispatch_e2e.py --shard K/4 --artifact artifacts/hermes-e2e-K.json`; the whole suite in one command is `python3 hermes/e2e/run_dispatch_e2e.py --artifact artifacts/hermes-e2e.json` |
+| `hermes-e2e` (four matrix jobs) | `python3 hermes/e2e/run_dispatch_e2e.py --shard K/4 --budget-scale 2 --artifact artifacts/hermes-e2e-K.json`; the whole suite in one command is `python3 hermes/e2e/run_dispatch_e2e.py --artifact artifacts/hermes-e2e.json` |
 | `agents-load-the-kit` | `claude plugin validate .`, `node scripts/e2e/kit-e2e.mjs --artifact artifacts/kit-e2e.json` |
 | `check` | no commands: the aggregate that needs `lint`, `commit-messages`, and every `hermes-e2e` job and fails if any did not succeed; keep it, the merge gate and this file name it |
 
