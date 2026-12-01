@@ -680,6 +680,9 @@ class Run:
             log.touch()
         for name, text in (("gh", FAKE_GH), ("claude", FAKE_CLAUDE), ("hermes", FAKE_HERMES), ("docker", FAKE_DOCKER), ("launchctl", FAKE_TOOL), ("systemctl", FAKE_TOOL)):
             self.write_exec(name, text)
+        python = self.bin / "python3"
+        python.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n')
+        python.chmod(0o755)
         guard = (HERMES / "templates" / "guard.yaml").read_text().replace("  - OWNER-LOGIN", f"  - {OWNER}")
         (self.team / "guard.yaml").write_text(guard)
         (self.team / "bots.yaml").write_text(
