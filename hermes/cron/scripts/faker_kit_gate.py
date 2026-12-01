@@ -8,7 +8,7 @@ import subprocess
 import sys
 from contextlib import suppress
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import NoReturn
 
@@ -318,7 +318,7 @@ def wake_reason(job: str, stored: GateState | None, lines: list[str], now: float
 
 
 def stuck_units(now: float, findings: list[object]) -> dict[str, str]:
-    day = datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%d")
+    day = datetime.fromtimestamp(now, UTC).strftime("%Y-%m-%d")
     found = {}
     for row in findings:
         if isinstance(row, dict) and row.get("class") in LIVENESS_CLASSES and isinstance(row.get("wake_key"), str) and isinstance(row.get("line"), str):
