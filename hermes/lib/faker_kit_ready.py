@@ -51,14 +51,14 @@ def unit_hold(pull: dict, repo: str, project: str, bot: str, cards: dict[str, Ca
         return f"not labeled faker-kit ({'labels unreadable' if state == 'unreadable' else 'no label'})", None
     card = cards.get(unit_key(project, unit))
     if card is None or card.header is None:
-        return f"no unit card for {unit}", None
+        return f"no unit card for {unit}; create it with faker-kit loop unit {unit} --title \"<phrase>\" --pr {pull['number']}", None
     if card.archived or card.status == "done":
         return f"unit card {card.id} is already {'archived' if card.archived else 'done'}", card
     if card.assignee != bot:
         return f"unit card {card.id} belongs to {card.assignee or 'nobody'}, not {bot}", card
     numbers, problem = card_prs(kanban, card, repo)
     if problem or int(pull["number"]) not in numbers:
-        return f"unit card {card.id} is not bound to this pull request", card
+        return f"unit card {card.id} is not bound to this pull request; bind it with faker-kit loop unit {unit} --pr {pull['number']}", card
     if card.status == "blocked":
         return f"unit card {card.id} is blocked: it waits on the owner", card
     return None, card

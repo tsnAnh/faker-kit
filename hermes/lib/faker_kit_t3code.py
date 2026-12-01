@@ -127,7 +127,7 @@ def prepared_selection(home: Path, bot: str, unit: str) -> dict[str, object]:
     call = newest[1].get("call") if newest else None
     selection = call.get("modelSelection") if isinstance(call, dict) else None
     if not isinstance(selection, dict) or not isinstance(selection.get("model"), str):
-        raise Refused(f"no prepared T3 launch of unit {unit} for this bot: nothing to compare the thread with")
+        raise Refused(f"no prepared T3 launch of unit {unit} for this bot: nothing to compare the thread with; run faker-kit launch --brief-file for this unit first")
     return selection
 
 
