@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,12 +13,12 @@ REQUEST_EXPIRY_SECONDS = 7 * 24 * 3600
 STUCK_NOTICE_SECONDS = 24 * 3600
 OWNER_MESSAGE_FRESH_SECONDS = 30 * 60
 OWNER_MESSAGE_DIR = "owner-messages"
+OWNER_MESSAGE_KEY = "owner-message-key"
 WORDS_CHARS = 300
 SOURCE_CHARS = 120
 
 PENDING, NEEDS_OWNER, MERGED, EXPIRED, CANCELLED, CLOSED = "pending", "needs_owner", "merged", "expired", "cancelled", "closed"
 OPEN_STATES = (PENDING, NEEDS_OWNER)
-REQUEST_FIELDS = ("Merge-request", "Merge-pr", "Merge-head", "Merge-at", "Merge-source", "Merge-words", "Merge-patch", "Merge-note")
 MERGED_BY_GITHUB = "owner on GitHub"
 GATE_MERGER = "kit gate"
 
@@ -44,10 +45,29 @@ class Request:
     words: str
     patch: str
     note: str
+    proof: str = ""
 
     @property
     def expires(self) -> float:
         return self.at + REQUEST_EXPIRY_SECONDS
+
+
+def message_key(home: Path) -> bytes:
+    try:
+        key = bytes.fromhex((home / OWNER_MESSAGE_KEY).read_text().strip())
+    except (OSError, ValueError):
+        key = b""
+    if len(key) < 32:
+        raise Refused(f"the guard's key for the owner's messages ({OWNER_MESSAGE_KEY}) is missing or unreadable, so no owner message can be told from a forged one")
+    return key
+
+
+def sign(key: bytes, *parts: object) -> str:
+    return hmac.new(key, "\x1f".join(str(part) for part in parts).encode(), hashlib.sha256).hexdigest()
+
+
+def request_proof(key: bytes, project: str, request: Request) -> str:
+    return sign(key, "merge-request", project, request.pr, request.head, request.at, request.source, request.words, request.patch)
 
 
 def read_owner_message(home: Path, bot: str, now: float) -> OwnerMessage:
@@ -57,6 +77,9 @@ def read_owner_message(home: Path, bot: str, now: float) -> OwnerMessage:
         data = None
     if not isinstance(data, dict):
         raise Refused("no record of the owner's message reached this bot (the guard writes one for each turn it sees), so the kit cannot tell the owner's own message from a relayed or woken turn")
+    unsigned = {k: v for k, v in data.items() if k != "sig"}
+    if not hmac.compare_digest(str(data.get("sig") or ""), sign(message_key(home), "owner-message", bot, json.dumps(unsigned, sort_keys=True))):
+        raise Refused("the record of the owner's message does not carry the guard's signature, so it is not taken as the owner's message")
     if data.get("owner") is not True:
         raise Refused(f"this turn is not the owner's own message ({str(data.get('kind') or 'unknown')[:40]}): a relay from another bot, a scheduled job, "
                       "a webhook wake or a notice never creates a pending merge request")
@@ -73,14 +96,14 @@ def request_of(header: Header | None) -> Request | None:
     state = fields.get("Merge-request")
     try:
         return Request(state, int(fields["Merge-pr"]), fields["Merge-head"], float(fields["Merge-at"]), fields["Merge-source"], fields.get("Merge-words", ""),
-                       fields.get("Merge-patch", ""), fields.get("Merge-note", "")) if state else None
+                       fields.get("Merge-patch", ""), fields.get("Merge-note", ""), fields.get("Merge-proof", "")) if state else None
     except (KeyError, ValueError):
         return None
 
 
 def request_changes(request: Request) -> dict[str, str | None]:
     return {"Merge-request": request.state, "Merge-pr": str(request.pr), "Merge-head": request.head, "Merge-at": str(request.at), "Merge-source": request.source,
-            "Merge-words": request.words or None, "Merge-patch": request.patch or None, "Merge-note": request.note or None}
+            "Merge-words": request.words or None, "Merge-patch": request.patch or None, "Merge-proof": request.proof or None, "Merge-note": request.note or None}
 
 
 def patch_digest(rows: list[dict]) -> str | None:

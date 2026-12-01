@@ -4,6 +4,7 @@ import collections
 import concurrent.futures
 import contextvars
 import hashlib
+import hmac
 import json
 import logging
 import os
@@ -72,6 +73,7 @@ CHIEF_WORK_CONTEXT = {
 }
 WAKE_PLATFORMS = frozenset({"cron", "webhook", "subagent"})
 OWNER_MESSAGE_DIR = "owner-messages"
+OWNER_MESSAGE_KEY = "owner-message-key"
 OWNER_WORDS_CHARS = 300
 ROLE_SKILL = {"project": "dispatch", "chief": "chief", "bootstrap": "bootstrap"}
 SKILL_RELOAD_CONTEXT = (
@@ -175,14 +177,28 @@ class Guard:
                 kind = "owner"
             note = {"owner": kind == "owner", "kind": kind, "surface": platform, "message_id": turn, "at": self._now(),
                     "words": " ".join(text.split())[:OWNER_WORDS_CHARS] if kind == "owner" else ""}
+            key = self._message_key(policy.home)
+            note["sig"] = hmac.new(key, "\x1f".join(("owner-message", profile, json.dumps(note, sort_keys=True))).encode(), hashlib.sha256).hexdigest()
             path = policy.home / OWNER_MESSAGE_DIR / f"{profile}.json"
             temp = path.with_name(f".{path.name}.{os.getpid()}")
             path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as out:
                 out.write(json.dumps(note, sort_keys=True))
             temp.replace(path)
-        except Exception:
+        except (OSError, ValueError, PolicyError, concurrent.futures.TimeoutError):
             logger.exception("faker-kit guard could not record the turn's origin; no pending merge request can be kept from it")
+
+    @staticmethod
+    def _message_key(home: Path) -> bytes:
+        path = home / OWNER_MESSAGE_KEY
+        if not path.exists():
+            home.mkdir(parents=True, exist_ok=True)
+            try:
+                with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as out:
+                    out.write(os.urandom(32).hex())
+            except FileExistsError:
+                pass
+        return bytes.fromhex(path.read_text().strip())
 
     def _skill_reload(self, session_id: object) -> str | None:
         if self._skill_digest is None or not session_id:
