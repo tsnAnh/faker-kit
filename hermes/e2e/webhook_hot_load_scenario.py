@@ -5,16 +5,19 @@ import hmac
 import json
 import re
 import stat
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 import yaml
+from faker_kit_hooks import Answered
 from faker_kit_machine import PR_EVENTS, ROUTE_JOBS, secret_env, stale_route
 
 if TYPE_CHECKING:
     from run_dispatch_e2e import Run
 
+EXIT_HOOKS = 6
 SUBSCRIPTIONS = "webhook_subscriptions.json"
 RESTART = ["-p", "default", "gateway", "restart"]
 ROUTE_PATH = re.compile(r"^/p/(?P<profile>[^/]+)/webhooks/(?P<route>[^/]+)$")
@@ -26,6 +29,9 @@ class PalReader:
         self.home = home
         self.reads_dynamic = reads_dynamic
         self.hits: list[tuple[str, int | str]] = []
+        self.seen: set[tuple[str, str, str]] = set()
+        self.fired: list[tuple[str, str, str]] = []
+        self.dropped: list[tuple[str, str, str, int]] = []
         self.restarts_seen = self.restarts()
         self.start()
 
@@ -92,9 +98,37 @@ class PalReader:
         expected = "sha256=" + hmac.new(str(secret).encode(), body, hashlib.sha256).hexdigest()
         if not hmac.compare_digest(expected, headers.get("X-Hub-Signature-256", "")):
             return 401
-        if route.get("events") and headers.get("X-GitHub-Event") not in route["events"]:
-            return 200
-        return 202
+        event = headers.get("X-GitHub-Event")
+        if route.get("events") and event not in route["events"]:
+            return Answered(200, json.dumps({"status": "ignored", "event": event}))
+        payload = json.loads(body or b"{}")
+        for spec in route.get("filters") or []:
+            found: object = payload
+            for part in spec["field"].split("."):
+                found = found.get(part) if isinstance(found, dict) else None
+            if found != spec.get("equals"):
+                return Answered(200, json.dumps({"status": "ignored", "reason": "filter", "route": match["route"]}))
+        delivery = headers.get("X-GitHub-Delivery")
+        if delivery and route.get("cron_job"):
+            if (match["profile"], match["route"], delivery) in self.seen:
+                return Answered(200, json.dumps({"status": "duplicate", "delivery_id": delivery}))
+            self.seen.add((match["profile"], match["route"], delivery))
+        if route.get("cron_job"):
+            self.fire(match["profile"], route["cron_job"], event or "")
+        return Answered(202, json.dumps({"status": "accepted", "route": match["route"], "event": event}))
+
+    def fire(self, profile: str, job: str, event: str) -> None:
+        folder = self.home / "profiles" / profile
+        jobs = json.loads((folder / "jobs.json").read_text()) if (folder / "jobs.json").exists() else []
+        named = [j for j in jobs if j["name"] == job]
+        if len(named) != 1 or not named[0]["enabled"]:
+            self.dropped.append((profile, job, event, len(named)))
+            return
+        ledger = json.loads((folder / "last-runs.json").read_text()) if (folder / "last-runs.json").exists() else {}
+        count = ledger.get(named[0]["id"], {}).get("runs", 0) + 1
+        ledger[named[0]["id"]] = {"runs": count, "last_run": f"{datetime.now().astimezone().isoformat(timespec='seconds')}  ok #{count}"}
+        (folder / "last-runs.json").write_text(json.dumps(ledger, sort_keys=True))
+        self.fired.append((profile, named[0]["id"], event))
 
     def __call__(self, url: str, headers: dict[str, str], body: bytes) -> int | str:
         result = self.answer(url, headers, body)
@@ -209,8 +243,121 @@ def fallback_scenario(run: Run, machine_yaml: str, agent_turn: dict[str, str], b
     config_path.write_text(yaml.safe_dump(config, sort_keys=True))
     fresh = PalReader(run.hermes, reads_dynamic=False)
     restarts = fresh.restarts()
-    code, out, _err = run.kit(*crm, bot=bootstrap, env=agent_turn, post=fresh)
-    bot_turn = json.loads(out) if code == 0 else {}
-    run.step("a bot's turn that cannot load the routes hot does not restart the gateway, says no with the ping result, leaves webhooks_live false, and names the owner command in one next line",
-             code == 0 and fresh.restarts() == restarts and bot_turn["loaded"] == "no (hot path failed: crm-bot-pr answered 404; crm-bot-issues answered 404)" and bot_turn["webhooks_live"] is False
+    code, out, err = run.kit(*crm, bot=bootstrap, env=agent_turn, post=fresh)
+    bot_turn = json.loads(out) if code == EXIT_HOOKS else {}
+    run.step("a bot's turn that cannot load the routes hot does not restart the gateway, says no with the ping result, leaves webhooks_live false, "
+             "names the owner command in one next line, and exits 6 naming the route layer",
+             code == EXIT_HOOKS and err.count("faker-kit: webhook route: crm-bot-pr answered 404; crm-bot-issues answered 404") == 1 and fresh.restarts() == restarts
+             and bot_turn["loaded"] == "no (hot path failed: crm-bot-pr answered 404; crm-bot-issues answered 404)" and bot_turn["webhooks_live"] is False
              and len(bot_turn["next"]) == 1 and "hermes -p default gateway restart" in bot_turn["next"][0], out[:300])
+
+
+def calls_of(run: Run) -> list[list[str]]:
+    return [json.loads(line) for line in (run.hermes / "hermes-calls.log").read_text().splitlines()]
+
+
+def delivery(reader: PalReader, bot: str, secret: str, event: str, payload: dict, delivery_id: str) -> int | str:
+    body = json.dumps(payload).encode()
+    headers = {"X-GitHub-Event": event, "X-GitHub-Delivery": delivery_id, "X-Hub-Signature-256": "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()}
+    return reader(f"http://127.0.0.1:8644/p/{bot}/webhooks/{bot}-pr", headers, body)
+
+
+def layers_scenario(run: Run, machine_yaml: str, agent_turn: dict[str, str], bootstrap: str) -> None:
+    crm = ("add-project", "acme/crm", "--bot", "crm-bot", "--project", "crm")
+    (run.team / "machine.yaml").write_text(machine_yaml)
+    run.update_gh(lambda state: state.update({"repo": "acme/crm"}))
+    config_path = run.hermes / "config.yaml"
+    jobs_file = run.hermes / "profiles" / "crm-bot" / "jobs.json"
+    names = ("route", "delivery", "wake")
+
+    def states(out: dict) -> dict[str, str]:
+        return {name: out["layers"][name]["state"] for name in names}
+
+    def run_add(reader: PalReader, bot: str | None = None, env: dict[str, str] | None = None) -> tuple[int, dict, str]:
+        code, out, err = run.kit(*crm, bot=bot, env=env, post=reader)
+        return code, json.loads(out) if out.strip().startswith("{") else {}, err
+
+    reader = PalReader(run.hermes)
+    code, added, err = run_add(reader)
+    secret = read_env(run.hermes)[secret_env("crm-bot")]
+    run.step("with a gateway that accepts the probes and starts the job, add-project names three layers for the hook, each ok:"
+             " the route is configured and answers, every event is accepted, and the job's Last run moved after the probe",
+             code == 0 and states(added) == dict(zip(names, ("ok",) * 3, strict=True)) and added["hook_failures"] == [] and err == "" and len(reader.fired) >= len(PR_EVENTS) and not reader.dropped,
+             json.dumps(added.get("layers"))[:300])
+
+    def stale_gateway() -> PalReader:
+        config = yaml.safe_load(config_path.read_text())
+        route = config["platforms"]["webhook"]["extra"]["routes"]["crm-bot-pr"]
+        route["events"] = [event for event in route["events"] if event != "pull_request"]
+        config_path.write_text(yaml.safe_dump(config, sort_keys=True))
+        return PalReader(run.hermes)
+
+    stale = stale_gateway()
+    restarts = stale.restarts()
+    code, broken, err = run_add(stale, bootstrap, agent_turn)
+    run.step("a gateway that holds a route without pull_request answers 200 ignored where the kit expects 202: add-project exits 6,"
+             " names the delivery layer and the event in one line, marks the event ignored with the reason, and does not restart from a bot's turn",
+             code == 6 and states(broken) == {"route": "ok", "delivery": "failed", "wake": "ok"}
+             and broken["events"]["pull_request"] == "ignored: the loaded route does not list pull_request"
+             and broken["events"]["push"] == "delivered" and err.count("faker-kit: webhook delivery: pull_request ignored: the loaded route does not list pull_request") == 1
+             and any("hermes -p default gateway restart" in step for step in broken["next"]) and stale.restarts() == restarts and secret not in err,
+             json.dumps([broken.get("events", {}).get("pull_request"), err.strip()[:200]]))
+
+    stale = stale_gateway()
+    restarts = stale.restarts()
+    code, healed, err = run_add(stale)
+    run.step("the same stale gateway under the owner's shell is restarted once, the kit's routes load, every event is accepted, and add-project exits 0 with all three layers ok",
+             code == 0 and stale.restarts() == restarts + 1 and states(healed) == dict(zip(names, ("ok",) * 3, strict=True)) and healed["events_reloaded"].startswith("restart")
+             and set(healed["events"].values()) == {"delivered"} and healed["hook_failures"] == [], json.dumps(healed.get("events"))[:200])
+
+    bystander = run.hermes / "profiles" / "bystander"
+    bystander.mkdir(parents=True, exist_ok=True)
+    foreign = [{"id": f"x-{i}", "name": "faker-kit-babysit", "schedule": "every 30m", "prompt": "not the kit's", "enabled": True} for i in range(2)]
+    (bystander / "jobs.json").write_text(json.dumps(foreign, sort_keys=True))
+    registered = json.loads(jobs_file.read_text())
+    mine = [{"id": f"mine-{i}", "name": "my-own-job", "schedule": "every 1d", "prompt": "mine", "enabled": True} for i in range(2)]
+    copy = {**next(job for job in registered if job["name"] == "faker-kit-babysit"), "id": "copy-1"}
+    jobs_file.write_text(json.dumps([*registered, copy, *mine], sort_keys=True))
+    (run.hermes / "profiles" / "crm-bot" / "last-runs.json").unlink(missing_ok=True)
+    fresh = PalReader(run.hermes)
+    stuck = delivery(fresh, "crm-bot", secret, "pull_request", {"action": "closed", "pull_request": {"number": 5, "merged": True}}, "delivery-before")
+    run.step("with two jobs named faker-kit-babysit the gateway still answers 202 to a pull_request closed delivery and starts nothing, which is how a merge went unseen",
+             stuck == 202 and fresh.fired == [] and fresh.dropped == [("crm-bot", "faker-kit-babysit", "pull_request", 2)], json.dumps(fresh.dropped))
+
+    others_before = (bystander / "jobs.json").read_bytes()
+    calls_before = len(calls_of(run))
+    code, deduped, err = run_add(fresh, bootstrap, agent_turn)
+    after = json.loads(jobs_file.read_text())
+    removes = [call for call in calls_of(run)[calls_before:] if "remove" in call]
+    run.step("add-project reduces the copies to exactly one babysit job through the kit's registration with one cron remove for the extra id,"
+             " reports it, leaves the bot's own jobs and another bot's duplicates alone, and the wake layer is ok",
+             code == 0 and deduped["jobs_duplicates_removed"] == ["faker-kit-babysit"] and [j["name"] for j in after].count("faker-kit-babysit") == 1
+             and [j["id"] for j in after if j["name"] == "my-own-job"] == ["mine-0", "mine-1"] and (bystander / "jobs.json").read_bytes() == others_before
+             and len(removes) == 1 and removes[0][-1] in ("copy-1", next(j["id"] for j in registered if j["name"] == "faker-kit-babysit")) and states(deduped)["wake"] == "ok",
+             json.dumps([deduped.get("jobs_duplicates_removed"), [j["id"] for j in after], removes]))
+
+    again = len(calls_of(run))
+    code, settled, _err = run_add(fresh, bootstrap, agent_turn)
+    later = calls_of(run)[again:]
+    run.step("a second add-project after the reduction removes nothing and reports no duplicates",
+             code == 0 and "jobs_duplicates_removed" not in settled and not any("remove" in call for call in later), json.dumps(settled.get("jobs_duplicates_removed")))
+
+    fired = len(fresh.fired)
+    closed = {"action": "closed", "pull_request": {"number": 5, "merged": True}, "repository": {"full_name": "acme/crm"}}
+    first = delivery(fresh, "crm-bot", secret, "pull_request", closed, "delivery-after")
+    replay = delivery(fresh, "crm-bot", secret, "pull_request", closed, "delivery-after")
+    run.step("a signed pull_request closed delivery on the kit's route answers 202 and wakes the bot's job exactly once,"
+             " and GitHub's redelivery of the same delivery id is answered 200 duplicate and wakes nothing more",
+             first == 202 and replay == 200 and json.loads(replay.body)["status"] == "duplicate" and len(fresh.fired) == fired + 1 and fresh.fired[-1][0] == "crm-bot",
+             json.dumps([first, replay, len(fresh.fired) - fired]))
+
+    registered = json.loads(jobs_file.read_text())
+    jobs_file.write_text(json.dumps([*registered, {**next(j for j in registered if j["name"] == "faker-kit-babysit"), "id": "copy-2"}], sort_keys=True))
+    others_before = (bystander / "jobs.json").read_bytes()
+    removed_before = sum("remove" in call for call in calls_of(run))
+    run.update_gh(lambda state: state.update({"repo": "acme/shop"}))
+    code, out, err = run.kit("install", "--config", str(run.team / "machine.yaml"), bot=None, post=fresh)
+    installed = json.loads(out) if out.strip().startswith("{") else {}
+    run.step("a refresh (install of the kept machine file) also leaves exactly one babysit job for the bot with the copy, removes one job and no more, and leaves the other bot's jobs byte for byte",
+             code == 0 and [j["name"] for j in json.loads(jobs_file.read_text())].count("faker-kit-babysit") == 1 and sum("remove" in call for call in calls_of(run)) == removed_before + 1
+             and (bystander / "jobs.json").read_bytes() == others_before and "hook_failures" not in installed, f"{code} {err.strip()[:200]}")

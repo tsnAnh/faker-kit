@@ -26,6 +26,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -556,8 +557,9 @@ elif args[:1] == ["cron"]:
             print(f"    Schedule:  {job.get('schedule', '')}")
             if job.get("script"):
                 print(f"    Script:    {job['script']}")
-            if job.get("last_run"):
-                print(f"    Last run:  {job['last_run']}")
+            seen = json.loads((base / "last-runs.json").read_text()).get(job["id"], {}) if (base / "last-runs.json").exists() else {}
+            if seen.get("last_run") or job.get("last_run"):
+                print(f"    Last run:  {seen.get('last_run') or job['last_run']}")
     elif args[1] == "remove":
         jobs = [j for j in jobs if j["id"] != args[2]]
     elif args[1] == "create":
@@ -703,7 +705,21 @@ class Run:
 
     def listener(self, headers: dict[str, str], body: bytes, path: str) -> int:
         self.pings.append((path, headers, body))
+        self.wake(urlsplit(path).path, headers.get("X-GitHub-Event", ""))
         return 202
+
+    def wake(self, path: str, event: str) -> None:
+        match = re.fullmatch(r"/p/([^/]+)/webhooks/([^/]+)", path)
+        route = routes(match[1]).get(match[2]) if match else None
+        folder = self.hermes / "profiles" / match[1] if match else None
+        if not route or route["filters"] or event not in route["events"] or not folder or not (folder / "jobs.json").exists():
+            return
+        named = [job for job in json.loads((folder / "jobs.json").read_text()) if job["name"] == route["cron_job"]]
+        if len(named) == 1 and named[0]["enabled"]:
+            runs = json.loads((folder / "last-runs.json").read_text()) if (folder / "last-runs.json").exists() else {}
+            count = runs.get(named[0]["id"], {}).get("runs", 0) + 1
+            runs[named[0]["id"]] = {"runs": count, "last_run": f"{datetime.fromtimestamp(self.clock).astimezone().isoformat(timespec='seconds')}  ok #{count}"}
+            (folder / "last-runs.json").write_text(json.dumps(runs, sort_keys=True))
 
     def kit(self, *argv: str, bot: str | None = BOT, env: dict[str, str] | None = None, post: object = None, tool: object = None, refresher: object = None,
             stdin: bytes | None = None, owner: bool = True, wiring: dict | None = None) -> tuple[int, str, str]:
@@ -2178,7 +2194,7 @@ NEW_RUNNER = "faker-kit-ci-acme-shop-1"
 def tree(root: Path) -> dict[str, str]:
     found = {}
     for path in sorted(root.rglob("*")):
-        if ".git" in path.parts or "__pycache__" in path.parts or path.name == "hermes-calls.log":
+        if ".git" in path.parts or "__pycache__" in path.parts or path.name in ("hermes-calls.log", "last-runs.json"):
             continue
         rel = str(path.relative_to(root))
         found[rel] = f"link:{path.readlink()}" if path.is_symlink() else ("dir" if path.is_dir() else hashlib.sha256(path.read_bytes()).hexdigest()[:12])
@@ -3343,8 +3359,10 @@ def profile_approval_scenario(run: Run, work: Path) -> None:
     other.pings.clear()
     code, out, err = other.kit(*crm, bot=BOOTSTRAP, env=AGENT_TURN, post=lambda *_: 404)
     down = json.loads(out)
-    run.step("a listener that answers 404 on every try leaves add-project at exit 0 with webhooks_live false, ping 404 per hook, and one next line naming the routes and the owner command",
-             code == 0 and [h["ping"] for h in down["webhooks"]] == ["404", "404"] and down["webhooks_live"] is False and len(down["next"]) == 1
+    run.step("a listener that answers 404 on every try ends add-project at exit 6 naming the route layer, "
+             "with webhooks_live false, ping 404 per hook, and one next line naming the routes and the owner command",
+             code == faker_kit.EXIT_HOOKS and err.count("faker-kit: webhook route: crm-bot-pr answered 404; crm-bot-issues answered 404") == 1
+             and [h["ping"] for h in down["webhooks"]] == ["404", "404"] and down["webhooks_live"] is False and len(down["next"]) == 1
              and "crm-bot-pr answered 404" in down["next"][0] and "crm-bot-issues answered 404" in down["next"][0] and "hermes -p default gateway restart" in down["next"][0]
              and len(other.sleeps) >= 10 and secret not in out + err, out[:400])
     run.step("a listener that answers 404 leaves every event not delivered",
@@ -3371,8 +3389,10 @@ def profile_approval_scenario(run: Run, work: Path) -> None:
                                post=lambda url, headers, body: 404 if headers["X-GitHub-Event"] == "check_run" and url.startswith(WEBHOOK_BASE) else other.listener(headers, body, url))
     one_cut = json.loads(out)
     probes = [(p, h) for p, h, _ in other.pings if h["X-GitHub-Event"] != "ping"]
-    run.step("an event the public address answers 404 is not delivered while the others stay delivered, and each probe is a signed POST with its own event type",
-             code == 0 and one_cut["events"] == {event: ("not delivered" if event == "check_run" else "delivered") for event in every_event}
+    run.step("an event the public address answers 404 is not delivered while the others stay delivered, "
+             "add-project ends at exit 6 naming the delivery layer, and each probe is a signed POST with its own event type",
+             code == faker_kit.EXIT_HOOKS and "faker-kit: webhook delivery: check_run not delivered" in err
+             and one_cut["events"] == {event: ("not delivered" if event == "check_run" else "delivered") for event in every_event}
              and sorted(h["X-GitHub-Event"] for p, h in probes if p.startswith(WEBHOOK_BASE)) == sorted(e for e in every_event if e != "check_run")
              and sorted(h["X-GitHub-Event"] for p, h in probes if p.startswith("http://127.0.0.1")) == sorted(every_event)
              and all(h["X-Hub-Signature-256"].startswith("sha256=") for _, h in probes), json.dumps(one_cut["events"])[:300])
@@ -3386,8 +3406,10 @@ def profile_approval_scenario(run: Run, work: Path) -> None:
     code, out, err = other.kit(*crm, bot=BOOTSTRAP, env=AGENT_TURN, post=public_down)
     cut = json.loads(out)
     public_hits = [(p, h, b) for p, h, b in other.pings if p.startswith(WEBHOOK_BASE)]
-    run.step("a public 502 with a local 202 leaves webhooks_live true, public_path_live false, public_ping 502 per hook, one owner next line, and no secret printed",
-             code == 0 and cut["webhooks_live"] is True and cut["public_path_live"] is False and [h["public_ping"] for h in cut["webhooks"]] == ["502", "502"]
+    run.step("a public 502 with a local 202 ends add-project at exit 6 naming the delivery layer, "
+             "leaves webhooks_live true, public_path_live false, public_ping 502 per hook, one owner next line, and no secret printed",
+             code == faker_kit.EXIT_HOOKS and "faker-kit: webhook delivery:" in err and cut["webhooks_live"] is True and cut["public_path_live"] is False
+             and [h["public_ping"] for h in cut["webhooks"]] == ["502", "502"]
              and len(cut["next"]) == 1 and "public webhook path is not live" in cut["next"][0] and "faker-kit host update" in cut["next"][0] and "setup-machine" not in cut["next"][0]
              and [h["result"] for h in cut["webhooks"]] == ["local ok / public answered_502"] * 2
              and all(h["X-Hub-Signature-256"] == signed(b) for _, h, b in public_hits) and len(public_hits) >= 2 and secret not in out + err, out[:400])
@@ -3412,7 +3434,7 @@ def profile_approval_scenario(run: Run, work: Path) -> None:
         causes[label] = (code, json.loads(out))
     texts = {label: value[1]["next"][0] if len(value[1]["next"]) == 1 else "" for label, value in causes.items()}
     run.step("a public 302 to an Access login host names Cloudflare Access, the host it fronts and the Zero Trust bypass as an owner step, keeps the query out, and add-project exits 0",
-             causes["access"][0] == 0 and [h["public_cause"] for h in causes["access"][1]["webhooks"]] == ["access", "access"] and causes["access"][1]["public_path_live"] is False
+             causes["access"][0] == faker_kit.EXIT_HOOKS and [h["public_cause"] for h in causes["access"][1]["webhooks"]] == ["access", "access"] and causes["access"][1]["public_path_live"] is False
              and "Cloudflare Access is in front of hermes.example.com" in texts["access"] and "add a bypass for /p/*/webhooks/* in the Zero Trust dashboard (owner step)" in texts["access"]
              and "ACCESSKID" not in texts["access"] and [h["result"] for h in causes["access"][1]["webhooks"]] == ["local ok / public access"] * 2, texts["access"])
     run.step("a relative Location under the Access path is Access too, a redirect to another host is named as that host with no Access claim, and a same-host redirect names the tunnel repair",
@@ -3463,7 +3485,7 @@ def profile_approval_scenario(run: Run, work: Path) -> None:
         server.server_close()
     real = json.loads(out)
     run.step("the real ping transport reports a 302 and its Location host and path without following it: the signed request never reaches the Location server",
-             code == 0 and followed == [] and [h["public_ping"] for h in real["webhooks"]] == ["302", "302"] and [h["public_cause"] for h in real["webhooks"]] == ["other_host"] * 2
+             code == faker_kit.EXIT_HOOKS and followed == [] and [h["public_ping"] for h in real["webhooks"]] == ["302", "302"] and [h["public_cause"] for h in real["webhooks"]] == ["other_host"] * 2
              and "the redirect goes to localhost/login" in real["next"][0], f"{followed} {out[:300]}")
 
     ingress = yaml.safe_load(cloudflared_config("tid", Path("/creds.json"), "hermes.example.com"))["ingress"]
@@ -4269,6 +4291,8 @@ def host_scenario(run: Run, work: Path) -> None:
     (h.team / "machine.yaml").write_text(PROFILE_MACHINE_YAML)
     (h.team / "machine.yaml").chmod(0o600)
     (h.hermes / ".env").write_text(f"{secret_env(BOT)}={HOST_SECRET}\n")
+    (h.hermes / "profiles" / BOT).mkdir(parents=True, exist_ok=True)
+    (h.hermes / "profiles" / BOT / "jobs.json").write_text(json.dumps([{"id": "job-0", "name": "faker-kit-babysit", "schedule": "every 30m", "prompt": "babysit", "enabled": True}], sort_keys=True))
     (h.team / "bots.yaml").write_text(BOTS_YAML.format(slack="") + f"  {CHIEF}:\n    role: chief\n")
     machine_bytes = (h.team / "machine.yaml").read_bytes()
     seen: list[tuple[str, dict]] = []
@@ -4300,7 +4324,6 @@ def host_scenario(run: Run, work: Path) -> None:
         return {s["name"]: s["ok"] for s in parsed["data"]["steps"]}
 
     before = json.dumps(tree(h.hermes), sort_keys=True)
-    calls_before = (h.hermes / "hermes-calls.log").exists()
     code, out, err, status = host("status")
     data = status.get("data", {})
     row = (data.get("projects") or [{}])[0]
@@ -4308,9 +4331,9 @@ def host_scenario(run: Run, work: Path) -> None:
              code == 0 and single(out) and err == "" and status["ok"] is True and status["code"] == "ok" and status["next"] is None
              and data["kit"] == {"installed_commit": ref, "latest_main_commit": ref, "behind": False, "source": str(source)}
              and data["gateway"] == {"reachable": True, "port": 8644} and data["github"] == {"state": "signed_in"}
-             and {k: v for k, v in row.items() if k != "events"} == {"project": "shop", "bot": BOT, "repo": REPO, "routes_loaded": True, "public_path_live": True, "reason": None}
-             and row["events"] == dict.fromkeys([*PR_EVENTS, "issues"], "not delivered")
-             and json.dumps(tree(h.hermes), sort_keys=True) == before and calls_before == (h.hermes / "hermes-calls.log").exists(), out[:300])
+             and {k: v for k, v in row.items() if k not in ("events", "layers")} == {"project": "shop", "bot": BOT, "repo": REPO, "routes_loaded": True, "public_path_live": True, "reason": None}
+             and row["events"] == dict.fromkeys([*PR_EVENTS, "issues"], "not delivered") and sorted(row["layers"]) == ["delivery", "route", "wake"]
+             and json.dumps(tree(h.hermes), sort_keys=True) == before and not any(hermes_writes(hermes_calls(h.hermes)).values()), out[:300])
 
     (source / "marker").write_text("new\n")
     subprocess.run(["git", "-C", str(source), "add", "."], check=True, capture_output=True)
@@ -4372,12 +4395,22 @@ def host_scenario(run: Run, work: Path) -> None:
              and events_of(silent) == dict.fromkeys(everything, "unverifiable")
              and events_of(cut_public) == dict.fromkeys(everything, "not delivered")
              and events_of(one_local_404) == {event: ("not delivered" if event == "check_run" else "delivered") for event in everything}
-             and set(registered["data"]["projects"][0]) == {"project", "bot", "repo", "routes_loaded", "public_path_live", "reason", "events"}, json.dumps(events_of(lacking)))
+             and set(registered["data"]["projects"][0]) == {"project", "bot", "repo", "routes_loaded", "public_path_live", "reason", "events", "layers"}, json.dumps(events_of(lacking)))
     h.update_gh(lambda st: st.update({"gh_auth": "not_signed_in"}))
     _c, _o, _e, no_github = host("status")
     h.update_gh(lambda st: st.pop("gh_auth", None))
     run.step("host status with GitHub unreadable reports unverifiable for every event, never delivered, and creates nothing on GitHub",
              events_of(no_github) == dict.fromkeys(everything, "unverifiable") and len(h.gh_now()["hooks"]) == 2 and not h.gh_now().get("hook_patches"), json.dumps(events_of(no_github)))
+    shop_jobs = h.hermes / "profiles" / BOT / "jobs.json"
+    single_job = shop_jobs.read_text()
+    shop_jobs.write_text(json.dumps([*json.loads(single_job), {**json.loads(single_job)[0], "id": "job-1"}], sort_keys=True))
+    _c, _o, _e, copies = host("status")
+    copied = copies["data"]["projects"][0]["layers"]["wake"]
+    shop_jobs.write_text(single_job)
+    run.step("host status reports two jobs named faker-kit-babysit as a failed wake layer naming both ids and a hook_layer_failed issue, and reads only",
+             copied["state"] == "failed" and "2 copies of faker-kit-babysit (job-0, job-1)" in copied["cause"]
+             and [i["code"] for i in copies["data"]["issues"]] == ["hook_layer_failed"] and "wake: 2 copies" in copies["data"]["issues"][0]["message"] and shop_jobs.read_text() == single_job,
+             json.dumps(copied)[:300])
 
     plain = h.kit("host", "status", bot=None)
     run.step("host without --json refuses with one line and prints nothing on stdout", plain[0] == 1 and plain[1] == "" and len(plain[2].strip().splitlines()) == 1
@@ -4781,6 +4814,7 @@ def scenario_hot_load(c: Ctx) -> None:
     hot_load = importlib.import_module("webhook_hot_load_scenario")
     hot_load.hot_load_scenario(c.run("hot-load"), PROFILE_MACHINE_YAML)
     hot_load.fallback_scenario(c.run("hot-load-fallback"), PROFILE_MACHINE_YAML, AGENT_TURN, BOOTSTRAP)
+    hot_load.layers_scenario(c.run("hot-load-layers"), PROFILE_MACHINE_YAML, AGENT_TURN, BOOTSTRAP)
 
 
 def scenario_refresh_claude(c: Ctx) -> None:
