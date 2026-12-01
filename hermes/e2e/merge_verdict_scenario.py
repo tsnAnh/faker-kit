@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-import hashlib
-import hmac
 import json
+import time
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -25,8 +25,8 @@ def review(user: str, state: str, commit: str, kind: str = "Bot") -> dict:
     return {"user": {"login": user, "type": kind}, "state": state, "commit_id": commit, "body": "Needs work.\n\nRisk: high"}
 
 
-def check(name: str, suite: int, conclusion: str = "success", status: str = "completed") -> dict:
-    return {"name": name, "status": status, "conclusion": conclusion, "check_suite": {"id": suite}}
+def check(name: str, suite: int, conclusion: str = "success", status: str = "completed", **fields: object) -> dict:
+    return {"name": name, "status": status, "conclusion": conclusion, "check_suite": {"id": suite}, **fields}
 
 
 def merge_verdict_scenario(run: Run, open_gates: Callable[[Run, int, str], None], owner_bed: Callable[..., object],
@@ -55,6 +55,9 @@ def merge_verdict_scenario(run: Run, open_gates: Callable[[Run, int, str], None]
 
     def checks(head: str, *rows: dict) -> None:
         gh(lambda state: state["check_runs"].__setitem__(head, [check("check", 20100), *rows]))
+
+    def close(pr: int) -> None:
+        gh(lambda state: next(p for p in state["pulls"] if p["number"] == pr).update(state="closed"))
 
     def merged(pr: int) -> bool:
         return any(m["pr"] == pr for m in run.merged())
@@ -122,6 +125,42 @@ def merge_verdict_scenario(run: Run, open_gates: Callable[[Run, int, str], None]
     result = merge(804)
     run.step("merge gate 11: a failed security-review status blocks the merge", refused(result, "1 failed", 804), result[2].strip())
 
+    def ago(seconds: float) -> str:
+        return (datetime.fromtimestamp(run.clock, UTC) - timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def hold_status(head: str, seconds: float) -> None:
+        pending = {"context": "security-review", "state": "pending", "created_at": ago(seconds), "creator": {"login": "github-actions[bot]", "type": "Bot"}}
+        gh(lambda state: state["statuses"].__setitem__(head, [pending]))
+
+    def waited(pr: int) -> tuple[int, str, str]:
+        run.sleeps.clear()
+        run.on_sleep = [lambda: None] * 100
+        result = merge(pr, "--wait", "300")
+        run.on_sleep = []
+        return result
+
+    head = open_pr(812)
+    add_noise(run, 812, head, "success", "pending")
+    hold_status(head, 31 * 60)
+    result = waited(812)
+    run.step("merge gate 17: a security-review status pending for 31 minutes blocks the merge naming the status, and --wait stops at once instead of waiting",
+             refused(result, "CI queued over threshold", 812) and "status security-review" in result[2] and "still pending after waiting" not in result[2] and not run.sleeps
+             and "blocked: CI queued over threshold" in status_line(812), result[2].strip())
+    hold_status(head, 5 * 60)
+    result = merge(812)
+    run.step("merge gate 18: the same status pending for 5 minutes is a wait, not a block", refused(result, "1 pending", 812) and "CI queued" not in result[2], result[2].strip())
+    close(812)
+
+    head = open_pr(813)
+    gh(lambda state: state["check_runs"].__setitem__(head, [check("check", 20100), check("review", 10100, "", "in_progress", started_at=ago(31 * 60))]))
+    result = waited(813)
+    run.step("merge gate 19: a review-workflow check run in progress for 31 minutes blocks the merge naming the check, and --wait stops at once",
+             refused(result, "CI queued over threshold", 813) and "check review" in result[2] and not run.sleeps, result[2].strip())
+    gh(lambda state: state["check_runs"].__setitem__(head, [check("check", 20100), check("review", 10100, "", "in_progress", started_at=ago(5 * 60))]))
+    result = merge(813)
+    run.step("merge gate 20: the same check run in progress for 5 minutes is a wait, not a block", refused(result, "1 pending", 813) and "CI queued" not in result[2], result[2].strip())
+    close(813)
+
     head = open_pr(805, files=(IOS_FILE, "README.md"))
     result = merge(805)
     run.step("merge gate 12: a change under apps/ios with no job reporting the iOS test context is blocked, naming the context",
@@ -145,15 +184,10 @@ def merge_verdict_scenario(run: Run, open_gates: Callable[[Run, int, str], None]
     run.step("owner override 1: --owner-approved with no record of an owner message merges nothing, whatever a model passes", refused(result, "owner's own", 807), result[2].strip())
     with owner_bed(run) as bed:
         configure()
-        receipt = run.team / "owner-messages" / f"{BOT}.json"
 
-        def typed(text: str, **hook: object) -> None:
-            bed.turn(text, profile=BOT, **hook)
-            note = {k: v for k, v in json.loads(receipt.read_text()).items() if k not in ("sig", "at")}
-            key = bytes.fromhex((run.team / "owner-message-key").read_text().strip())
-            body = {**note, "at": run.clock}
-            body["sig"] = hmac.new(key, "\x1f".join(("owner-message", BOT, json.dumps(body, sort_keys=True))).encode(), hashlib.sha256).hexdigest()
-            receipt.write_text(json.dumps(body))
+        def typed(text: str, who: str = BOT, **hook: object) -> None:
+            bed.turn(text, profile=who, **hook)
+            run.clock = time.time()
 
         for name, text, hook in (
             ("a webhook wake", OVERRIDE.format(pr=807), {"platform": "webhook", "turn_author": None, "synthetic_turn": True}),
@@ -206,5 +240,49 @@ def merge_verdict_scenario(run: Run, open_gates: Callable[[Run, int, str], None]
         typed(OVERRIDE.format(pr=811), **owner_hook)
         result = run.kit("merge", "--open", "--owner-approved", says=None)
         run.step("owner override 10: a bulk merge never bypasses a red head, whatever the owner's message says", not merged(811), result[1].strip() or result[2].strip())
+
+        def override_ledger() -> list[dict]:
+            ledger = run.team / "merge" / "overrides.jsonl"
+            return [json.loads(line) for line in ledger.read_text().splitlines()] if ledger.exists() else []
+
+        def guard_override(role: str, who: str, scope: tuple[str, ...], first: int) -> None:
+            def asks(pr: int) -> tuple[int, str, str]:
+                return run.kit("merge", *scope, "--pr", str(pr), "--owner-approved", bot=who, says=None)
+
+            head = open_pr(first)
+            checks(head, check("check", 20100, "failure"))
+            wrong = []
+            for name, text, hook in (("a webhook wake", OVERRIDE.format(pr=first), {"platform": "webhook", "turn_author": None, "synthetic_turn": True}),
+                                     ("a scheduled job", OVERRIDE.format(pr=first), {"platform": "cron", "turn_author": None, "synthetic_turn": True}),
+                                     ("a relayed bot message", OVERRIDE.format(pr=first),
+                                      {"platform": "desktop", "turn_author": {"id": f"bot:{CHIEF if who == BOT else BOT}", "name": CHIEF, "is_bot": True}, "synthetic_turn": False}),
+                                     ("a kit notice", "faker-kit notice: " + OVERRIDE.format(pr=first), {"platform": "tui", "turn_author": None, "synthetic_turn": True})):
+                typed(text, who, **hook)
+                result = asks(first)
+                if not refused(result, "owner's own", first):
+                    wrong.append(f"{name}: {result[0]} {result[2].strip()[:100]}")
+            run.step(f"guard override ({role}): the override words in a turn that is a webhook wake, a scheduled job, a relayed bot message or a notice merge nothing, on the receipt the guard wrote",
+                     not wrong and not override_ledger()[len(recorded):], "; ".join(wrong) or "four refused")
+            typed(OVERRIDE.format(pr=first), who, platform="desktop", turn_author=None, synthetic_turn=False)
+            result = asks(first)
+            landed = json.loads(result[1]) if result[0] == 0 else {}
+            rows = override_ledger()[len(recorded):]
+            run.step(f"guard override ({role}): the owner's own turn recorded by the guard with the override words merges the exact head over the red check and writes the ledger row",
+                     landed.get("merged") is True and landed.get("owner_approved") is True and merged(first) and run.merged()[-1] == {"pr": first, "sha": head, "method": "squash"}
+                     and landed.get("override", {}).get("reason", "").startswith("the iOS runner is down") and any("failed check check" in b for b in landed.get("bypassed", []))
+                     and len(rows) == 1 and rows[0]["pr"] == first and rows[0]["head"] == head and rows[0]["source"].startswith("desktop:"), result[1].strip() or result[2].strip())
+            recorded.extend(rows)
+            blocked_pr = first + 1
+            head = open_pr(blocked_pr)
+            checks(head, check("check", 20100, "failure"))
+            reviews(blocked_pr, review("claude[bot]", "CHANGES_REQUESTED", head))
+            typed(OVERRIDE.format(pr=blocked_pr), who, platform="desktop", turn_author=None, synthetic_turn=False)
+            result = asks(blocked_pr)
+            run.step(f"guard override ({role}): the owner's override never lifts a reviewer's standing changes requested, and writes no ledger row",
+                     refused(result, "requested changes", blocked_pr) and len(override_ledger()) == len(recorded), result[2].strip())
+
+        recorded: list[dict] = override_ledger()
+        guard_override("project bot", BOT, (), 820)
+        guard_override("chief of staff", CHIEF, ("--project", "shop"), 830)
 
     guard.write_text(guard_before)
