@@ -63,13 +63,18 @@ def settle_cards() -> tuple[dict[str, str], dict[str, str], bool]:
     notices: dict[str, str] = {}
     for row in report.get("blocked") or []:
         if isinstance(row, dict) and row.get("blocked") is True:
-            unit = row.get("unit")
-            found[f"blocked:{row.get('card')}"] = (
-                f"faker-kit loop reconcile: unit {unit} (card {row.get('card')}) is replace: its session left no pull request after the one steer and the card is blocked. "
-                "The owner decides, because a replacement is a second paid session; the kit never relaunches it and you launch nothing until the owner's decision is recorded in your store. "
-                f"Ask the owner once: replace or drop. Then close it with faker-kit loop close {unit} --as superseded (replace) or --as abandoned (drop) "
-                "--reason \"<the owner's decision>\""
-            )
+            unit = str(row.get("unit"))
+            key = f"blocked:{row.get('card')}"
+            head = f"faker-kit loop reconcile: unit {unit} (card {row.get('card')}) was blocked: its session left no pull request after the one steer."
+            if unit.endswith("-2"):
+                found[key] = (f"{head} {unit} is already a replacement, so this is replace: the owner decides whether to start a second one. "
+                              "Tell the owner once and launch nothing until their decision is recorded.")
+            else:
+                reason = f"no pull request after the steer; replaced by {unit}-2"
+                found[key] = (f"{head} The kit never relaunches it (a second paid session); you replace it once, logged on the card, never while the first session can still push. "
+                              f"Run faker-kit loop close {unit} --as superseded --reason \"{reason}\", "
+                              f"then faker-kit loop unit {unit}-2 --title \"<the unit's title>\", write its brief again and launch it "
+                              "(the launch claims the card and allows one session per unit); the chief is told once by chief news; a second replacement needs the owner")
         elif isinstance(row, dict):
             found[f"block-refused:{row.get('card')}:{row.get('detail', '')}"] = f"faker-kit loop reconcile: could not block unit {row.get('unit')} ({row.get('detail', '')}); the next pass retries"
     for row in entries.get("refused") or []:

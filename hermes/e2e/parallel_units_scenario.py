@@ -111,20 +111,22 @@ def parallel_units_scenario(run: Run) -> None:
     run.step("parallel units: when the first unit finishes its hold is released and the second launches",
              claimed(released) and "Touches: src/api/users.py" in card("o-b")["body"], released[2].strip()[:160])
     bad_lines = {"an absolute path": "/etc/passwd", "a path that climbs": "src/../secrets", "an empty value": "", "eleven paths": ", ".join(f"p{i}/" for i in range(11))}
-    problems = {label: launch("o-h", value) for label, value in bad_lines.items()}
+    problems = {}
+    for index, (label, value) in enumerate(bad_lines.items()):
+        add(f"o-h{index}")
+        problems[label] = launch(f"o-h{index}", value)
     add("o-twice")
-    add("o-twice-meets")
     twice = project("launch", "--brief-file", str(run.brief("o-twice.md", "/faker-mode\nbuild it\nTOUCHES: a/\nTOUCHES: b/\n")))
+    run.step("parallel units: a malformed TOUCHES line is ignored with a notice that names the format, and two lines are joined with a notice; both launch",
+             all(claimed(result) and "TOUCHES: line is ignored" in str(json_of(result).get("notice")) and "optional line" in str(json_of(result).get("notice")) for result in problems.values())
+             and claimed(twice) and "2 TOUCHES: lines; their paths are joined" in str(json_of(twice).get("notice")) and "Touches: a, b" in card("o-twice")["body"]
+             and all("Touches" not in card(f"o-h{index}")["body"] for index in range(len(bad_lines))), json.dumps({k: str(json_of(v).get("notice"))[:70] for k, v in problems.items()}))
+    add("o-twice-meets")
     meets = project("launch", "--brief-file", str(run.brief("o-twice-meets.md", "/faker-mode\nbuild it\nTOUCHES: x/\nTOUCHES: b/sub/\n")))
-    run.step("parallel units: a malformed TOUCHES line refuses before anything starts and names the format and an example line",
-             all(result[0] != 0 and "TOUCHES" in result[2] and "optional line" in result[2] and "TOUCHES: src/api/" in result[2] for result in problems.values()),
-             json.dumps({k: v[2].strip()[:70] for k, v in problems.items()}))
-    run.step("parallel units: two TOUCHES lines are joined with a notice and the joined paths still meet a running unit's, so the second unit is refused naming the first and starts nothing",
-             claimed(twice) and "2 TOUCHES: lines; their paths are joined" in str(json_of(twice).get("notice")) and "Touches: a, b" in card("o-twice")["body"]
-             and meets[0] != 0 and "running unit o-twice" in meets[2] and "wait for its PR or change the paths" in meets[2] and card("o-twice-meets")["status"] == "ready",
-             (twice[2] + meets[2]).strip()[:240])
-    finish(["o-twice"])
-    finish(["o-b", "o-c", "o-d", "o-g"])
+    run.step("parallel units: the joined paths of several TOUCHES lines still meet a running unit's, so the unit is refused naming it and the card stays ready",
+             meets[0] != 0 and "running unit o-twice" in meets[2] and "wait for its PR or change the paths" in meets[2] and "drop b/sub from the line" in meets[2]
+             and card("o-twice-meets")["status"] == "ready", meets[2].strip()[:240])
+    finish(["o-b", "o-c", "o-d", "o-g", "o-twice", *(f"o-h{index}" for index in range(len(bad_lines)))])
 
     repository({"max_in_flight": 1, "t3code": {"project": T3_PROJECT, "max_in_flight": 1}})
     machine(per_project=2, t3code=4)

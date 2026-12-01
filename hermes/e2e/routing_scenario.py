@@ -83,35 +83,26 @@ def routing_scenario(run: Run, routing: ModuleType) -> None:
     held.write_text(kept_guard)
     remove_dispatch(run)
 
-    before, kept = claude_calls(run), len(records(run, "meo-beo"))
+    before = claude_calls(run)
     wrong = []
-    refused_cases = {
-        "a missing line": ((), "found: no NEEDS-MAC-TEST: line"),
-        "an empty line": (("NEEDS-MAC-TEST:",), "found: NEEDS-MAC-TEST: ;"),
-        "an answer that is not yes or no": (("NEEDS-MAC-TEST: maybe docs only",), "found: NEEDS-MAC-TEST: maybe docs only"),
-        "an answer glued to its reason": (("NEEDS-MAC-TEST: no-docs",), "found: NEEDS-MAC-TEST: no-docs"),
-        "two lines that disagree": (("NEEDS-MAC-TEST: no docs", "NEEDS-MAC-TEST: yes screen"), "found 2 NEEDS-MAC-TEST: lines that disagree"),
-    }
-    for name, (lines, found) in refused_cases.items():
-        code, _, err = launch(run, "refused-line.md", *lines)
-        corrected = "`NEEDS-MAC-TEST: no <short reason>`" in err and "`NEEDS-MAC-TEST: yes <short reason>`" in err
-        if code != 1 or not all(form in err for form in forms) or "incident-<key>.md" not in err or found not in err or (not corrected and "disagree" not in found):
-            wrong.append(f"{name}: {err[:160]}")
-    run.step("needs-mac-test routing: a missing, empty, malformed or contradicting line refuses with the form, the line it found and the corrected lines, and starts nothing",
-             not wrong and claude_calls(run) == before and len(records(run, "meo-beo")) == kept, wrong[0] if wrong else f"{len(refused_cases)} refusals")
-
-    decided = {
+    cases = {
+        "a missing line": ((), "claude", "NEEDS-MAC-TEST line missing or not yes or no, assumed no", "found: no NEEDS-MAC-TEST: line"),
+        "an empty line": (("NEEDS-MAC-TEST:",), "claude", "assumed no", "found: NEEDS-MAC-TEST: ;"),
+        "an answer that is not yes or no": (("NEEDS-MAC-TEST: maybe docs only",), "claude", "assumed no", "found: NEEDS-MAC-TEST: maybe docs only"),
         "a no with no reason": (("NEEDS-MAC-TEST: no",), "claude", "NEEDS-MAC-TEST: no, no reason given", None),
         "a yes with no reason": (("NEEDS-MAC-TEST: yes   ",), "t3code", "NEEDS-MAC-TEST: yes, no reason given", None),
-        "two lines that agree": (("NEEDS-MAC-TEST: no docs", "NEEDS-MAC-TEST: no scripts"), "claude", "NEEDS-MAC-TEST: no, docs", "2 NEEDS-MAC-TEST: lines that agree; the first is used"),
+        "two lines": (("NEEDS-MAC-TEST: no docs", "NEEDS-MAC-TEST: yes screen"), "claude", "NEEDS-MAC-TEST: no, docs", "2 NEEDS-MAC-TEST: lines; the first decides"),
     }
-    for name, (lines, backend, reason, found) in decided.items():
+    for name, (lines, backend, reason, found) in cases.items():
         code, printed, err = launch(run, "decided-line.md", *lines)
         notice = str(printed.get("notice", ""))
-        if code != 0 or printed.get("backend") != backend or reason not in str(printed.get("routing")) or (found is not None and found not in notice) or (found is None and notice):
+        assumed = "assumed no" in reason
+        if (code != 0 or printed.get("backend") != backend or reason not in str(printed.get("routing"))
+                or (found is not None and found not in notice) or (assumed and not all(form in notice for form in forms[:2] + forms[2:4])) or (assumed and "incident-<key>.md" not in notice)
+                or (not assumed and found is None and notice)):
             wrong.append(f"{name}: {err[:160] or json.dumps(printed)[:200]}")
-    run.step("needs-mac-test routing: a bare yes or no and several lines that agree go on with the answer in routing, and a notice for the repeat, because no answer is in doubt",
-             not wrong and claude_calls(run) == before + 2, wrong[0] if wrong else f"{len(decided)} launches")
+    run.step("needs-mac-test routing: a missing, empty, malformed or doubled line goes on as no (or the first line) with the choice in routing and a notice with the form",
+             not wrong and claude_calls(run) == before + sum(1 for _, backend, _, _ in cases.values() if backend == "claude"), wrong[0] if wrong else f"{len(cases)} launches")
 
     kit_held(run)
     before = claude_calls(run)

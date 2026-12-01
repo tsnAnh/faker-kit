@@ -4,7 +4,6 @@ import fnmatch
 import re
 from collections.abc import Iterable
 
-from faker_kit_gh import Refused
 from faker_kit_kanban import Card
 from faker_kit_pickup import fields_of, running_units
 
@@ -28,8 +27,8 @@ def parse_touches(text: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
     notes = (f"the brief has {len(lines)} TOUCHES: lines; their paths are joined",) if len(lines) > 1 else ()
     found = tuple(dict.fromkeys(re.sub(r"^(?:\./)+|/+$", "", part.strip()) for line in lines for part in line.split(",")))
     if not found or len(found) > MAX_TOUCHES or any(not p or p.startswith("/") or ".." in p.split("/") or not p.isprintable() or len(p) > MAX_PATH_CHARS for p in found):
-        raise Refused(f"the TOUCHES: line is empty, names more than {MAX_TOUCHES} paths, or holds a path that is empty, absolute, contains .. or is too long; {TOUCHES_FORMAT}; "
-                      "write it as `TOUCHES: src/api/, docs/*.md` with your own paths, or leave the line out when the unit declares none")
+        ignored = f"the TOUCHES: line is ignored, so this unit declares no paths: it is empty, names more than {MAX_TOUCHES} paths, or holds a path that is empty, absolute, contains .. or is too long"
+        return (), (*notes, f"{ignored}; {TOUCHES_FORMAT}")
     return found, notes
 
 

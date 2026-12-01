@@ -3,7 +3,6 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from faker_kit_gh import Refused
 from faker_kit_launch import DEFAULT_BACKEND
 from faker_kit_pickup import T3CODE_BACKEND
 
@@ -17,7 +16,7 @@ NEEDS_MAC_TEST_FORMAT = (
     "a read-only triage brief is named incident-<key>.md and needs no line"
 )
 NEEDS_MAC_TEST_LINE = re.compile(r"^NEEDS-MAC-TEST:[ \t]*(.*?)[ \t]*$", re.M)
-ANSWER = re.compile(r"(yes|no)(?:[ \t]+(\S.*))?\Z", re.I)
+ANSWER = re.compile(r"(yes|no)\b[ \t]*(.*)\Z", re.I)
 BACKEND_PLACE = {DEFAULT_BACKEND: "Claude Code cloud", T3CODE_BACKEND: "T3 Code on the owner's Mac"}
 NO_REASON = "no reason given"
 
@@ -37,26 +36,16 @@ def shown(text: str) -> str:
     return re.sub(r"[\x00-\x1f\x7f]", " ", text)[:80]
 
 
-def corrected(found: str) -> str:
-    return (f"{NEEDS_MAC_TEST_FORMAT}; {found}; add exactly one of these lines to the brief: `NEEDS-MAC-TEST: no <short reason>` to run on Claude Code cloud, "
-            "or `NEEDS-MAC-TEST: yes <short reason>` to run on the Mac")
-
-
 def line_choice(lines: list[str]) -> tuple[str, str, tuple[str, ...]]:
-    if not lines:
-        raise Refused(corrected("found: no NEEDS-MAC-TEST: line"))
-    answers = [ANSWER.match(line) for line in lines]
-    if any(answer is None for answer in answers):
-        bad = next(line for line, answer in zip(lines, answers, strict=True) if answer is None)
-        raise Refused(corrected(f"found: NEEDS-MAC-TEST: {shown(bad)}"))
-    first = answers[0]
-    assert first is not None
-    kinds = {answer.group(1).lower() for answer in answers if answer is not None}
-    if len(kinds) > 1:
-        raise Refused(f"{NEEDS_MAC_TEST_FORMAT}; found {len(lines)} NEEDS-MAC-TEST: lines that disagree, keep one")
-    kind = first.group(1).lower()
-    notes = (f"the brief has {len(lines)} NEEDS-MAC-TEST: lines that agree; the first is used",) if len(lines) > 1 else ()
-    return kind, f"NEEDS-MAC-TEST: {kind}, {shown(first.group(2) or '') or NO_REASON}", notes
+    notes: list[str] = []
+    if len(lines) > 1:
+        notes.append(f"the brief has {len(lines)} NEEDS-MAC-TEST: lines; the first decides")
+    answer = ANSWER.match(lines[0]) if lines else None
+    if answer is None:
+        found = f"found: NEEDS-MAC-TEST: {shown(lines[0])}" if lines else "found: no NEEDS-MAC-TEST: line"
+        notes.append(f"{found}; launched as no (Claude Code cloud); to run on the Mac, {NEEDS_MAC_TEST_FORMAT}")
+        return "no", "NEEDS-MAC-TEST line missing or not yes or no, assumed no", tuple(notes)
+    return answer.group(1).lower(), f"NEEDS-MAC-TEST: {answer.group(1).lower()}, {shown(answer.group(2)) or NO_REASON}", tuple(notes)
 
 
 def route_brief(text: str, triage: bool, forced: str | None) -> Route:

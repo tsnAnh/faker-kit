@@ -90,19 +90,19 @@ def flag_of(fields: dict[str, str], steer_at: float | None, now: float, open_pr:
 
 
 def fix_text(flag: Flag, unit: str, session: str, steered: bool, has_pr: bool = False) -> str:
-    close = f"faker-kit loop close {unit} --as superseded|abandoned --reason TEXT"
     if flag.cls == FINISHED_NO_OUTPUT:
-        return ("session unresponsive and nothing readable on GitHub; replace: the owner decides, because a replacement is a second paid session; "
-                f"after their recorded decision run {close}; never a second session while the first can still push")
+        return (f"session unresponsive and nothing readable on GitHub; replace with a fresh brief: write a new brief, run faker-kit loop close {unit} --as superseded --reason TEXT, "
+                "then launch it as a new unit; never a second session while the first can still push")
     if flag.cls == REPLACE:
-        return (f"session unresponsive; replace: the owner decides, because a replacement is a second paid session; after their recorded decision run {close}; "
+        return (f"session unresponsive; replace with a fresh brief: write a new brief, run faker-kit loop close {unit} --as superseded --reason TEXT, then launch it as a new unit "
+                "(one replacement per unit, logged by the close reason; a unit that already ends in -2 is the owner's decision: launch nothing); "
                 "the kit never relaunches and a second session is never started while the first can still push")
     if has_pr:
         return (f"read-only: faker-kit session probe {unit} reads the session's own account (the kit runs it for you, at most every 3 hours, when GitHub shows nothing); "
-                "a unit with a pull request is never steered by session steer, so if it stays silent the unit is reported as replace and the owner decides")
+                "a unit with a pull request is never steered by session steer, so if it stays silent replace it with a fresh brief")
     if steered:
         return "already steered once; the kit reports replace when nothing was pushed or posted within an hour of the steer"
-    return f"steer once: faker-kit session steer {unit} --session {session}; if nothing is pushed or posted an hour later the unit is reported as replace and the owner decides"
+    return f"steer once: faker-kit session steer {unit} --session {session}; if nothing is pushed or posted an hour later, replace it with a fresh brief"
 
 
 def saw_text(flag: Flag, session: str, fields: dict[str, str]) -> str:
