@@ -211,7 +211,7 @@ class Gh:
             raise Refused(f"gh api returned no object for {path}")
         return data
 
-    def pages(self, path: str, params: dict[str, str] | None = None, key: str | None = None) -> list[dict]:
+    def pages(self, path: str, params: dict[str, str] | None = None, key: str | None = None, done: Callable[[list[dict]], bool] | None = None) -> list[dict]:
         items: list[dict] = []
         for number in range(1, PAGE_LIMIT + 1):
             query = urllib.parse.urlencode({**(params or {}), "per_page": str(PAGE_SIZE), "page": str(number)})
@@ -221,7 +221,7 @@ class Gh:
             if not isinstance(rows, list):
                 raise Refused(f"gh api returned no list for {path}")
             items.extend(row for row in rows if isinstance(row, dict))
-            if not more or not rows:
+            if not more or not rows or (done and done(items)):
                 return items
         raise Refused(f"more than {PAGE_LIMIT * PAGE_SIZE} items at {path}")
 
@@ -293,6 +293,12 @@ class Gh:
 
     def timeline(self, number: int) -> list[dict]:
         return self.pages(f"repos/{self.repo}/issues/{int(number)}/timeline")
+
+    def check_suites(self, head: str) -> list[dict]:
+        return self.pages(f"repos/{self.repo}/commits/{head}/check-suites", key="check_suites")
+
+    def pulls_newest_first(self, done: Callable[[list[dict]], bool]) -> list[dict]:
+        return self.pages(f"repos/{self.repo}/pulls", {"state": "all", "sort": "created", "direction": "desc"}, done=done)
 
     def head_runs(self, head: str) -> list[dict]:
         return self.pages(f"repos/{self.repo}/actions/runs", {"head_sha": head}, key="workflow_runs")

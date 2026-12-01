@@ -1,0 +1,212 @@
+{
+  "schema": "faker-kit-metrics-reference/1",
+  "source": "the delegation grounding measured 2026-12-01 and the PR audit scripts that fed it",
+  "window": {
+    "since": "2026-11-01T00:00:00Z",
+    "until": "2026-12-01T16:00:00Z",
+    "pi_days": 14
+  },
+  "tolerance": 0.1,
+  "values": [
+    {
+      "id": "cloud_prs",
+      "field": "count",
+      "value": 502,
+      "note": "cloud-session PRs opened, 13 repos, 30 days"
+    },
+    {
+      "id": "cloud_prs",
+      "variant": "merged",
+      "field": "count",
+      "value": 473
+    },
+    {
+      "id": "merged_red_final_head",
+      "field": "count",
+      "value": 63,
+      "note": "merged with red final head"
+    },
+    {
+      "id": "merged_open_changes_requested",
+      "field": "count",
+      "value": 22
+    },
+    {
+      "id": "merged_body_admits_unverified",
+      "field": "count",
+      "value": 110,
+      "note": "23% say nothing was compiled"
+    },
+    {
+      "id": "merged_body_admits_unverified",
+      "variant": "not_reproduced",
+      "field": "count",
+      "value": 109,
+      "note": "23% say cause not reproduced"
+    },
+    {
+      "id": "merged_platform_untested",
+      "variant": "touching_share_of_merged",
+      "field": "count",
+      "value": 217,
+      "note": "46% of merged cloud PRs touch apps/ios"
+    },
+    {
+      "id": "fix_chain_rate",
+      "variant": "explicit_body_1500",
+      "field": "count",
+      "value": 88,
+      "note": "the grounding's explicit count, read from bodies cut at 1500 characters"
+    },
+    {
+      "id": "fix_chain_rate",
+      "variant": "overlap",
+      "field": "count",
+      "value": 190,
+      "note": "the grounding's file-overlap upper bound"
+    },
+    {
+      "id": "pr_open_to_merge_hours",
+      "field": "value",
+      "value": 0.4,
+      "note": "median hours to merge"
+    },
+    {
+      "id": "duplicate_launches",
+      "variant": "raw_rows/hermes-bot-mobile",
+      "field": "count",
+      "value": 45,
+      "note": "Pal briefs launched more than once, counting stored message copies"
+    },
+    {
+      "id": "duplicate_launches",
+      "variant": "raw_rows/hermes-bot-mobile",
+      "field": "n",
+      "value": 175,
+      "note": "Pal briefs launched"
+    },
+    {
+      "id": "duplicate_launches",
+      "variant": "raw_rows/faker-kit",
+      "field": "count",
+      "value": 24,
+      "note": "faker-kit briefs launched more than once, counting stored message copies"
+    },
+    {
+      "id": "duplicate_launches",
+      "variant": "raw_rows/faker-kit",
+      "field": "n",
+      "value": 58
+    },
+    {
+      "id": "owner_messages",
+      "field": "count",
+      "value": 572
+    },
+    {
+      "id": "chief_delegations",
+      "variant": "message_agent_raw_rows",
+      "field": "count",
+      "value": 595,
+      "note": "message_agent calls, counting stored message copies"
+    },
+    {
+      "id": "redelegated_parts_3plus",
+      "variant": "mentions_raw_rows",
+      "field": "count",
+      "value": 92
+    },
+    {
+      "id": "redelegated_parts_5plus",
+      "variant": "mentions_raw_rows",
+      "field": "count",
+      "value": 47
+    },
+    {
+      "id": "owner_status_polls",
+      "field": "count",
+      "value": 36
+    },
+    {
+      "id": "owner_complaints",
+      "field": "count",
+      "value": 56,
+      "note": "the grounding read the chat; this counts a frozen regex"
+    },
+    {
+      "id": "ack_latency_seconds",
+      "field": "value",
+      "value": 55,
+      "note": "p50"
+    },
+    {
+      "id": "ack_latency_seconds",
+      "variant": "p90",
+      "field": "value",
+      "value": 137
+    },
+    {
+      "id": "ack_latency_seconds",
+      "variant": "share_over_60s",
+      "field": "value",
+      "value": 0.46
+    },
+    {
+      "id": "chief_prompt_tokens_per_call",
+      "field": "value",
+      "value": 300000
+    },
+    {
+      "id": "chief_compactions",
+      "field": "count",
+      "value": 11
+    },
+    {
+      "id": "chief_nudge_share",
+      "field": "value",
+      "value": 0.26,
+      "note": "the grounding classified briefs by reading them"
+    },
+    {
+      "id": "chief_hands_on_per_delegation",
+      "field": "value",
+      "value": 3.4,
+      "note": "2,037 hands-on calls over 608 delegations"
+    },
+    {
+      "id": "babysit_runs_without_action",
+      "variant": "hermes-bot-mobile",
+      "field": "value",
+      "min": 0.68,
+      "max": 1.0,
+      "note": "grounding range 68 to 100 percent across bots"
+    },
+    {
+      "id": "babysit_runs_without_action",
+      "field": "value",
+      "min": 0.68,
+      "max": 1.0
+    },
+    {
+      "id": "babysit_prompt_tokens_per_run",
+      "variant": "hermes-bot-mobile",
+      "field": "value",
+      "value": 205000,
+      "note": "Pal babysit run"
+    },
+    {
+      "id": "owner_facing_messages_per_day",
+      "variant": "hermes-bot-mobile",
+      "field": "value",
+      "value": 33,
+      "note": "Pal babysit outputs per day; the grounding counted outputs"
+    },
+    {
+      "id": "webhook_duplicate_fires",
+      "field": "value",
+      "min": 0.79,
+      "max": 0.87,
+      "note": "grounding range across bots"
+    }
+  ]
+}

@@ -4953,6 +4953,7 @@ SCENARIOS: dict[str, Callable[[Ctx], None]] = {
     "cards-follow-sessions": lambda c: importlib.import_module("cards_follow_sessions_scenario").cards_follow_sessions_scenario(c.run()),
     "loop-budget": lambda c: importlib.import_module("loop_budget_scenario").loop_budget_scenario(c.run()),
     "pickup": scenario_pickup,
+    "metrics": lambda c: importlib.import_module("metrics_scenario").metrics_scenario(c.run()),
     "pickup-limit": lambda c: pickup_limit_scenario.pickup_limit_scenario(c.run()),
     "parallel-units": lambda c: parallel_units_scenario.parallel_units_scenario(c.run()),
     "session-summary": lambda c: session_summary_scenario.session_scenario(c.run()),
