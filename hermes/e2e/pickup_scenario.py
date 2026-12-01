@@ -209,7 +209,7 @@ def pickup_scenario(run: Run, shop_and_crm: Callable[..., None], ready_head: Cal
     recent = stamp(run.clock - 10 * 60)
 
     def running_steered(unit: str, at: str) -> str:
-        ident = add(unit, card_body(unit, goal, decisions, 4.0, fields={"Run": f"4 session {SESSION_URL}"}, repeated=(("Session", SESSION_URL),),
+        ident = add(unit, card_body(unit, goal, decisions, run.clock - 30 * 60, fields={"Run": f"4 session {SESSION_URL}"}, repeated=(("Session", SESSION_URL),),
                                     tail=(f"Session steer: asked session {STEER_SESSION} at {at} for a closing summary.",)), status="ready")
         board.leave_claim(key(unit), url="https://github.com/acme/shop/pull/1", head=head_of(1), commit=head_of(2))
         return ident

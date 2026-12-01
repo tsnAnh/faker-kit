@@ -9,9 +9,11 @@ from faker_kit_gh import scrub
 from faker_kit_items import CLASS_WORDS, SOURCE_SUMMARY
 from faker_kit_items import by_unit as items_by_unit
 from faker_kit_kanban import EXTERNAL, Card, EvidenceRow, Header, Kanban, KanbanError
+from faker_kit_liveness import compact_output, fix_text, flag_of, saw_text, stamp_time
 from faker_kit_loop import CLOSED, Loop
 from faker_kit_passes import Budget, Checkpoint, Reach
 from faker_kit_pickup import needs_brief
+from faker_kit_session_card import steered, steered_at
 from faker_kit_text import refresh
 
 EXPIRY_WINDOW = 30 * 60
@@ -57,6 +59,10 @@ def unit_card(card: Card, project: str | None) -> bool:
 def session_of(header: Header) -> str | None:
     run = header.fields.get("Run", "")
     return run.split(" session ", 1)[1] if " session " in run else None
+
+
+def session_label(header: Header) -> str:
+    return session_of(header) or (header.lines("Session") or ["launched"])[-1]
 
 
 def live_unit(card: Card, open_units: dict[tuple[str, str], dict]) -> dict | None:
@@ -163,11 +169,11 @@ def check(kanban: Kanban, role: str, project: str | None, open_units: dict[tuple
     def tally(cause: str, card: Card) -> None:
         causes.setdefault(cause, []).append(card.ref or card.id)
 
-    def report(kind: str, card: Card | None, subject: str, saw: str, fix: str, action: bool = True) -> None:
+    def report(kind: str, card: Card | None, subject: str, saw: str, fix: str, action: bool = True, extra: dict | None = None) -> None:
         if card is not None and (kind in DONE_CLASSES or kind in STALE_CLASSES):
             tally("done_not_closed" if kind in DONE_CLASSES else "stale", card)
         findings.append({"class": kind, "card": card.id if card else None, "subject": subject, "saw": saw, "fix": fix, "needs_action": action,
-                         "line": f"{card.id if card else 'no card'} {subject}: {saw}; fix: {fix}"})
+                         "line": f"{card.id if card else 'no card'} {subject}: {saw}; fix: {fix}", **(extra or {})})
 
     def examine(card: Card) -> None:
         assert card.header is not None
@@ -220,6 +226,12 @@ def check(kanban: Kanban, role: str, project: str | None, open_units: dict[tuple
             if not live and card.status in ("ready", "todo"):
                 free = free_slots(cards, fields.get("Project", "")) if free_slots is not None else None
                 tally("waiting_on_dependency" if card.status == "todo" or fields.get("Waits-on") else "waiting_on_cap" if free == 0 else "truly_idle", card)
+            flag = flag_of(fields, stamp_time(steered_at(card.header)), now, bool(live and live.get("pr"))) if live else None
+            if flag is not None:
+                session = session_label(card.header)
+                said = f"{saw_text(flag, str(session), fields)}; finished: {fields['Finished']}; output: {compact_output(fields)}" if fields.get("Finished") else saw_text(flag, str(session), fields)
+                report(flag.cls, card, subject, said, as_bot(card, fix_text(flag, card.slug, str(session), steered(card.header), bool(fields.get("PRs")) or bool(live and live.get("pr"))), role),
+                       extra={"unit": card.slug, "session": str(session), "wake_key": f"{card.slug}|{session}|{flag.cls}", "daily": flag.cls != "finished_no_output"})
             draft = live.get("pr") if live else None
             if summary_time is not None and draft is not None and draft.get("draft"):
                 ended = session_ended(kanban, card, draft, summary_time)

@@ -34,9 +34,12 @@ class Gates:
                 text = text.replace(token, value)
             script.write_text(text)
 
-    def tick(self, name: str, bot: str) -> subprocess.CompletedProcess[str]:
+    def tick(self, name: str, bot: str, fake_clock: bool = False) -> subprocess.CompletedProcess[str]:
         exports = "".join(f"export {name}={shlex.quote(value)}\n" for name, value in self.run.env().items())
-        self.wrapper.write_text(f'#!/bin/sh\n{exports}exec {sys.executable} {HERMES / "bin" / "faker_kit.py"} "$@"\n')
+        shim = ("import sys; sys.path[:0] = [{lib!r}, {bin!r}]; import faker_kit; "
+                "sys.exit(faker_kit.main(sys.argv[1:], bot={bot!r}, now=lambda: {clock!r}))").format(lib=str(HERMES / "lib"), bin=str(HERMES / "bin"), bot=bot, clock=float(self.run.clock))
+        command = f'-c {shlex.quote(shim)}' if fake_clock else shlex.quote(str(HERMES / "bin" / "faker_kit.py"))
+        self.wrapper.write_text(f'#!/bin/sh\n{exports}exec {sys.executable} {command} "$@"\n')
         self.wrapper.chmod(0o755)
         env = {**self.run.env(), "HERMES_HOME": str(self.run.hermes / "profiles" / bot), "PYTHONPATH": str(HERMES / "lib")}
         return subprocess.run([sys.executable, str(self.folder / name)], env=env, cwd=str(self.run.home), capture_output=True, text=True, timeout=240, check=False)

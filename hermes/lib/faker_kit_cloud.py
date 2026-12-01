@@ -10,6 +10,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import termios
 import threading
 import time
@@ -19,11 +20,14 @@ from pathlib import Path
 
 from faker_kit_claude_cli import claude_command
 from faker_kit_env import CLAUDE_CONFIG_DIR
+from faker_kit_gh import Refused
 
 SESSION = re.compile(r"https://claude\.ai/code/[A-Za-z0-9_-]+|\b(?:session|cse)_[A-Za-z0-9]{6,}\b")
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[PX^_][^\x1b]*\x1b\\|\x1b[ -/]*[0-~]")
 SESSION_ID = re.compile(r"https://claude\.ai/code/[A-Za-z0-9_-]+|(?:session|cse)_[A-Za-z0-9]{6,}")
 STEER_SECONDS = 120
+PROBE_SECONDS = 120
+PROBE_PROMPT = "Output a plain-text summary of this entire session history."
 TRUST_QUESTION = re.compile(r"trust\s*this\s*folder", re.I)
 KEEP_SECONDS = 3 * 24 * 3600
 CHECKOUT = "repo"
@@ -225,6 +229,7 @@ class Cloud:
     run_gh: Runner
     popen: Callable[..., subprocess.Popen[bytes]] = subprocess.Popen
     wait_seconds: float = 180.0
+    probe_seconds: float = PROBE_SECONDS
     sleep: Callable[[float], None] = time.sleep
     clock: Callable[[], float] = time.monotonic
     now: Callable[[], float] = field(default=time.time)
@@ -253,6 +258,28 @@ class Cloud:
             sent = False
         if not sent:
             raise CloudError(f"claude did not accept the message (exit {done.returncode})")
+
+    def probe(self, repo: str, session: str, scratch: Path) -> str:
+        if not SESSION_ID.fullmatch(session):
+            raise CloudError("a session to probe is named by its session_ id or its claude.ai/code link")
+        scratch.mkdir(mode=0o700, parents=True, exist_ok=True)
+        folder = Path(tempfile.mkdtemp(prefix="probe-", dir=scratch))
+        try:
+            clone = folder / CHECKOUT
+            self.run_gh(["repo", "clone", repo, str(clone), "--", "--depth", "1", "--quiet"])
+            done = subprocess.run([claude_command(), "--teleport", session.rsplit("/", 1)[-1], "-p", PROBE_PROMPT], cwd=clone, capture_output=True, text=True,
+                                  env=child_env(), stdin=subprocess.DEVNULL, timeout=self.probe_seconds)
+        except subprocess.TimeoutExpired:
+            raise CloudError(f"claude did not answer within {self.probe_seconds:g} s") from None
+        except (OSError, Refused):
+            raise CloudError("the repository could not be cloned or claude did not run") from None
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+        if done.returncode != 0:
+            raise CloudError(f"claude exited {done.returncode}")
+        if not done.stdout.strip():
+            raise CloudError("claude printed no text")
+        return done.stdout
 
     def checkout(self, repo: str, path: Path) -> Path:
         if not (path / ".git").exists():

@@ -126,7 +126,7 @@ A line `Chief news: unit <id> pull request #<n> <link> left an owner question op
 
 ### Steer, never respawn
 
-When a part stalls and the owner has told you something new about it, send its bot a follow-up: "Work from the chief of staff: follow-up on <the part> (#<pr>): <the new fact>". The bot steers the session or pull request it already runs. Never hand the same part out a second time, never ask for a fresh start, and never message a second bot about a part one bot owns.
+When a part stalls and the owner has told you something new about it, send its bot a follow-up: "Work from the chief of staff: follow-up on <the part> (#<pr>): <the new fact>". The bot steers the session or pull request it already runs. Never hand the same part out a second time, never ask for a fresh start, and never message a second bot about a part one bot owns. The kit itself watches each unit's session through GitHub and tells you once per unit when a session reached `replace` (one steer, an hour, no new push), has been stuck over 24 hours, or finished (`faker-kit notice: <unit>: finished, <what>`, with the session's own account kept on the card as a claim, never proof), and once per question a session's account asked back; relay those to the owner in your digest, do not chase the bot.
 
 ### When to speak
 
