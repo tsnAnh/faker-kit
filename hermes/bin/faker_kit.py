@@ -61,6 +61,7 @@ from faker_kit_conflicts import (
     STEER,
     TELL_OWNER,
     Facts,
+    conflicting,
     followup_message,
     followup_times,
     not_ours,
@@ -120,6 +121,7 @@ from faker_kit_machine import WEBHOOK_HOST, WEBHOOK_PORT, Machine, MachineError,
 from faker_kit_merge import (
     CI_STUCK_KINDS,
     MERGE_METHOD,
+    PASSING_CONCLUSIONS,
     PR_LABEL,
     PR_LABEL_COLOR,
     PR_LABEL_DESCRIPTION,
@@ -176,6 +178,8 @@ from faker_kit_reconcile import CardPass, CardSettler, LoopSettler, Tracked, Unr
 from faker_kit_refresh import CURRENT_PREFIX, clean_source, exclusive, installed_commit, latest_main, recorded_source, refresh
 from faker_kit_refs import belongs_elsewhere, ensure_prefix, find_ref, foreign, known_ref
 from faker_kit_refusals import Refusals
+from faker_kit_reviews import changes_requested
+from faker_kit_reviews import instant as review_instant
 from faker_kit_routing import route_brief
 from faker_kit_runner import RunnerError, Services, Slot, build_image, check_slot, up
 from faker_kit_session_card import conflict_followups, steered, steered_at, with_conflict_followup, with_steer, with_summary
@@ -1320,8 +1324,33 @@ class Kit:
             state = "merged" if detail.get("merged_at") else "closed" if detail.get("state") == "closed" else "open"
             tracked.append({"unit": unit, "number": number, "url": f"https://github.com/{gh.repo}/pull/{number}", "state": state,
                             "draft": bool(detail.get("draft")), "head": head if SHA.match(head) else "",
-                            "items": self.review_news(bot, unit, cards, f"https://github.com/{gh.repo}/pull/{number}")})
+                            "items": self.review_news(bot, unit, cards, f"https://github.com/{gh.repo}/pull/{number}"),
+                            **({"problems": self.pr_problems(gh, detail, number, head)} if state == "open" and SHA.match(head) else {})})
         return {"tracked": tracked, "requests": self.requests_needing_owner(bot, gh.repo), "notices": self.session_notices(bot, self.review_cards(bot))}
+
+    def pr_problems(self, gh: Gh, detail: dict, number: int, head: str) -> dict:
+        problems: dict = {"changes_requested": [], "ci": None, "conflict": None, "unreadable": []}
+        try:
+            author = str((detail.get("user") or {}).get("login") or "").lower()
+            problems["changes_requested"] = [{"reviewer": re.sub(r"[^A-Za-z0-9_\[\]-]", "?", item.reviewer)[:40], "automated": item.automated, "at": item.opened}
+                                             for item in changes_requested(number, author, gh.reviews(number), self.now())]
+        except Refused:
+            problems["unreadable"].append("reviews")
+        try:
+            runs, statuses, head_runs = gh.check_runs(head), gh.statuses(head), gh.head_runs(head)
+            state = self.ci_state(gh, head, runs, statuses, head_runs)
+            if state.kind == "failed" or state.stuck:
+                counted, counted_statuses = gated_checks(runs, statuses, head_runs, gh.repo)
+                failed = [r.get("completed_at") for r in counted if r.get("status") == "completed" and str(r.get("conclusion") or "").lower() not in PASSING_CONCLUSIONS]
+                failed += [s.get("updated_at") for s in counted_statuses if str(s.get("state") or "").lower() not in ("success", "pending")]
+                times = [at for at in map(review_instant, failed) if at is not None]
+                problems["ci"] = {"kind": state.kind, "detail": "" if state.kind == "billing_blocked" else state.detail,
+                                  "at": max(times) if times and state.kind in ("failed", "billing_blocked") else None}
+        except Refused:
+            problems["unreadable"].append("checks")
+        if conflicting(detail.get("mergeable") if isinstance(detail.get("mergeable"), bool) else None, str(detail["mergeable_state"]) if isinstance(detail.get("mergeable_state"), str) else None):
+            problems["conflict"] = True
+        return problems
 
     def requests_needing_owner(self, bot: Bot, repo: str) -> list[dict]:
         if not cutover(self.home):

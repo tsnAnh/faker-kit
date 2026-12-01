@@ -322,6 +322,7 @@ if args[0] == "api":
         read_fails("pull_files")
         answer(state["pull_files"].get(route.split("/")[-2], [{"filename": "README.md"}]))
     elif route.startswith(prefix + "/pulls/") and route.endswith("/reviews"):
+        read_fails("reviews")
         answer(state["reviews"].get(route.split("/")[-2], []))
     elif route.startswith(prefix + "/pulls/") and route.endswith("/commits"):
         answer(state.get("pull_commits", {}).get(route.split("/")[-2], []))

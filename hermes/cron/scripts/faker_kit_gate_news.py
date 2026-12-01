@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import subprocess
 from contextlib import suppress
 from datetime import datetime
@@ -12,6 +13,11 @@ KIT_OWNED = True
 JOB = "faker-kit-chief-news"
 SETTLED = "ok"
 READY = "ready to merge"
+LATE_SECONDS = 15 * 60
+FALLBACK = " (found on the fallback tick, no delivery arrived)"
+UNREADABLE_PARTS = ("reviews", "checks")
+CHANGES_ITEM = "changes_requested"
+MAX_CLEARED = 200
 
 
 def state_path() -> Path:
@@ -82,7 +88,39 @@ def ready_numbers(lines: list[str]) -> set[int]:
     return ready
 
 
-def events(rows: list[dict], ready: set[int]) -> list[tuple[str, str]]:
+def late(at: object, now: float) -> str:
+    return FALLBACK if isinstance(at, (int, float)) and not isinstance(at, bool) and now - at > LATE_SECONDS else ""
+
+
+def problem_events(row: dict, now: float) -> list[tuple[str, str]]:
+    problems, head, number = row.get("problems"), str(row["head"]), int(row["number"])
+    if not isinstance(problems, dict) or not head:
+        return []
+    base, on = f"Chief news: unit {row['unit']} pull request #{number} {row['url']}", f"on head {head[:7]}"
+    found = []
+    for item in problems.get("changes_requested") or []:
+        if isinstance(item, dict) and isinstance(item.get("reviewer"), str):
+            who = "an automated reviewer" if item.get("automated") else "a person"
+            found.append((f"{number}|changes requested|{head}|{item['reviewer']}", f"{base} has changes requested by {item['reviewer']} ({who}) {on}{late(item.get('at'), now)}."))
+    ci = problems.get("ci")
+    if isinstance(ci, dict) and isinstance(ci.get("kind"), str):
+        name = "red" if ci["kind"] == "failed" else ci["kind"].replace("_", " ")
+        detail = re.sub(r"[^ -~]", "?", str(ci.get("detail") or ""))[:120]
+        found.append((f"{number}|ci {name}|{head}", f"{base} CI is {name}{f' ({detail})' if detail else ''} {on}{late(ci.get('at'), now)}."))
+    if problems.get("conflict") is True:
+        found.append((f"{number}|conflict|{head}", f"{base} conflicts with its base branch {on}."))
+    unread = [part for part in problems.get("unreadable") or [] if part in UNREADABLE_PARTS]
+    if unread:
+        found.append((f"{number}|could not classify|{head}", f"{base} {on}: could not classify its {' and '.join(unread)}; read the pull request on GitHub."))
+    return found
+
+
+def is_problem(key: str) -> bool:
+    kind = key.split("|")[1]
+    return kind in ("changes requested", "conflict", "could not classify") or kind.startswith("ci ")
+
+
+def events(rows: list[dict], ready: set[int], now: float = 0.0) -> list[tuple[str, str]]:
     found = []
     for row in rows:
         number, state = int(row["number"]), row["state"]
@@ -92,13 +130,28 @@ def events(rows: list[dict], ready: set[int]) -> list[tuple[str, str]]:
         for kind, head in kinds:
             key = f"{number}|{kind}|{head}"
             found.append((key, f"Chief news: unit {row['unit']} pull request #{number} {row['url']} {kind}."))
+        problems = problem_events(row, now) if state == "open" else []
+        found += problems
+        asked = {key.split("|")[3].lower() for key, _ in problems if key.split("|")[1] == "changes requested"}
         for item in row.get("items") or []:
             if isinstance(item, dict) and isinstance(item.get("line"), str) and isinstance(item.get("key"), str):
                 found.append((f"{number}|summary|{item['key']}", item["line"]))
             elif state == "open" and isinstance(item, dict) and {"key", "class", "reviewer", "why"} <= set(item):
+                if item["class"] == CHANGES_ITEM and str(item["reviewer"]).lower() in asked:
+                    continue
                 found.append((f"{number}|review|{item['key']}", f"Chief news: unit {row['unit']} pull request #{number} {row['url']} has an open review item "
                                                                 f"({item['class']} from {item['reviewer']}): {item['why']}."))
     return found
+
+
+def problem_state(data: dict, rows: list[dict] | None, current: list[str]) -> dict:
+    opened = {key for key in data.get("open") or [] if isinstance(key, str) and key.count("|") >= 2}
+    cleared = [key for key in data.get("cleared") or [] if isinstance(key, str)]
+    if rows is None:
+        return {"open": sorted(opened), "cleared": cleared}
+    unknown = {str(row["number"]) for row in rows if isinstance(row.get("problems"), dict) and row["problems"].get("unreadable")}
+    now_open = set(current) | {key for key in opened if key.split("|")[0] in unknown}
+    return {"open": sorted(now_open), "cleared": sorted(set(cleared) | (opened - now_open))[-MAX_CLEARED:]}
 
 
 def fire(profile: str, since: float) -> str | None:
@@ -129,23 +182,25 @@ def deliver(lines: list[str], now: float) -> str | None:
     sent = set(data.get("sent") or [])
     pending = [entry for entry in data.get("pending") or [] if isinstance(entry, dict) and "key" in entry and "line" in entry]
     known = sent | {entry["key"] for entry in pending}
+    found = events(rows, ready_numbers(lines), now) if rows is not None else []
+    kept = problem_state(data, rows, [key for key, _ in found if is_problem(key)])
     if rows is not None:
-        fresh = [(key, line) for key, line in events(rows, ready_numbers(lines)) if key not in known]
+        fresh = [(key, line) for key, line in found if key not in known]
         if not data:
             sent |= {key for key, line in fresh if key.split("|")[1] in ("merged", "closed")}
             fresh = [(key, line) for key, line in fresh if key not in sent]
         fresh += [(key, line) for key, line in [*request_events(report), *session_events(report)] if key not in known]
         pending += [{"key": key, "line": line} for key, line in fresh]
     if not pending:
-        if not data and rows is not None:
-            write_news({"sent": sorted(sent), "pending": [], "failure": None})
+        if rows is not None and (not data or kept != {"open": data.get("open") or [], "cleared": data.get("cleared") or []}):
+            write_news({**kept, "sent": sorted(sent), "pending": [], "failure": data.get("failure")})
         return None
-    write_news({"sent": sorted(sent), "pending": pending, "failure": data.get("failure")})
+    write_news({**kept, "sent": sorted(sent), "pending": pending, "failure": data.get("failure")})
     failure = fire(gate.profile_name(), int(now))
     if failure is None:
-        write_news({"sent": sorted(sent | {entry["key"] for entry in pending}), "pending": [], "failure": None})
+        write_news({**kept, "sent": sorted(sent | {entry["key"] for entry in pending}), "pending": [], "failure": None})
         return None
-    write_news({"sent": sorted(sent), "pending": pending, "failure": failure})
+    write_news({**kept, "sent": sorted(sent), "pending": pending, "failure": failure})
     if failure == data.get("failure"):
         return None
     return f"{len(pending)} chief news note(s) not delivered yet: {failure}; the next event wake retries them"
