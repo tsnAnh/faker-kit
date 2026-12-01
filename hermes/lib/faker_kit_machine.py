@@ -8,6 +8,7 @@ from typing import TypedDict
 
 import yaml
 from faker_kit_incidents import SETTINGS as INCIDENT_SETTING_KEYS
+from faker_kit_merge import platform_rules
 from faker_kit_pickup import DEFAULT_TOTAL
 
 NAME = re.compile(r"\A[a-z0-9][a-z0-9_-]{0,63}\Z")
@@ -99,6 +100,7 @@ class Machine:
     max_in_flight_t3code: int | None = None
     t3code_projects: dict[str, str] = field(default_factory=dict)
     incident_settings: dict[str, dict[str, object]] = field(default_factory=dict)
+    platform_checks: dict[str, list[dict[str, object]]] = field(default_factory=dict)
 
 
 def _mapping(value: object, where: str) -> dict[str, object]:
@@ -178,6 +180,18 @@ def parse_machine(data: object) -> Machine:
         if repo.lower() in incident_settings:
             raise MachineError(f"guard.incident_settings lists {repo} twice")
         incident_settings[repo.lower()] = {str(k): v for k, v in section.items()}
+    raw_platforms = {} if guard.get("platform_checks") is None else _mapping(guard["platform_checks"], "guard.platform_checks")
+    platform_checks: dict[str, list[dict[str, object]]] = {}
+    for repo, rules in raw_platforms.items():
+        if not REPO.match(repo):
+            raise MachineError(f"guard.platform_checks.{repo} must name OWNER/REPO")
+        if repo.lower() in platform_checks:
+            raise MachineError(f"guard.platform_checks lists {repo} twice")
+        try:
+            parsed = platform_rules(rules, f"guard.platform_checks.{repo}")
+        except ValueError as err:
+            raise MachineError(str(err)) from err
+        platform_checks[repo.lower()] = [{"paths": list(rule.paths), "context": rule.context} for rule in parsed]
     subscription = top.get("claude_subscription", False)
     if not isinstance(subscription, bool):
         raise MachineError("claude_subscription must be true or false")
@@ -243,7 +257,7 @@ def parse_machine(data: object) -> Machine:
                    chief_model=chief_model, chief_provider=chief_provider, bootstrap_model=bootstrap_model,
                    bootstrap_provider=bootstrap_provider, webhook_url=url, tunnel=tunnel, tunnel_config=tunnel_config, tunnel_unit=tunnel_unit, slack=slack, kit_ref=kit_ref,
                    skills=tuple(dict.fromkeys(skills)), ci_runners=tuple(runners), max_in_flight_per_project=per_project, max_in_flight_t3code=t3_cap,
-                   t3code_projects=t3_projects, incident_settings=incident_settings)
+                   t3code_projects=t3_projects, incident_settings=incident_settings, platform_checks=platform_checks)
 
 
 def load_machine(path: Path) -> Machine:
@@ -323,6 +337,12 @@ def edit_guard(text: str, machine: Machine) -> str:
         block = "incident_settings:\n" + "".join(f"  {repo}: {json.dumps(section)}\n" for repo, section in sorted(machine.incident_settings.items()))
         if re.search(r"^incident_settings:", text, re.M):
             text = replace(r"^incident_settings:\n(?:[ \t]+[^\n]*\n)*", block, text, "incident_settings")
+        else:
+            text = replace(r"^trusted_authors:", block + "trusted_authors:", text, "trusted_authors")
+    if machine.platform_checks:
+        block = "platform_checks:\n" + "".join(f"  {repo}: {json.dumps(rules)}\n" for repo, rules in sorted(machine.platform_checks.items()))
+        if re.search(r"^platform_checks:", text, re.M):
+            text = replace(r"^platform_checks:\n(?:[ \t]+[^\n]*\n)*", block, text, "platform_checks")
         else:
             text = replace(r"^trusted_authors:", block + "trusted_authors:", text, "trusted_authors")
     authors = "trusted_authors:\n" + "".join(f"  - {a}\n" for a in machine.trusted_authors)

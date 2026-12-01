@@ -6,6 +6,7 @@ import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
+from enum import Enum
 from pathlib import Path
 
 from faker_kit_gh import scrub
@@ -20,11 +21,17 @@ BASE_CHANGE_EVENTS = ("base_ref_changed", "automatic_base_change_succeeded", "au
 PASSING_CONCLUSIONS = ("success", "neutral", "skipped")
 CI_UNSTARTED_SECONDS = 30 * 60
 CI_STARTUP_SECONDS = 15
-CI_STUCK_KINDS = ("billing_blocked", "never_started", "queued_over_threshold")
+CI_RUN_LIMIT_SECONDS = 360 * 60
+CI_STUCK_KINDS = ("billing_blocked", "never_started", "queued_over_threshold", "running_over_limit")
 STARTUP_FAILURE = re.compile(r"not started because|payments? (?:have )?failed|spending limit|billing", re.I)
 QUOTE_CHARS = 160
-FORMAL_REVIEWS = ("APPROVED", "CHANGES_REQUESTED", "DISMISSED")
-IGNORED_STATUS = "security-review"
+REVIEW_STATES = ("APPROVED", "CHANGES_REQUESTED", "DISMISSED")
+OVERRIDE_COMMAND = "merge-override"
+OVERRIDE_REASON_MIN = 8
+OVERRIDE_HINT = "only the owner overrides it, by typing `merge-override {pr} <reason>` in their own message to the bot, and the override is recorded with that reason"
+OVERRIDE_PATTERN = re.compile(rf"\A/?{OVERRIDE_COMMAND}[ \t]+#?([0-9]{{1,9}})[ \t]+(\S.{{{OVERRIDE_REASON_MIN - 1},}})\Z", re.S)
+PLATFORM_CONTEXT_CHARS = 100
+PLATFORM_PATH_CHARS = 200
 TOKEN_CHARS = 40
 UNIT_LINE = re.compile(r"\AUnit: ([a-z0-9][a-z0-9-]{0,63})[ \t]*\r?(?:\n|\Z)")
 PR_LABEL = "faker-kit"
@@ -59,14 +66,80 @@ class Evidence:
     opened: str = ""
     workflows_match: bool = False
     ci: CiState | None = None
+    files: list[str] | None = None
+
+
+class Outcome(Enum):
+    PASSED = "passed"
+    FAILED = "failed"
+    PENDING = "pending"
 
 
 @dataclass(frozen=True)
-class Verdict:
-    action: str
-    message: str
+class Check:
+    kind: str
+    name: str
+    outcome: Outcome
+
+
+@dataclass(frozen=True)
+class Review:
+    login: str
+    state: str
+
+
+@dataclass(frozen=True)
+class PlatformRule:
+    paths: tuple[str, ...]
+    context: str
+
+
+@dataclass(frozen=True)
+class Override:
+    pr: int
+    reason: str
+    source: str
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    pr: int
+    head: str
+    repo: str
+    default: str
+    evidence: Evidence
+    platforms: tuple[PlatformRule, ...] = ()
+    override: Override | None = None
+
+
+@dataclass(frozen=True)
+class Merge:
     bypassed: tuple[str, ...] = ()
-    pending: bool = False
+
+    @property
+    def message(self) -> str:
+        return "every gate passed" if not self.bypassed else "owner-override over " + "; ".join(self.bypassed)
+
+
+@dataclass(frozen=True)
+class Wait:
+    reason: str
+
+    @property
+    def message(self) -> str:
+        return self.reason
+
+
+@dataclass(frozen=True)
+class Block:
+    reason: str
+
+    @property
+    def message(self) -> str:
+        return self.reason
+
+
+Verdict = Merge | Wait | Block
 
 
 def from_fork(pull: dict, repo: str) -> bool:
@@ -123,16 +196,12 @@ def card_refusal(pull: dict, unit: str | None, ambiguous: str | None, card: Card
     return None
 
 
+def printable(text: str) -> str:
+    return re.sub(r"[^ -~]", "?", text)[:PLATFORM_CONTEXT_CHARS]
+
+
 def token(text: str) -> str:
     return re.sub(r"[^A-Za-z0-9_./\[\]-]", "?", text)[:TOKEN_CHARS]
-
-
-def login(review: dict) -> str:
-    return str((review.get("user") or {}).get("login") or "").lower()
-
-
-def is_bot(review: dict) -> bool:
-    return (review.get("user") or {}).get("type") == "Bot"
 
 
 def workflow_path(run: dict) -> str:
@@ -183,57 +252,31 @@ def ci_missing(check_runs: list[dict], head_runs: list[dict] | None, head: str, 
     hint = "" if workflows_match else f"; the branch's workflows differ from {default}; rebase onto {default}"
     return (f"no check run of a push or pull_request run of a CI workflow from this branch of {repo}, started after #{pr} opened against {default}, succeeded on the head "
             f"({REVIEW_WORKFLOW} and {KIT_CHECKS_WORKFLOW} do not count); "
-            "the repository needs GitHub Actions CI that builds and tests every pull request; when the owner asks for this merge anyway: faker-kit merge --pr "
-            + str(pr) + " --owner-approved, only on the owner's own request" + hint)
+            "the repository needs GitHub Actions CI that builds and tests every pull request; "
+            + OVERRIDE_HINT.format(pr=pr) + hint)
 
 
-def review_suites(head_runs: list[dict]) -> set[int]:
-    return {run["check_suite_id"] for run in head_runs if isinstance(run.get("check_suite_id"), int) and workflow_path(run) == REVIEW_WORKFLOW}
-
-
-def review_run_ids(head_runs: list[dict]) -> set[int]:
-    return {run["id"] for run in head_runs if isinstance(run.get("id"), int) and workflow_path(run) == REVIEW_WORKFLOW}
-
-
-def status_run_id(status: dict, repo: str) -> int | None:
-    found = run_url(repo).match(str(status.get("target_url") or ""))
-    return int(found.group(1)) if found else None
-
-
-def run_url(repo: str) -> re.Pattern[str]:
-    return re.compile(rf"\Ahttps://github\.com/{re.escape(repo)}/actions/runs/([0-9]+)(?:[/?#].*)?\Z", re.I)
-
-
-def gated_checks(check_runs: list[dict], statuses: list[dict], head_runs: list[dict], repo: str) -> tuple[list[dict], list[dict]]:
-    suites, run_ids = review_suites(head_runs), review_run_ids(head_runs)
-    kept_runs = [run for run in check_runs if (run.get("check_suite") or {}).get("id") not in suites]
-    kept_statuses = [s for s in statuses if s.get("context") != IGNORED_STATUS and status_run_id(s, repo) not in run_ids]
-    return kept_runs, kept_statuses
+def parse_checks(check_runs: list[dict], statuses: list[dict]) -> tuple[Check, ...]:
+    parsed = []
+    for run in check_runs:
+        passed = str(run.get("conclusion") or "").lower() in PASSING_CONCLUSIONS
+        outcome = Outcome.PENDING if run.get("status") != "completed" else Outcome.PASSED if passed else Outcome.FAILED
+        parsed.append(Check("check", str(run.get("name") or "?"), outcome))
+    for status in statuses:
+        state = str(status.get("state") or "").lower()
+        parsed.append(Check("status", str(status.get("context") or "?"), Outcome.PENDING if state == "pending" else Outcome.PASSED if state == "success" else Outcome.FAILED))
+    return tuple(parsed)
 
 
 def check_findings(check_runs: list[dict], statuses: list[dict], head_runs: list[dict], head: str, repo: str, pr: int, default: str, ref: str, opened: str,
                    workflows_match: bool) -> tuple[list[str], int, int]:
-    counted_runs, counted_statuses = gated_checks(check_runs, statuses, head_runs, repo)
-    names: list[str] = []
-    failed = pending = 0
-    for run in counted_runs:
-        if run.get("status") != "completed":
-            pending += 1
-            names.append(f"pending check {token(str(run.get('name') or '?'))}")
-        elif str(run.get("conclusion") or "").lower() not in PASSING_CONCLUSIONS:
-            failed += 1
-            names.append(f"failed check {token(str(run.get('name') or '?'))}")
-    for status in counted_statuses:
-        state = str(status.get("state") or "").lower()
-        if state == "pending":
-            pending += 1
-            names.append(f"pending status {token(str(status.get('context') or '?'))}")
-        elif state != "success":
-            failed += 1
-            names.append(f"failed status {token(str(status.get('context') or '?'))}")
-    if not counted_runs and not counted_statuses:
+    checks = parse_checks(check_runs, statuses)
+    names = [f"{check.outcome.value} {check.kind} {token(check.name)}" for check in checks if check.outcome is not Outcome.PASSED]
+    failed = sum(check.outcome is Outcome.FAILED for check in checks)
+    pending = sum(check.outcome is Outcome.PENDING for check in checks)
+    if not checks:
         names.append("no CI: GitHub reports no checks on the head")
-    elif ci_missing(counted_runs, head_runs, head, repo, pr, default, ref, opened, workflows_match):
+    elif ci_missing(check_runs, head_runs, head, repo, pr, default, ref, opened, workflows_match):
         names.append("no CI: no passing check run of a push or pull_request run of a CI workflow on the head")
     return names, failed, pending
 
@@ -241,14 +284,13 @@ def check_findings(check_runs: list[dict], statuses: list[dict], head_runs: list
 def checks_problem(check_runs: list[dict], statuses: list[dict], head_runs: list[dict] | None, head: str, repo: str, pr: int, default: str, ref: str, opened: str, workflows_match: bool) -> str | None:
     if head_runs is None:
         return "the workflow runs on this head could not be read"
-    counted_runs, counted_statuses = gated_checks(check_runs, statuses, head_runs, repo)
     _, failed, pending = check_findings(check_runs, statuses, head_runs, head, repo, pr, default, ref, opened, workflows_match)
-    if not counted_runs and not counted_statuses:
+    if not check_runs and not statuses:
         return ("GitHub reports no checks on the head; the repository needs GitHub Actions CI that builds and tests every pull request; "
-                f"when the owner asks for this merge anyway: faker-kit merge --pr {pr} --owner-approved, only on the owner's own request")
+                f"{OVERRIDE_HINT.format(pr=pr)}")
     if failed or pending:
         return f"checks have not all passed ({failed} failed, {pending} pending)"
-    return ci_missing(counted_runs, head_runs, head, repo, pr, default, ref, opened, workflows_match)
+    return ci_missing(check_runs, head_runs, head, repo, pr, default, ref, opened, workflows_match)
 
 
 def age_seconds(stamp: object, now: float) -> float | None:
@@ -275,6 +317,22 @@ def startup_quote(notes: list[dict]) -> str | None:
     return None
 
 
+def stuck_holds(runs: list[dict], statuses: list[dict], now: float) -> list[tuple[float, str, bool]]:
+    held = [(r.get("started_at") or r.get("created_at"), f"check {token(str(r.get('name') or '?'))}", r.get("status") == "in_progress") for r in runs]
+    held += [(s.get("created_at") or s.get("updated_at"), f"status {token(str(s.get('context') or '?'))}", False) for s in statuses]
+    over = []
+    for stamp, label, running in held:
+        age = age_seconds(stamp, now)
+        if age is not None and age > (CI_RUN_LIMIT_SECONDS if running else CI_UNSTARTED_SECONDS):
+            over.append((age, label, running))
+    return sorted(over, reverse=True)
+
+
+def duration(seconds: float) -> str:
+    whole = int(seconds)
+    return f"{whole // 3600} h" if whole >= 3600 else f"{whole // 60} min"
+
+
 def classify_ci(runs: list[dict], statuses: list[dict], quotes: dict[int, str], pushed_at: object, now: float) -> CiState:
     failed = [r for r in runs if r.get("status") == "completed" and str(r.get("conclusion") or "").lower() not in PASSING_CONCLUSIONS]
     failed_statuses = [s for s in statuses if str(s.get("state") or "").lower() not in ("success", "pending")]
@@ -284,12 +342,14 @@ def classify_ci(runs: list[dict], statuses: list[dict], quotes: dict[int, str], 
     if failed:
         return CiState("billing_blocked", quotes[failed[0]["id"]])
     unfinished = [r for r in runs if r.get("status") != "completed"]
-    ages = [a for a in (age_seconds(r.get("started_at") or r.get("created_at"), now) for r in unfinished) if a is not None]
-    if ages and max(ages) > CI_UNSTARTED_SECONDS:
-        oldest = int(max(ages))
-        waited = f"{oldest // 3600} h" if oldest >= 3600 else f"{oldest // 60} min"
-        return CiState("queued_over_threshold", f"queued {waited}: runner offline or billing")
-    if unfinished or any(str(s.get("state") or "").lower() == "pending" for s in statuses):
+    pending = [s for s in statuses if str(s.get("state") or "").lower() == "pending"]
+    over = stuck_holds(unfinished, pending, now)
+    if over:
+        age, label, running = over[0]
+        if running:
+            return CiState("running_over_limit", f"{label} has been running for {duration(age)}, past its time limit")
+        return CiState("queued_over_threshold", f"queued {duration(age)}: runner offline or billing; oldest pending is {label}")
+    if unfinished or pending:
         return CiState("pending")
     if not runs and not statuses:
         silent = age_seconds(pushed_at, now)
@@ -323,39 +383,115 @@ def base_problem(pulls: list[dict] | None, timeline: list[dict] | None, pr: int,
     return None
 
 
-def requested_changes(reviews: list[dict]) -> int:
-    latest: dict[str, str] = {}
+def parse_reviews(reviews: list[dict]) -> tuple[Review, ...]:
+    return tuple(Review(str((review.get("user") or {}).get("login") or "ghost").lower(), str(review["state"]))
+                 for review in reviews if review.get("state") in REVIEW_STATES)
+
+
+def blocking_reviews(reviews: tuple[Review, ...]) -> tuple[Review, ...]:
+    standing: dict[str, Review] = {}
     for review in reviews:
-        if not is_bot(review) and review.get("state") in FORMAL_REVIEWS:
-            latest[login(review)] = str(review.get("state"))
-    return sum(state == "CHANGES_REQUESTED" for state in latest.values())
+        if review.state == "CHANGES_REQUESTED":
+            standing[review.login] = review
+        else:
+            standing.pop(review.login, None)
+    return tuple(standing.values())
 
 
-def decide(pr: int, head: str, evidence: Evidence, repo: str, default: str, owner_approved: bool = False) -> Verdict:
-    ref = evidence.head_ref
-    bypassed: tuple[str, ...] = ()
-    only_pending = False
-    problem = base_problem(evidence.branch_pulls, evidence.timeline, pr, default)
-    if not problem and evidence.head_runs is None:
-        problem = "the workflow runs on this head could not be read"
+def glob_regex(pattern: str) -> re.Pattern[str]:
+    out, at = [], 0
+    while at < len(pattern):
+        if pattern.startswith("**/", at):
+            out.append("(?:.*/)?")
+            at += 3
+        elif pattern.startswith("**", at):
+            out.append(".*")
+            at += 2
+        elif pattern[at] == "*":
+            out.append("[^/]*")
+            at += 1
+        elif pattern[at] == "?":
+            out.append("[^/]")
+            at += 1
+        else:
+            out.append(re.escape(pattern[at]))
+            at += 1
+    return re.compile("".join(out) + r"\Z")
+
+
+def platform_rules(raw: object, where: str) -> tuple[PlatformRule, ...]:
+    if raw is None:
+        return ()
+    entries = raw if isinstance(raw, (list, tuple)) else None
+    if entries is None:
+        raise ValueError(f"{where} must list rules of the form {{paths: [repository path globs], context: <check name>}}")
+    rules = []
+    for entry in entries:
+        paths, context = (entry.get("paths"), entry.get("context")) if isinstance(entry, dict) and set(entry) == {"paths", "context"} else (None, None)
+        if (not isinstance(paths, (list, tuple)) or not paths or not isinstance(context, str) or not context.strip() or len(context) > PLATFORM_CONTEXT_CHARS
+                or not all(isinstance(p, str) and 0 < len(p) <= PLATFORM_PATH_CHARS and not p.startswith("/") and ".." not in p.split("/") for p in paths)):
+            raise ValueError(f"{where} must list rules of the form {{paths: [repository path globs], context: <check name>}}")
+        rules.append(PlatformRule(tuple(paths), context.strip()))
+    return tuple(rules)
+
+
+def touched_platforms(rules: tuple[PlatformRule, ...], files: list[str]) -> tuple[PlatformRule, ...]:
+    return tuple(rule for rule in rules if any(glob_regex(path).match(name) for path in rule.paths for name in files))
+
+
+def override_in(words: str, pr: int, source: str) -> Override | None:
+    found = OVERRIDE_PATTERN.match(" ".join(words.split()))
+    return Override(pr, found.group(2).strip(), source) if found and int(found.group(1)) == pr else None
+
+
+def platform_findings(snapshot: Snapshot) -> tuple[list[str], list[str]]:
+    evidence = snapshot.evidence
+    if not snapshot.platforms:
+        return [], []
+    if evidence.files is None:
+        return [f"the files of #{snapshot.pr} could not be read, so the platforms it touches are unknown"], []
+    checks = parse_checks(evidence.check_runs, evidence.statuses)
+    failing: list[str] = []
+    waiting: list[str] = []
+    for rule in touched_platforms(snapshot.platforms, evidence.files):
+        context = printable(rule.context)
+        outcomes = {check.outcome for check in checks if check.name == rule.context}
+        if not outcomes:
+            failing.append(f"#{snapshot.pr} touches {', '.join(rule.paths)}, which needs the check {context} green on the head, and no job reports it on this head")
+        elif Outcome.FAILED in outcomes:
+            failing.append(f"the platform check {context} failed on the head")
+        elif Outcome.PENDING in outcomes:
+            waiting.append(f"the platform check {context} is still pending on the head")
+    return failing, waiting
+
+
+def merge_verdict(snapshot: Snapshot) -> Verdict:
+    evidence, pr, head, repo, default = snapshot.evidence, snapshot.pr, snapshot.head, snapshot.repo, snapshot.default
+    head_runs = evidence.head_runs
+    unreadable = base_problem(evidence.branch_pulls, evidence.timeline, pr, default)
+    if not unreadable and head_runs is None:
+        unreadable = "the workflow runs on this head could not be read"
+    unreadable = unreadable or head_problem(evidence.head_pulls, pr, head)
+    if unreadable or head_runs is None:
+        return Block(unreadable or "the workflow runs on this head could not be read")
+    standing = blocking_reviews(parse_reviews(evidence.reviews))
+    if standing:
+        who = ", ".join(sorted(token(review.login) for review in standing))
+        return Block(f"a reviewer requested changes ({who}); a pull request merges only after that reviewer approves or dismisses the review on GitHub, "
+                     "and no owner override lifts it")
+    findings, failed, pending = check_findings(evidence.check_runs, evidence.statuses, head_runs, head, repo, pr, default, evidence.head_ref, evidence.opened, evidence.workflows_match)
     stuck = evidence.ci if evidence.ci is not None and evidence.ci.stuck else None
-    if not problem and owner_approved and evidence.head_runs is not None:
-        bypassed = (stuck.text,) if stuck else ()
-        bypassed += tuple(check_findings(evidence.check_runs, evidence.statuses, evidence.head_runs, head, repo, pr, default, ref, evidence.opened, evidence.workflows_match)[0])
-    elif not problem and stuck:
-        problem = stuck.text
-    elif not problem:
-        problem = checks_problem(evidence.check_runs, evidence.statuses, evidence.head_runs, head, repo, pr, default, ref, evidence.opened, evidence.workflows_match)
-        if problem and evidence.head_runs is not None:
-            _, failed, pending = check_findings(evidence.check_runs, evidence.statuses, evidence.head_runs, head, repo, pr, default, ref, evidence.opened, evidence.workflows_match)
-            only_pending = bool(pending) and not failed
-    problem = problem or head_problem(evidence.head_pulls, pr, head)
+    platform_failing, platform_waiting = platform_findings(snapshot)
+    if snapshot.override is not None:
+        return Merge((*([stuck.text] if stuck else []), *findings, *platform_failing, *platform_waiting))
+    if stuck:
+        return Block(stuck.text)
+    if platform_failing:
+        return Block(platform_failing[0])
+    problem = checks_problem(evidence.check_runs, evidence.statuses, head_runs, head, repo, pr, default, evidence.head_ref, evidence.opened, evidence.workflows_match)
     if problem:
-        return Verdict("refuse", problem, pending=only_pending)
-    if requested_changes(evidence.reviews):
-        return Verdict("refuse", "a reviewer requested changes; the author or the reviewer must resolve it: the reviewer approves or dismisses the review on GitHub, "
-                                "then run the merge again (--owner-approved does not override a person's requested changes)")
-    return Verdict("merge", "every gate passed" if not bypassed else "owner-approved over " + "; ".join(bypassed), bypassed)
+        return Wait(problem) if pending and not failed else Block(problem)
+    return Wait(platform_waiting[0]) if platform_waiting else Merge()
 
 
 class MergeLock:

@@ -44,6 +44,7 @@ GIT_GRACE_SECONDS = 10
 STALE_LOCK_SECONDS = 600
 GIT_TIMEOUT_ENV = "FAKER_KIT_GIT_TIMEOUT_SECONDS"
 PROC_DIR_ENV = "FAKER_KIT_PROC_DIR"
+LSOF_FALLBACKS = ("/usr/sbin/lsof", "/usr/bin/lsof")
 LOCK_NAMES = ("index.lock", "shallow.lock", "HEAD.lock")
 EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 EFFORT_CEILING = "high"
@@ -216,7 +217,7 @@ def git_holders(repo: Path) -> list[int] | None:
             if name.startswith("git") and inside(cwd, root):
                 found.append(int(entry.name))
         return found
-    lsof = shutil.which("lsof")
+    lsof = shutil.which("lsof") or next((known for known in LSOF_FALLBACKS if os.access(known, os.X_OK)), None)
     if lsof is None:
         return None
     try:

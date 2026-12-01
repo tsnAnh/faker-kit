@@ -32,6 +32,12 @@ max_in_flight_t3code: 4
 # incident_settings:
 #   OWNER/REPO: {main_checks: true, health: [{name: api, url: "https://api.example.com/health"}], andon_on_red: false}
 
+# Platform checks for `faker-kit merge`, by repository (OWNER/REPO): a pull request that changes a path
+# matching `paths` merges only when the check named `context` is green on its head, and is blocked, naming
+# the check, when no job reports it. `faker-kit install --config` writes this from the machine file's guard section.
+# platform_checks:
+#   OWNER/REPO: [{paths: ["apps/ios/**"], context: "ios-test"}]
+
 # GitHub logins that count as the owner: the account the coding agent posts as (for Claude Code
 # on the web, usually the owner).
 trusted_authors:

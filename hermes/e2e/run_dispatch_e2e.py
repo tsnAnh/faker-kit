@@ -44,6 +44,7 @@ import kanban_scenario
 import kanban_text_scenario
 import kanban_visibility_scenario
 import launch_claims_scenario
+import merge_verdict_scenario
 import merged_gates_scenario
 import merged_ready_scenario
 import parallel_units_scenario
@@ -84,6 +85,7 @@ Coded = faker_kit.Coded
 
 REPO = "acme/shop"
 BOT = "meo-beo"
+LEGACY_SAYS = "\0legacy"
 DECISIONS_LINE = "OWNER DECISIONS: none: e2e fixture"
 CHANGES_FIXTURE_LINE = "CHANGES: repository: e2e fixture"
 MAC_TEST_FIXTURE_LINE = "NEEDS-MAC-TEST: no e2e fixture"
@@ -659,7 +661,8 @@ class Run:
     def env(self) -> dict[str, str]:
         return {
             "HOME": str(self.home), "PATH": f"{self.bin}:/usr/bin:/bin", "TMPDIR": str(self.root), "LANG": "C.UTF-8",
-            "FAKER_KIT_HOME": str(self.team), "CLAUDE_CONFIG_DIR": "", "FAKER_KIT_CLAUDE_SYSTEM_DIRS": "", "E2E_GH_STATE": str(self.gh_state), "E2E_GH_LOG": str(self.gh_log),
+            "FAKER_KIT_HOME": str(self.team), "CLAUDE_CONFIG_DIR": "", "FAKER_KIT_CLAUDE_SYSTEM_DIRS": "", "FAKER_KIT_CLAUDE_NO_ACCOUNT_HOME": "1",
+            "E2E_GH_STATE": str(self.gh_state), "E2E_GH_LOG": str(self.gh_log),
             "E2E_CLAUDE_LOG": str(self.claude_log), "E2E_ORIGIN": str(self.root / "origin"),
             "E2E_TOOL_LOG": str(self.root / "tool-calls.log"), "FAKER_KIT_PING_PAUSE_SECONDS": "0", "E2E_NO_IMAGE": str(self.root / "no-image"),
             "E2E_DOCKER_STDIN": str(self.root / "docker-stdin"), "E2E_DOCKER_ONCE": str(self.root / "docker-once"), "E2E_CLOCK": str(self.clock),
@@ -678,6 +681,9 @@ class Run:
             log.touch()
         for name, text in (("gh", FAKE_GH), ("claude", FAKE_CLAUDE), ("hermes", FAKE_HERMES), ("docker", FAKE_DOCKER), ("launchctl", FAKE_TOOL), ("systemctl", FAKE_TOOL)):
             self.write_exec(name, text)
+        python = self.bin / "python3"
+        python.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n')
+        python.chmod(0o755)
         guard = (HERMES / "templates" / "guard.yaml").read_text().replace("  - OWNER-LOGIN", f"  - {OWNER}")
         (self.team / "guard.yaml").write_text(guard)
         (self.team / "bots.yaml").write_text(
@@ -728,8 +734,21 @@ class Run:
             runs[named[0]["id"]] = {"runs": count, "last_run": f"{datetime.fromtimestamp(self.clock).astimezone().isoformat(timespec='seconds')}  ok #{count}"}
             (folder / "last-runs.json").write_text(json.dumps(runs, sort_keys=True))
 
+    def owner_says(self, bot: str, words: str, **note: object) -> None:
+        key_file = self.team / "owner-message-key"
+        if not key_file.exists():
+            key_file.write_text(os.urandom(32).hex())
+        self.turns = getattr(self, "turns", 0) + 1
+        body = {"owner": True, "kind": "owner", "surface": "desktop", "message_id": f"m-{self.turns}", "at": self.clock, "words": words, **note}
+        signed = hmac.new(bytes.fromhex(key_file.read_text().strip()), "\x1f".join(("owner-message", bot, json.dumps(body, sort_keys=True))).encode(), hashlib.sha256).hexdigest()
+        (self.team / "owner-messages").mkdir(exist_ok=True)
+        (self.team / "owner-messages" / f"{bot}.json").write_text(json.dumps({**body, "sig": signed}, sort_keys=True))
+
     def kit(self, *argv: str, bot: str | None = BOT, env: dict[str, str] | None = None, post: object = None, tool: object = None, refresher: object = None,
-            stdin: bytes | None = None, owner: bool = True, wiring: dict | None = None) -> tuple[int, str, str]:
+            stdin: bytes | None = None, owner: bool = True, wiring: dict | None = None, says: str | None = LEGACY_SAYS) -> tuple[int, str, str]:
+        if says is not None and bot is not None and argv[:1] == ("merge",) and "--owner-approved" in argv:
+            named = argv[argv.index("--pr") + 1] if "--pr" in argv else None
+            self.owner_says(bot, f"merge-override {named} the owner asked for this merge" if says == LEGACY_SAYS and named else "merge it" if says == LEGACY_SAYS else says)
         secret_file = self.team / "host-secret"
         if owner and bot is None and stdin is None and argv[:1] and argv[0] in ("install", "projects", "host", "runner") and secret_file.exists():
             argv = (*argv, "--secret-stdin")
@@ -1468,8 +1487,6 @@ def merge_scenario(run: Run) -> None:
     removed = [
         ("no claude[bot] review at all", lambda state: state["reviews"].__setitem__("1", [])),
         ("an approval of an older head", lambda state: state["reviews"].__setitem__("1", [review("claude[bot]", "APPROVED", sha("9"), "Fine.\n\nRisk: low")])),
-        ("claude[bot]'s latest review changing to not an approval", lambda state: state["reviews"].__setitem__("1", [
-            review("claude[bot]", "APPROVED", head, "Fine.\n\nRisk: low"), review("claude[bot]", "CHANGES_REQUESTED", head, "No.\n\nRisk: low")])),
         ("Risk: high", lambda state: state["reviews"].__setitem__("1", [review("claude[bot]", "APPROVED", head, "Fine.\n\nRisk: high")])),
         ("an approval with no Risk line", lambda state: state["reviews"].__setitem__("1", [review("claude[bot]", "APPROVED", head, "Fine, no risk line.")])),
         ("an approval from someone who is not the review app", lambda state: state["reviews"].__setitem__("1", [review("someone", "APPROVED", head, "Risk: low", kind="User")])),
@@ -1479,6 +1496,11 @@ def merge_scenario(run: Run) -> None:
         run.update_gh(change)
         line = ready_line()
         run.step(f"status and merge do not read {name}", line.endswith(" | ready to merge"), line)
+    open_gates(run, 1, head)
+    run.update_gh(lambda state: state["reviews"].__setitem__("1", [
+        review("claude[bot]", "APPROVED", head, "Fine.\n\nRisk: low"), review("claude[bot]", "CHANGES_REQUESTED", head, "No.\n\nRisk: low")]))
+    line = ready_line()
+    run.step("status blocks when claude[bot]'s latest review changed from an approval to changes requested", "blocked: a reviewer requested changes (claude[bot])" in line, line)
     noise = [
         ("a failed security job and a failed security-review status", "failure", "failure"),
         ("a cancelled security job", "cancelled", "success"),
@@ -1489,21 +1511,21 @@ def merge_scenario(run: Run) -> None:
         open_gates(run, 1, head)
         add_review_noise(run, 1, head, job, state_of_status)
         line = ready_line()
-        run.step(f"status ignores {name} of the review workflow", line.endswith(" | ready to merge"), line)
+        run.step(f"status blocks on {name} of the review workflow", " | blocked: checks have not all passed" in line, line)
     open_gates(run, 1, head)
     run.update_gh(lambda state: state["statuses"].__setitem__(head, [{"context": "security-review", "state": "failure", "creator": {"login": "mallory", "type": "User"}}]))
     line = ready_line()
-    run.step("status ignores a security-review status that links no run", line.endswith(" | ready to merge"), line)
+    run.step("status blocks on a security-review status that links no run", " | blocked: checks have not all passed (1 failed" in line, line)
     open_gates(run, 1, head)
     add_review_noise(run, 1, head, "failure", "failure")
     run.update_gh(lambda state: state["statuses"].__setitem__(head, [{**review_status(state="failure"), "context": "review-summary"}]))
     line = ready_line()
-    run.step("status ignores a status of another name that links a run of the review workflow", line.endswith(" | ready to merge"), line)
+    run.step("status blocks on a status of another name that links a run of the review workflow", " | blocked: checks have not all passed" in line, line)
     open_gates(run, 1, head)
     add_review_noise(run, 1, head, "failure", "failure")
     checks("failure")
     result = run.merge(1)
-    run.step("merge still refuses failing CI beside the review workflow's own jobs", refused(result, "1 failed") and not run.merged(), result[2].strip())
+    run.step("merge refuses failing CI beside the review workflow's own jobs", refused(result, "failed") and not run.merged(), result[2].strip())
 
     ci_needle = "needs GitHub Actions CI that builds and tests every pull request"
 
@@ -1532,7 +1554,7 @@ def merge_scenario(run: Run) -> None:
     run.update_gh(review_only_checks())
     result = run.merge(1)
     run.step("merge refuses a head whose only checks are the review workflow's own jobs: they are not CI",
-             refused(result, ci_needle) and untouched(result) and "faker-kit merge --pr 1 --owner-approved, only on the owner's own request" in result[2], result[2].strip())
+             refused(result, ci_needle) and untouched(result) and "typing `merge-override 1 <reason>` in their own message" in result[2], result[2].strip())
     run.update_gh(lambda state: state["check_runs"][head].append(check_run("check", 20100)))
     code, out, err = run.kit("status")
     line = next((row for row in out.splitlines() if row.startswith("#1 ")), "")
@@ -1674,15 +1696,17 @@ def merge_scenario(run: Run) -> None:
         return [line for line in log.read_text().splitlines() if '"send"' in line] if log.exists() else []
 
     open_gates(run, 1, head)
-    add_review_noise(run, 1, head, "failure", "failure")
     run.update_gh(lambda state: state["reviews"]["1"].append(review("claude[bot]", "CHANGES_REQUESTED", head, "Needs work.\n\nRisk: high")))
     run.update_gh(lambda state: state["reviews"]["1"].append(review("reviewer", "CHANGES_REQUESTED", head, "Please change this.", kind="User")))
     result = run.merge(1)
     run.step("merge refuses while a person has requested changes", refused(result, "requested changes") and not run.merged(), result[2].strip())
     run.update_gh(lambda state: state["reviews"]["1"].append(review("reviewer", "APPROVED", head, "Fixed.", kind="User")))
     result = run.merge(1)
+    run.step("a person's approval does not lift claude[bot]'s changes requested", refused(result, "requested changes (claude[bot])") and not run.merged(), result[2].strip())
+    run.update_gh(lambda state: state["reviews"]["1"].append(review("claude[bot]", "APPROVED", head, "Fixed.\n\nRisk: low")))
+    result = run.merge(1)
     landed = json.loads(result[1]) if result[0] == 0 else {}
-    run.step("the first call with every gate passing merges the exact head, past a red review workflow and claude[bot]'s changes requested, with no owner comment, no Slack message and no wait",
+    run.step("the first call with every gate passing merges the exact head once every reviewer who requested changes has approved, with no owner comment, no Slack message and no wait",
              landed.get("merged") is True and landed.get("head") == head and run.merged() == [{"pr": 1, "sha": head, "method": "squash"}]
              and not run.gh_now()["comments"] and not sends() and not run.sleeps and "notice" not in result[1] and not list((run.team / "merge").glob("*.json")),
              result[1].strip() or result[2].strip())
@@ -1691,11 +1715,10 @@ def merge_scenario(run: Run) -> None:
 
     second = sha("b")
     open_gates(run, 2, second)
-    add_review_noise(run, 2, second, "", "pending")
     run.update_gh(lambda state: state["reviews"].__setitem__("2", [review("claude[bot]", "APPROVED", sha("9"), "Old.\n\nRisk: low")]))
     run.update_gh(lambda state: next(p for p in state["pulls"] if p["number"] == 2).update(mergeable=None, mergeable_reads=[None, None, True]))
     result = run.merge(2)
-    run.step("merge re-reads a pull request whose mergeable is null and merges once GitHub reports true, past a pending review workflow and an older claude[bot] approval",
+    run.step("merge re-reads a pull request whose mergeable is null and merges once GitHub reports true, past an older claude[bot] approval",
              result[0] == 0 and run.merged()[-1] == {"pr": 2, "sha": second, "method": "squash"} and len(run.sleeps) == 2 and not sends(), result[1].strip() or result[2].strip())
 
     open_gates(run, 3, sha("c"))
@@ -1867,8 +1890,9 @@ def owner_merge_scenario(run: Run) -> None:
         run.update_gh(lambda state: state["pull_files"].__setitem__("1", [{"filename": ".github/workflows/ci.yml"}, {"filename": ".agents/dispatch.json"}]))
         result = bed.merge_flag("--pr", "1")
         landed = json.loads(result[1]) if result[0] == 0 else {}
-        run.step("owner-approved merge needs no turn record and no turn id: it lands the exact head, reports owner_approved, lists no bypassed gate, and says nothing on stderr",
-                 bed.landed_now(result, 1) and landed == {"pr": 1, "merged": True, "head": head, "method": "squash", "owner_approved": True}
+        recorded = landed.pop("override", {})
+        run.step("an owner-approved merge from the owner's own message lands the exact head, reports owner_approved and the typed override, lists no bypassed gate, and is silent on stderr",
+                 bed.landed_now(result, 1) and landed == {"pr": 1, "merged": True, "head": head, "method": "squash", "owner_approved": True} and recorded.get("reason")
                  and run.merged()[-1] == {"pr": 1, "sha": head, "method": "squash"} and result[2] == "" and not (run.team / "owner-turns").exists(), result[1].strip() or result[2].strip())
         run.update_gh(lambda state: state["pull_files"].pop("1"))
 
@@ -1889,14 +1913,13 @@ def owner_merge_scenario(run: Run) -> None:
         run.step("the guard allows faker-kit merge --owner-approved from a terminal, a nested shell, code, a delegated task, and a scheduled job, in every kind of turn",
                  not wrong, "; ".join(wrong) or f"{len(TURN_ORIGINS)} turns")
 
-        for name, text, hook in (TURN_ORIGINS[2], TURN_ORIGINS[6]):
+        for name, text, hook in (TURN_ORIGINS[2], TURN_ORIGINS[3], TURN_ORIGINS[6], TURN_ORIGINS[7]):
             bed.gates()
             session = bed.turn(text, **hook)
             allowed = bed.term(OWNER_MERGE, session=session, label=f"owner-approved merge in {name}")
-            result = bed.merge_flag("--pr", "1")
-            run.step(f"owner-approved merge lands from {name}: no owner typed it and nothing is recorded",
-                     allowed is None and bed.landed_now(result, 1) and json.loads(result[1]).get("owner_approved") is True and not (run.team / "owner-turns").exists(),
-                     result[2].strip() or result[1].strip())
+            result = run.kit("merge", "--pr", "1", "--owner-approved", says=None)
+            run.step(f"owner-approved merge from {name} is refused by the kit: no owner typed it, so nothing merges",
+                     allowed is None and bed.refused(result, "owner's own"), result[2].strip() or result[1].strip())
 
         def failing(change: Callable[[dict], object], needle: str, name: str) -> None:
             bed.gates()
@@ -1950,8 +1973,10 @@ def owner_merge_scenario(run: Run) -> None:
         chief_allowed = bed.term(CHIEF_MERGE, profile=CHIEF_BOT, session=chief_session, label="chief merge in a scheduled turn")
         result = bed.merge_flag("--project", "shop", "--pr", "3", bot=CHIEF_BOT)
         landed = json.loads(result[1]) if result[0] == 0 else {}
-        run.step("chief merge --project --owner-approved merges the project's pull request from any turn and reports the owner's approval, with no bypassed gate",
-                 chief_allowed is None and bed.landed_now(result, 3) and landed == {"pr": 3, "merged": True, "head": third, "method": "squash", "owner_approved": True}, result[2].strip())
+        run.step("chief merge --project --owner-approved merges the project's pull request on the owner's own message to the chief and reports the owner's approval, with no bypassed gate",
+                 chief_allowed is None and bed.landed_now(result, 3)
+                 and {k: v for k, v in landed.items() if k != "override"} == {"pr": 3, "merged": True, "head": third, "method": "squash", "owner_approved": True},
+                 result[2].strip())
         run.update_gh(lambda state: (state["pull_files"].pop("3"), next(p for p in state["pulls"] if p["number"] == 3).update(state="open", merged_at=None)))
         no_flag = run.kit("merge", "--project", "shop", "--pr", "3", bot=CHIEF_BOT)
         no_project = run.kit("merge", "--pr", "3", "--owner-approved", bot=CHIEF_BOT)
@@ -2005,6 +2030,7 @@ def owner_landing_scenario(run: Run) -> None:
 
 def parallel_merges(run: Run, prs: list[int]) -> list[tuple[int, str, str]]:
     env = {**run.env(), "HERMES_HOME": str(run.profile), "PYTHONDONTWRITEBYTECODE": "1"}
+    run.owner_says(BOT, "merge it", at=time.time())
     command = [sys.executable, str(HERMES / "bin" / "faker_kit.py"), "merge", "--owner-approved", "--pr"]
     workers = [subprocess.Popen([*command, str(pr)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for pr in prs]
     results = []
@@ -2027,16 +2053,16 @@ def owner_reviews_scenario(run: Run) -> None:
             bed.gates()
             bed.reviews(*reviews)
             result = bed.merge_flag("--pr", "1")
-            run.step(f"owner-approved merge is not stopped by {name}: only a person's changes requested gate a merge", bed.landed_now(result, 1), result[2].strip())
+            run.step(f"owner-approved merge is stopped by {name}: no owner override lifts a reviewer's changes requested", bed.refused(result, "requested changes"), result[2].strip())
         bed.gates()
         bed.reviews(review("claude[bot]", "CHANGES_REQUESTED", head, "Needs work.\n\nRisk: high"))
         plain = run.merge(1)
-        run.step("plain merge is not stopped by a bot's changes requested on the head", bed.landed_now(plain, 1), plain[2].strip())
+        run.step("plain merge is stopped by a bot's changes requested on the head", bed.refused(plain, "requested changes (claude[bot])"), plain[2].strip())
         bed.gates()
         bed.reviews(review("claude[bot]", "APPROVED", head, "Fine.\n\nRisk: low"), review("reviewer", "CHANGES_REQUESTED", head, "No.", kind="User"))
         refused_plain = run.merge(1)
         run.step("plain merge is stopped by a person's changes requested beside claude[bot]'s approval",
-                 bed.refused(refused_plain, "requested changes") and "approves or dismisses the review on GitHub" in refused_plain[2], refused_plain[2].strip())
+                 bed.refused(refused_plain, "requested changes") and "dismisses the review on GitHub" in refused_plain[2], refused_plain[2].strip())
 
 
 def action_of(verdict: dict | None) -> str:
@@ -3098,6 +3124,20 @@ def provider_scenario(run: Run, work: Path) -> None:
         machine.write_text(PROVIDER_MACHINE.replace(total_line, total_line + "  incident_settings:\n" + block))
         bad_incidents.append((label, kit("install", "--config", str(machine)).returncode != 0 and guard_before.read_bytes() == kept_guard))
     run.step("install --config refuses a malformed incident_settings and leaves guard.yaml as it was", all(good for _, good in bad_incidents), json.dumps(bad_incidents))
+    guard_before.write_bytes(kept_guard)
+    machine.write_text(PROVIDER_MACHINE.replace(total_line, total_line + '  platform_checks:\n    Acme/Shop: [{paths: ["apps/ios/**"], context: "xcode-27 ios-test"}]\n'))
+    platform_stored = kit("install", "--config", str(machine))
+    run.step("install --config writes the machine's platform_checks into guard.yaml (repository keys lowercased) and the guard policy still loads",
+             platform_stored.returncode == 0 and yaml.safe_load(guard_before.read_text()).get("platform_checks") == {"acme/shop": [{"paths": ["apps/ios/**"], "context": "xcode-27 ios-test"}]}
+             and len(re.findall(r"^platform_checks:", guard_before.read_text(), re.M)) == 1, platform_stored.stderr.strip()[-200:])
+    bad_platforms = []
+    for label, block in (("a key the kit does not know", '    acme/shop: [{paths: ["a/**"], context: ci, extra: 1}]\n'), ("no paths", "    acme/shop: [{paths: [], context: ci}]\n"),
+                         ("a path that leaves the repository", '    acme/shop: [{paths: ["../x"], context: ci}]\n'),
+                         ("a repository that is not OWNER/REPO", '    shop: [{paths: ["a/**"], context: ci}]\n')):
+        guard_before.write_bytes(kept_guard)
+        machine.write_text(PROVIDER_MACHINE.replace(total_line, total_line + "  platform_checks:\n" + block))
+        bad_platforms.append((label, kit("install", "--config", str(machine)).returncode != 0 and guard_before.read_bytes() == kept_guard))
+    run.step("install --config refuses a malformed platform_checks and leaves guard.yaml as it was", all(good for _, good in bad_platforms), json.dumps(bad_platforms))
     bounds = []
     for label, line, ok in (("a total of 1000", "  max_in_flight_total: 1000\n", True), ("a total of 1001", "  max_in_flight_total: 1001\n", False),
                             ("a per-project value of 0", total_line + "  max_in_flight_per_project: 0\n", False),
@@ -4032,7 +4072,7 @@ def open_state(state: dict, specs: list[tuple]) -> None:
         run_id = 200 + number
         state["check_runs"][head] = [check_run("check", run_id * 100, *(("failure",) if flavor == "failed" else ("", "in_progress") if flavor == "pending" else ()))]
         state["statuses"][head] = []
-        state["runs"][str(run_id)] = workflow_run(head, path=CI_PATH, pulls=((number, "main"),), run_id=run_id, branch=branch)
+        state["runs"][str(run_id)] = workflow_run(head, path=CI_PATH, pulls=((number, "main"),), run_id=run_id, branch=branch, repo=state.get("repo", REPO))
         state["reviews"][str(number)] = []
 
 
@@ -4064,11 +4104,13 @@ def merge_open_scenario(run: Run) -> None:
         result = run.kit("merge", "--open", "--owner-approved")
         listing, final = batch(result)
         statuses = {r["pr"]: r for r in final.get("results", [])}
-        run.step("merge --open prints what it resolved and the skipped drafts first, then merges every open non-draft pull request in ascending order with bypassed gates per pull request",
-                 result[0] == 0 and result[1].startswith('{"resolved"') and [r["number"] for r in listing["resolved"]] == [11, 12, 14]
+        run.step("merge --open prints what it resolved and the skipped drafts first, then merges every open non-draft pull request that passes every gate in ascending order, "
+                 "and refuses a failed check instead of bypassing it",
+                 result[0] == 1 and result[1].startswith('{"resolved"') and [r["number"] for r in listing["resolved"]] == [11, 12, 14]
                  and listing["resolved"][0] == {"project": "shop", "number": 11, "title": "Add search", "head": ready_head(11)[:12]}
-                 and listing["skipped_drafts"] == [{"project": "shop", "number": 13, "title": "Wip card"}] and landed() == [11, 12, 14]
-                 and statuses[11]["bypassed"] == [] and any("failed check check" in b for b in statuses[12]["bypassed"]) and final["complete"] is True, result[1].strip() or result[2].strip())
+                 and listing["skipped_drafts"] == [{"project": "shop", "number": 13, "title": "Wip card"}] and landed() == [11, 14]
+                 and statuses[11]["bypassed"] == [] and statuses[12]["status"] == "refused" and "1 failed" in statuses[12]["reason"] and final["complete"] is False,
+                 result[1].strip() or result[2].strip())
 
         shop_and_crm(run, [(21, "First", "feat/a", "ready"), (22, "Second", "feat/b", "conflict"), (23, "Third", "feat/c", "ready")])
         result = run.kit("merge", "--open", "--owner-approved")
@@ -4181,7 +4223,7 @@ def merge_open_scenario(run: Run) -> None:
         merged = json.loads(result[1]) if result[0] == 0 else {}
         gone = run.kit("merge", "--pr", "70", "--owner-approved")
         run.step("merge --pr N still merges exactly that pull request in the single-merge shape, and a number the owner typed is never replaced by another open pull request",
-                 merged == {"pr": 72, "merged": True, "head": ready_head(72), "method": "squash", "owner_approved": True} and landed() == [72]
+                 {k: v for k, v in merged.items() if k != "override"} == {"pr": 72, "merged": True, "head": ready_head(72), "method": "squash", "owner_approved": True} and landed() == [72]
                  and gone[0] == 1 and "already closed" in gone[2] and landed() == [72], result[1].strip() or gone[2].strip())
 
         refusals = [
@@ -4903,6 +4945,7 @@ SCENARIOS: dict[str, Callable[[Ctx], None]] = {
     "summary-items": lambda c: summary_items_scenario.summary_scenario(c.run()),
     "session-conflicts": lambda c: session_conflicts_scenario.conflicts_scenario(c.run()),
     "pending-merge": lambda c: pending_merge_scenario.pending_merge_scenario(c.run(), open_gates, OwnerBed),
+    "merge-gate": lambda c: merge_verdict_scenario.merge_verdict_scenario(c.run(), open_gates, OwnerBed, add_review_noise),
     "merged-gates": lambda c: merged_gates_scenario.merged_gates_scenario(c.run(), open_gates),
     "merged-ready": lambda c: merged_ready_scenario.merged_ready_scenario(c.run()),
     "part-follows-units": lambda c: part_follows_units_scenario.part_follows_units_scenario(c.run()),

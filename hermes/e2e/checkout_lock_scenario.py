@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import subprocess
@@ -26,13 +27,16 @@ esac
 """
 HOLDER = """
 import ctypes, sys, time
-ctypes.CDLL(None).prctl(15, b"git", 0, 0, 0)
+libc = ctypes.CDLL(None)
+if hasattr(libc, "prctl"):
+    libc.prctl(15, b"git", 0, 0, 0)
 print("ready", flush=True)
 time.sleep(120)
 """
 LSOF_BROKEN = "#!/bin/sh\nexit 2\n"
 LSOF_QUIET = "#!/bin/sh\nexit 1\n"
-LSOF_HOLDING = "#!/bin/sh\nprintf 'p4242\\nfcwd\\nn%s\\n' \"$E2E_HELD_CWD\"\nexit 0\n"
+LSOF_HOLDING = "#!/bin/sh\nprintf 'p%s\\nfcwd\\nn%s\\n' \"${E2E_HELD_PID:-4242}\" \"$E2E_HELD_CWD\"\nexit 0\n"
+CAN_NAME_PROCESS = hasattr(ctypes.CDLL(None), "prctl")
 
 
 def origin_commit(origin: Path, message: str) -> str:
@@ -109,12 +113,16 @@ def checkout_lock_scenario(run: Run, machine_yaml: str, shop_and_crm: object, bo
     try:
         if live.stdout is None or live.stdout.readline().strip() != "ready":
             raise RuntimeError("the stand-in git process did not start")
-        code, out, err = install()
+        if not CAN_NAME_PROCESS:
+            script(run, "lsof", LSOF_HOLDING)
+        code, out, err = install({"E2E_HELD_PID": str(live.pid), "E2E_HELD_CWD": os.path.realpath(shop)} if not CAN_NAME_PROCESS else None)
         run.step("an old lock a live git process holds is left alone and refused with the process named",
                  code == 5 and lock.exists() and f"git process {live.pid}" in err and head_of(shop) != head and "removed stale" not in err, f"{code} {err.strip()[-250:]}")
     finally:
         live.kill()
         live.wait()
+        if not CAN_NAME_PROCESS:
+            (run.bin / "lsof").unlink(missing_ok=True)
     code, out, err = install()
     run.step("once that process is gone the same lock is removed on the next install and the checkout catches up",
              code == 0 and not lock.exists() and head_of(shop) == head and "removed stale" in err, f"{code} {err.strip()[-200:]}")
@@ -127,7 +135,7 @@ def checkout_lock_scenario(run: Run, machine_yaml: str, shop_and_crm: object, bo
     run.step("where neither /proc nor a working lsof can say who holds an old lock, it is left in place and the refusal names it",
              code == 5 and lock.exists() and f"{lock} is" in err and "cannot tell whether a git process holds it" in err, f"{code} {err.strip()[-250:]}")
     script(run, "lsof", LSOF_HOLDING)
-    code, out, err = install({**no_proc, "E2E_HELD_CWD": str(shop)})
+    code, out, err = install({**no_proc, "E2E_HELD_CWD": os.path.realpath(shop)})
     run.step("on a machine with no /proc, lsof naming a git process in the checkout keeps the lock",
              code == 5 and lock.exists() and "git process 4242" in err, f"{code} {err.strip()[-250:]}")
     script(run, "lsof", LSOF_QUIET)

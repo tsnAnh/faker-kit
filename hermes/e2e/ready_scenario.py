@@ -155,8 +155,11 @@ def ready_scenario(run: Run, check_run: Callable[..., dict], workflow_run: Calla
     unit_pull(30, "unit-k", draft=False)
     listing = project("merge", "--open", "--owner-approved")
     first_line = json.loads(listing[1].splitlines()[0]) if listing[1].strip() else {}
-    run.step("merge: --open still lists every draft under skipped_drafts, marks none of them ready, and merges only the pull requests that were not drafts",
-             listing[0] == 0 and sorted(row["number"] for row in first_line.get("skipped_drafts", [])) == [22, 23, 24, 25, 28, 32, 33] and {21, 30} <= {row["number"] for row in first_line["resolved"]}
+    outcome = json.loads(listing[1].splitlines()[-1]) if listing[1].strip() else {}
+    by_status = {row["pr"]: row["status"] for row in outcome.get("results", [])}
+    run.step("merge: --open still lists every draft under skipped_drafts, marks none of them ready, and merges only the pull requests that were not drafts and pass every gate",
+             listing[0] == 1 and by_status.get(21) == "merged" and by_status.get(30) == "merged" and by_status.get(1) == "refused"
+             and sorted(row["number"] for row in first_line.get("skipped_drafts", [])) == [22, 23, 24, 25, 28, 32, 33] and {21, 30} <= {row["number"] for row in first_line["resolved"]}
              and not {22, 23, 24, 25, 28, 32, 33} & {row["number"] for row in first_line["resolved"]} and graphql() == calls + 1 and drafts()[22] is True,
              listing[1].splitlines()[0][:300] if listing[1].strip() else listing[2].strip())
 

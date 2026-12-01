@@ -160,7 +160,7 @@ class Guard:
             policy = self._bounded(self._load)
             profile = self._profile()
             bot = policy.bots.get(profile)
-            if bot is None or bot.role != "project":
+            if bot is None or bot.role not in ("project", "chief"):
                 return
             platform, turn = str(hook.get("platform") or ""), str(hook.get("turn_id") or "")
             if RELAYED.match(text):

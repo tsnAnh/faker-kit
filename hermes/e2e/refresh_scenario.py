@@ -266,6 +266,7 @@ def refresh_claude_scenario(work: Path, step: Step, base_env: dict[str, str], fa
     tools.mkdir()
     shutil.copy2(fake_hermes, tools / "hermes")
     shutil.copy2(fake_gh, tools / "gh")
+    shutil.copy2(fake_hermes.parent / "python3", tools / "python3")
     on_path = work / "on-path"
     on_path.mkdir()
     shutil.copy2(fake_claude, on_path / "claude")

@@ -32,7 +32,7 @@ def ci_case(run: Run, check_run: Callable[..., dict], kind: str, number: int) ->
     if kind == "never_started":
         return [], {}, ago(31 * 60)
     if kind == "queued_over_threshold":
-        return [{**check_run("check", suite, "", "in_progress"), "id": int(ident), "started_at": ago(31 * 60)}], {}, None
+        return [{**check_run("check", suite, "", "queued"), "id": int(ident), "created_at": ago(31 * 60)}], {}, None
     return finished("failure", 300, 60, "Process completed with exit code 1.")
 
 
@@ -77,15 +77,22 @@ def ci_classification_scenario(run: Run, shop_and_crm: Callable[..., None], read
             {"8": [{"message": "Process completed with exit code 1."}]})
         quick = line()
         run.step("ci: a fast failure whose annotation is not about the account stays failed", "checks have not all passed (1 failed" in quick and "CI billing" not in quick, quick)
-        put("acme/shop", shop, [{**check_run("check", 23100, "", "in_progress"), "started_at": stamp(7 * 3600)}])
+        put("acme/shop", shop, [{**check_run("check", 23100, "", "queued"), "created_at": stamp(7 * 3600)}])
         queued = line()
         waited = run.kit("merge", "--pr", "31", "--wait", "60", bot=project)
         run.step("ci: a run queued for 7 hours reads queued over threshold with its age and merge --wait does not wait on it",
                  "CI queued over threshold: queued 7 h: runner offline or billing" in queued
                  and waited[0] == 1 and "CI queued over threshold" in waited[2] and "still pending after waiting" not in waited[2], queued + waited[2])
-        put("acme/shop", shop, [{**check_run("check", 23100, "", "in_progress"), "started_at": stamp(5 * 60)}])
+        put("acme/shop", shop, [{**check_run("check", 23100, "", "queued"), "created_at": stamp(5 * 60)}])
         fresh = line()
         run.step("ci: a run queued for 5 minutes is only pending", "CI queued" not in fresh and "1 pending" in fresh, fresh)
+        put("acme/shop", shop, [{**check_run("check", 23100, "", "in_progress"), "started_at": stamp(45 * 60)}])
+        slow = line()
+        run.step("ci: a run in progress for 45 minutes is only pending", "CI queued" not in slow and "CI running" not in slow and "1 pending" in slow, slow)
+        put("acme/shop", shop, [{**check_run("check", 23100, "", "in_progress"), "started_at": stamp(7 * 3600)}])
+        over = line()
+        run.step("ci: a run in progress for 7 hours reads running over limit with its age, never queued",
+                 "CI running over limit: check check has been running for 7 h, past its time limit" in over and "queued" not in over, over)
         put("acme/shop", shop, [], None, 31 * 60)
         silent = line()
         run.step("ci: a head with no check run 31 minutes after the push reads never started", "CI never started: no check run 31 min after the push" in silent, silent)
