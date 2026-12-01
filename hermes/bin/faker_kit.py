@@ -162,6 +162,7 @@ from faker_kit_merge_request import (
     CLOSED as REQUEST_CLOSED,
 )
 from faker_kit_migrate import chief_parts, migrate_chief, migrate_project, read_units
+from faker_kit_packet import PacketError, answered, owner_decisions_line, parse_packet, with_answer
 from faker_kit_passes import CLAIMS_SHARE, Budget, Checkpoint
 from faker_kit_pickup import BACKEND_FIELD, DEFAULT_T3CODE, T3CODE_BACKEND, Slots, abandoned_after_steer, pickup_candidates, read_pickup, running_units, slots, t3code_slots, write_pickup
 from faker_kit_profiles import Profiles
@@ -198,6 +199,10 @@ CHANGES_FORMAT = (
     'for example "CHANGES: repository: a CSV export button"; a read-only triage brief is named incident-<key>.md and needs no CHANGES line'
 )
 MAX_BRIEF_CHARS = 60_000
+MAX_PACKET_FILE = 30_000
+PACKET_PAGE = "the packet's form is in docs/reference/requirements-packet.md"
+DECISIONS_NOTICE = ("--decisions is replaced by --packet <file>, one structured requirements packet with each decision's source (docs/reference/requirements-packet.md); "
+                    "the 600-character line still works for now")
 SESSION_MODEL = re.compile(r"\A(?:opus|sonnet|haiku|fable|claude-[a-z0-9]+(?:-[a-z0-9]+){1,6})\Z")
 UNIT_ID = re.compile(r"\A[a-z0-9][a-z0-9-]{0,63}\Z")
 STATUS_PRS = 100
@@ -218,9 +223,9 @@ UPDATED_AT = re.compile(r"\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z")
 LOOP_ACTIONS = {"chief": ("show", "set", "digest", "migrate", "reconcile", "backfill", "close", "check", "align", "title", "ci"),
                 "project": ("show", "set", "migrate", "unit", "reconcile", "ready", "backfill", "close", "check", "title")}
 ROLE_COMMANDS = {
-    "project": {"launch", "merge", "status", "andon", "incidents", "issues", "loop", "news", "session", "item", "pickup", "host"},
+    "project": {"launch", "merge", "status", "andon", "incidents", "issues", "loop", "news", "session", "item", "pickup", "host", "packet"},
     "bootstrap": {"add-project", "launch", "status", "andon", "refresh", "import"},
-    "chief": {"status", "handoff", "loop", "item", "add-project", "merge", "refresh", "pickup", "host"},
+    "chief": {"status", "handoff", "packet", "loop", "item", "add-project", "merge", "refresh", "pickup", "host"},
 }
 HOST_BOT_ROLES = ("chief", "project")
 OWNER_ONLY = {"install", "runner", "projects", "host"}
@@ -1349,13 +1354,71 @@ class Kit:
             self.kanbans[caller.name] = self.kanban(caller)
         return self.kanbans[caller.name]
 
-    def handoff(self, caller: Bot, project: str, part: str, decisions: str, outcome: str = DEFAULT_OUTCOME, title: str | None = None) -> dict:
+    def handoff(self, caller: Bot, project: str, part: str, decisions: str | None, outcome: str = DEFAULT_OUTCOME, title: str | None = None,
+                packet_file: str | None = None) -> dict:
+        if (decisions is None) == (packet_file is None):
+            raise Refused(f"handoff takes the requirements as exactly one of --packet <file> (one JSON requirements packet, the way to hand out work) "
+                          f"or --decisions \"<the owner's answers>\" (the older one-line form); {PACKET_PAGE}")
+        packet = self.read_packet(packet_file) if packet_file is not None else None
         owner = self.policy().projects().get(project)
         if owner is None:
             raise Refused(f"no project {project} on this machine; faker-kit status --all lists them")
         if cutover(self.home):
-            return CardLoop(self.kanban(caller), self.home, caller.name, self.role_repos(caller)).add(project, owner.name, str(owner.repo), part, decisions, self.now(), outcome, title)
-        return part_row(Loop(self.home, caller.name).add(project, owner.name, part, decisions, self.now(), outcome))
+            row = CardLoop(self.kanban(caller), self.home, caller.name, self.role_repos(caller)).add(project, owner.name, str(owner.repo), part, decisions or "", self.now(), outcome, title, packet)
+        else:
+            row = part_row(Loop(self.home, caller.name).add(project, owner.name, part, decisions or "", self.now(), outcome, packet))
+        if packet is None:
+            return {**row, "notice": DECISIONS_NOTICE}
+        return {**row, "owner_decisions": owner_decisions_line(packet)}
+
+    @staticmethod
+    def read_packet(path: str) -> dict:
+        try:
+            with Path(path).open("rb") as handle:
+                raw = handle.read(MAX_PACKET_FILE + 1)
+        except OSError:
+            raise Refused(f"cannot read the packet file {path}; write the requirements packet as one JSON object there ({PACKET_PAGE})") from None
+        try:
+            return parse_packet(raw.decode())
+        except (PacketError, UnicodeDecodeError) as err:
+            raise Refused(f"{err}; {PACKET_PAGE}") from None
+
+    def packet_part(self, caller: Bot, part_id: int) -> dict:
+        if cutover(self.home):
+            entries = CardLoop(self.kanban(caller), self.home, caller.name, self.role_repos(caller)).entries()
+        else:
+            entries = Loop(self.home, caller.name).read()["parts"] if caller.role == "chief" else chief_parts(self.home)
+        found = next((e for e in entries if e["id"] == part_id and (caller.role == "chief" or e["project"] == caller.project)), None)
+        if found is None:
+            raise Refused(f"no part {part_id} of yours; faker-kit loop lists them")
+        if not found.get("packet"):
+            raise Refused(f"part {part_id} was handed out with --decisions and holds no requirements packet; its decisions line is: {found.get('decisions') or 'none'}")
+        return found
+
+    def packet_command(self, caller: Bot, part_id: int, question: str | None, ident: str | None, answer: str | None,
+                       source: dict[str, str | None]) -> dict:
+        entry = self.packet_part(caller, part_id)
+        packet = entry["packet"]
+        if answer is None:
+            if question is None and ident is None:
+                return {"part": part_id, "packet": packet, "owner_decisions": owner_decisions_line(packet)}
+            held = answered(packet, ident, question)
+            return {"part": part_id, "answered": held is not None, "decision": held,
+                    "next": "do not ask the owner again; use this decision" if held else "not answered in the packet; if unsure whether it is the same question, ask"}
+        if caller.role != "chief":
+            raise Refused("only the chief of staff stores the owner's answer; send the chief the question with options and a recommended answer")
+        if not ident or not question:
+            raise Refused('--answer needs --id <question id> and --question "<the question the owner answered>"')
+        today = time.strftime("%Y-%m-%d", time.gmtime(self.now()))
+        try:
+            packet = with_answer(packet, ident, question, answer, {k: v for k, v in source.items() if v is not None}, today)
+        except PacketError as err:
+            raise Refused(f"{err}; {PACKET_PAGE}") from None
+        if cutover(self.home):
+            CardLoop(self.kanban(caller), self.home, caller.name, self.role_repos(caller)).store_packet(part_id, packet, self.now())
+        else:
+            Loop(self.home, caller.name).store_packet(part_id, packet, self.now())
+        return {"part": part_id, "packet": packet, "owner_decisions": owner_decisions_line(packet)}
 
     def role_repos(self, caller: Bot) -> dict[str, str]:
         if caller.role == "chief":
@@ -2671,9 +2734,19 @@ def parser() -> argparse.ArgumentParser:
     cmd = sub.add_parser("handoff")
     cmd.add_argument("--project", required=True)
     cmd.add_argument("--part", required=True)
-    cmd.add_argument("--decisions", required=True, help='the requirements the owner decided, in their words; "none: <why>" for a bug fix whose expected behaviour is obvious')
+    cmd.add_argument("--packet", help="the requirements packet: one JSON object file (goal, done_means, kind, decisions with their sources, no open questions); replaces --decisions")
+    cmd.add_argument("--decisions", help='the older one-line form, at most 600 characters, kept for now: the requirements the owner decided, in their words')
     cmd.add_argument("--title", help="a short phrase for what changes for the user or the owner, at most 70 characters with the reference; the card title is the reference and this phrase")
     cmd.add_argument("--outcome", choices=OUTCOMES, default=DEFAULT_OUTCOME, help="what done means: a merged pull request (default), or a built, installed, or verified result with evidence")
+    cmd = sub.add_parser("packet")
+    cmd.add_argument("--part", required=True, type=int)
+    cmd.add_argument("--question", help="check whether the packet already answers this question (with --id, the question's id)")
+    cmd.add_argument("--id", help="the question's id, the same id the answer is stored under")
+    cmd.add_argument("--answer", help="chief only: store the owner's answer as a decision (needs --id, --question, --surface, --who and --message-id or --form-id)")
+    cmd.add_argument("--surface")
+    cmd.add_argument("--message-id")
+    cmd.add_argument("--form-id")
+    cmd.add_argument("--who")
     cmd = sub.add_parser("loop")
     cmd.add_argument("action", nargs="?", choices=["show", "set", "digest", "migrate", "unit", "reconcile", "ready", "backfill", "close", "check", "align", "title", "ci"], default="show")
     cmd.add_argument("id", nargs="?", type=part_or_unit)
@@ -2805,7 +2878,12 @@ def run_command(args: argparse.Namespace, kit: Kit, who: str, stdin: IO[bytes]) 
     if args.command == "handoff":
         if caller is None or caller.role != "chief":
             raise Refused("handoff runs in the chief of staff's chat or job")
-        return kit.handoff(caller, args.project, args.part, args.decisions, args.outcome, args.title)
+        return kit.handoff(caller, args.project, args.part, args.decisions, args.outcome, args.title, args.packet)
+    if args.command == "packet":
+        if caller is None or caller.role not in ("chief", "project"):
+            raise Refused("packet runs in the chief of staff's or a project bot's chat or job")
+        return kit.packet_command(caller, args.part, args.question, args.id, args.answer,
+                                  {"surface": args.surface, "message_id": args.message_id, "form_id": args.form_id, "who": args.who})
     if args.command == "item":
         if caller is None:
             raise Refused("item runs in a project bot's or the chief of staff's chat or job")
