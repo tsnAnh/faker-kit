@@ -404,6 +404,7 @@ class Kit:
                  kanban_runner: Callable[[str], KanbanRunner] = hermes_runner, monotonic: Callable[[], float] = time.monotonic) -> None:
         self.claude_state = claude_state
         self.kanban_runner = kanban_runner
+        self.runners: list[KanbanRunner] = []
         self.monotonic = monotonic
         self.gateway_spawn: Callable[[str, int], None] = self.spawn_gateway_worker
         self.process_rows: Callable[[], str] = process_listing
@@ -1568,7 +1569,13 @@ class Kit:
                            f"updated {updated if UPDATED_AT.match(updated) else 'unknown'}", f"head {head if SHA.match(head) else 'unknown'}", gate])
 
     def kanban(self, caller: Bot) -> Kanban:
-        return Kanban(self.kanban_runner(caller.name))
+        runner = self.kanban_runner(caller.name)
+        self.runners.append(runner)
+        return Kanban(runner)
+
+    def close(self) -> None:
+        for runner in self.runners:
+            getattr(runner, "close", lambda: None)()
 
     def pass_kanban(self, caller: Bot) -> Kanban:
         if caller.name not in self.kanbans:
@@ -3719,6 +3726,9 @@ def main(argv: list[str] | None = None, run: Runner = run_gh, cloud: Cloud | Non
             raise
         print(f"faker-kit: refused: {err}", file=sys.stderr)
         return EXIT_REFUSED
+    finally:
+        if kit is not None:
+            kit.close()
     if wants_json and isinstance(out, dict) and "ok" in out and "code" in out:
         print(json.dumps(out, ensure_ascii=False))
         return 0 if out["ok"] else EXIT_REFUSED

@@ -485,7 +485,7 @@ yaml = LazyYaml()
 home = os.environ.get("HERMES_HOME")
 root = (Path(home).parent.parent if Path(home).parent.name == "profiles" else Path(home)) if home else Path(os.environ["HOME"]) / ".hermes"
 args = sys.argv[1:]
-with (root / "hermes-calls.log").open("a") as log:
+with (root / ("hermes-batch-starts.log" if args[-1:] == ["batch"] else "hermes-calls.log")).open("a") as log:
     log.write(json.dumps(args) + "\n")
 profile = "default"
 if args[:1] == ["-p"]:
@@ -621,6 +621,8 @@ elif args[:2] == ["plugins", "enable"]:
     (base / "config.yaml").write_text(yaml.safe_dump(config, sort_keys=True))
 elif args[:1] == ["send"]:
     pass
+elif args[:1] == ["kanban"] and args[-1:] == ["batch"]:
+    kanban_batch()
 elif args[:1] == ["kanban"]:
     kanban_main()
 elif args[:1] == ["gateway"]:

@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import atexit
 import contextlib
 import fcntl
 import json
 import os
 import re
+import select
 import subprocess
+import threading
+import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -283,20 +287,131 @@ def card_id(value: str) -> str:
     return value
 
 
-def hermes_runner(bot: str) -> KanbanRunner:
-    def run(args: list[str], stdin: str | None) -> str:
-        try:
-            env = {**os.environ, CLAIM_TTL_ENV: str(CLAIM_TTL)} if args[:1] == ["heartbeat"] else None
-            done = subprocess.run(["hermes", "-p", bot, "kanban", "--board", BOARD, *args], capture_output=True, text=True, input=stdin, timeout=TIMEOUT_SECONDS, env=env)
-        except FileNotFoundError:
-            raise KanbanError("the hermes executable was not found") from None
-        except subprocess.TimeoutExpired:
-            raise KanbanError(f"no answer within {TIMEOUT_SECONDS}s") from None
-        if done.returncode != 0:
-            raise KanbanError(scrub(done.stderr or done.stdout) or f"exit status {done.returncode}")
-        return done.stdout
+def hermes_command(bot: str, *args: str) -> list[str]:
+    return ["hermes", "-p", bot, "kanban", "--board", BOARD, *args]
 
-    return run
+
+def run_once(bot: str, args: list[str], stdin: str | None) -> str:
+    try:
+        env = {**os.environ, CLAIM_TTL_ENV: str(CLAIM_TTL)} if args[:1] == ["heartbeat"] else None
+        done = subprocess.run(hermes_command(bot, *args), capture_output=True, text=True, input=stdin, timeout=TIMEOUT_SECONDS, env=env)
+    except FileNotFoundError:
+        raise KanbanError("the hermes executable was not found") from None
+    except subprocess.TimeoutExpired:
+        raise KanbanError(f"no answer within {TIMEOUT_SECONDS}s") from None
+    if done.returncode != 0:
+        raise KanbanError(scrub(done.stderr or done.stdout) or f"exit status {done.returncode}")
+    return done.stdout
+
+
+class Unanswered(Exception):
+    pass
+
+
+class Batch:
+    """One `hermes kanban batch` child per bot: started on first use, killed and restarted after a lost answer."""
+
+    def __init__(self, bot: str) -> None:
+        self.bot = bot
+        self.lock = threading.Lock()
+        self.proc: subprocess.Popen[bytes] | None = None
+        self.answered = False
+        self.unsupported = False
+        self.pending = b""
+
+    def start(self) -> subprocess.Popen[bytes]:
+        if self.proc is None or self.proc.poll() is not None:
+            self.stop()
+            try:
+                self.proc = subprocess.Popen(hermes_command(self.bot, "batch"), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
+            except FileNotFoundError:
+                raise KanbanError("the hermes executable was not found") from None
+            self.answered, self.pending = False, b""
+            atexit.register(self.stop)
+        return self.proc
+
+    def stop(self) -> None:
+        proc, self.proc = self.proc, None
+        if proc is None:
+            return
+        atexit.unregister(self.stop)
+        with contextlib.suppress(OSError):
+            if proc.stdin:
+                proc.stdin.close()
+        try:
+            proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+        if proc.stdout:
+            proc.stdout.close()
+
+    @staticmethod
+    def exit_code(proc: subprocess.Popen[bytes]) -> int | None:
+        try:
+            return proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            return None
+
+    def read_line(self, proc: subprocess.Popen[bytes], deadline: float) -> bytes:
+        assert proc.stdout is not None
+        while b"\n" not in self.pending:
+            left = deadline - time.monotonic()
+            if left <= 0 or not select.select([proc.stdout], [], [], left)[0]:
+                raise Unanswered
+            chunk = os.read(proc.stdout.fileno(), 65536)
+            if not chunk:
+                raise Unanswered
+            self.pending += chunk
+        line, _, self.pending = self.pending.partition(b"\n")
+        return line
+
+    def ask(self, args: list[str], stdin: str | None) -> tuple[int, str, str] | None:
+        """The reply, or None when this Hermes has no `batch` (the child exited with a usage error before answering anything)."""
+        with self.lock:
+            proc = self.start()
+            request = json.dumps({"args": args, "stdin": stdin}).encode() + b"\n"
+            try:
+                assert proc.stdin is not None
+                proc.stdin.write(request)
+                reply = json.loads(self.read_line(proc, time.monotonic() + TIMEOUT_SECONDS))
+            except (Unanswered, OSError, ValueError):
+                code = None if self.answered else self.exit_code(proc)
+                self.stop()
+                if code == 2:
+                    return None
+                raise KanbanError(f"no answer within {TIMEOUT_SECONDS}s") from None
+            if not (isinstance(reply, dict) and isinstance(reply.get("code"), int) and isinstance(reply.get("stdout"), str) and isinstance(reply.get("stderr"), str)):
+                self.stop()
+                raise KanbanError(f"no answer within {TIMEOUT_SECONDS}s")
+            self.answered = True
+            return reply["code"], reply["stdout"], reply["stderr"]
+
+
+class HermesRunner:
+    def __init__(self, bot: str) -> None:
+        self.bot = bot
+        self.batch = Batch(bot)
+
+    def __call__(self, args: list[str], stdin: str | None) -> str:
+        if not self.batch.unsupported:
+            sent = [*args, "--ttl", str(CLAIM_TTL)] if args[:1] == ["heartbeat"] else args
+            reply = self.batch.ask(sent, stdin)
+            if reply is not None:
+                code, out, err = reply
+                if code != 0:
+                    raise KanbanError(scrub(err or out) or f"exit status {code}")
+                return out
+            self.batch.unsupported = True
+        return run_once(self.bot, args, stdin)
+
+    def close(self) -> None:
+        with self.batch.lock:
+            self.batch.stop()
+
+
+def hermes_runner(bot: str) -> KanbanRunner:
+    return HermesRunner(bot)
 
 
 class Kanban:

@@ -10,6 +10,35 @@ if TYPE_CHECKING:
     from run_dispatch_e2e import Run
 
 FAKE_KANBAN = r'''
+def kanban_batch():
+    import io, contextlib
+    global args
+    if os.environ.get("E2E_HERMES_NO_BATCH"):
+        print("hermes kanban: error: argument kanban_action: invalid choice: 'batch'", file=sys.stderr)
+        sys.exit(2)
+    requests, replies = sys.stdin, sys.stdout
+    board = args[args.index("--board") + 1] if "--board" in args else "default"
+    for line in requests:
+        request = json.loads(line)
+        args = ["kanban", "--board", board, *request["args"]]
+        with (root / "hermes-calls.log").open("a") as log:
+            log.write(json.dumps((["-p", profile] if profile != "default" else []) + args) + "\n")
+        out, err, code = io.StringIO(), io.StringIO(), 0
+        sys.stdin = io.StringIO(request["stdin"] or "")
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                kanban_main()
+        except SystemExit as stop:
+            code = stop.code or 0
+        finally:
+            sys.stdin = requests
+        if os.environ.get("E2E_BATCH_DROP_WRITE") and request["args"][0] in ("create", "link", "edit", "claim", "heartbeat", "reclaim", "evidence", "complete", "archive",
+                                                                            "block", "schedule", "unblock"):
+            os._exit(0)
+        replies.write(json.dumps({"code": code, "stdout": out.getvalue(), "stderr": err.getvalue()}) + "\n")
+        replies.flush()
+
+
 def kanban_main():
     import fcntl, os, re, sys
     state_path = root / "kanban-state.json"
@@ -162,9 +191,8 @@ def kanban_main():
         live = next((r for r in st["runs"] if r["id"] == int(found["--run-id"]) and r["task_id"] == positional[0] and r["ended_at"] is None), None)
         if live is None:
             die("cannot heartbeat: no live run")
-        if "--ttl" in found:
-            die("heartbeat: unknown option --ttl", 2)
-        live["last_heartbeat_at"], live["claim_expires"] = clock, clock + int(os.environ.get("HERMES_KANBAN_CLAIM_TTL_SECONDS", "900"))
+        window = int(found.get("--ttl") or os.environ.get("HERMES_KANBAN_CLAIM_TTL_SECONDS", "900"))
+        live["last_heartbeat_at"], live["claim_expires"] = clock, clock + window
         st.setdefault("heartbeats", []).append({"task": positional[0], "run_id": live["id"], "at": clock, "note": found.get("--note")})
     elif verb == "reclaim":
         found = task(rest[0])
@@ -341,6 +369,10 @@ class Board:
 
     def body(self, key: str) -> str:
         return str(self.by_key()[key]["body"])
+
+    def batch_starts(self) -> int:
+        log = self.run.hermes / "hermes-batch-starts.log"
+        return len(log.read_text().splitlines()) if log.exists() else 0
 
     def mutating(self) -> list[str]:
         return [verb[0] for verb in self.verbs() if verb[0] in ("create", "link", "edit", "claim", "reclaim", "evidence", "complete", "archive", "block", "schedule", "unblock")]
