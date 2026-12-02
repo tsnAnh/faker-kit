@@ -46,7 +46,7 @@ QUIET_ANSWERS = {
     ("loop", "ready"): READY_QUIET,
     ("session", "conflicts"): CONFLICTS_QUIET,
     ("item", "scan"): ITEMS_QUIET,
-    ("news",): {"tracked": []},
+    ("news",): {"chief": None, "tracked": [], "asks": []},
     ("loop", "check"): {"findings": [], "lines": [], "ok": True, "needs_action": False},
 }
 BRIDGE = """import json, os, sys
@@ -311,15 +311,16 @@ def summary_scenario(run: Run) -> None:
     cells = ["sum-gate", "running", "b", "38", "", "", "sum-gate.md", "sonnet", "medium", "chief", "", "claude"]
     units.write_text("unit\tstate\tbranch\tpr\thead\tsession\tbrief\tmodel\teffort\torigin\ttold_chief\tbackend\n" + "\t".join(cells) + "\n")
     news = json_of(project("news"))
-    row = next((r for r in news.get("tracked", []) if r["unit"] == "sum-gate"), {})
-    lines = [i.get("line", "") for i in row.get("items", [])]
-    run.step("news: an owner question a closing summary left open reaches the chief's news rows with the card, the options and a recommendation",
-             len(lines) == 1 and gate_card[0]["card"] in lines[0] and "owner question" in lines[0] and "faker-kit item waive" in lines[0] and "Recommended: answer it" in lines[0],
+    row = next((r for r in news.get("asks", []) if r["unit"] == "sum-gate"), {})
+    chief_rows = [r for r in json_of(chief("loop", "asks")).get("asks", []) if r["unit"] == "sum-gate"]
+    run.step("owner asks: an owner question a closing summary left open reaches the project bot's news and the chief's loop asks as one row with the card, unit and pull request link",
+             row.get("kind") == "owner_question" and row.get("card") == gate_card[0]["card"] and chief_rows == [row] and row["url"].endswith("/pull/38")
+             and set(row) == {"kind", "key", "project", "unit", "card", "url"},
              json.dumps(row)[:300])
     listed_ask = next(r for r in listing() if r["card"] == gate_card[0]["card"])
-    run.step("news: the chief's line and the gate's line hold no text the session wrote, the card title is a neutral phrase and item id, and the quote is read in the wrapped card text",
-             "archived orders" not in lines[0] and "archived orders" not in "\n".join(first_tick.stdout.splitlines()) and "archived orders" not in task(gate_card[0]["card"])["title"]
-             and "archived orders" in listed_ask["text"] and "<untrusted" in listed_ask["text"], lines[0][:200])
+    run.step("owner asks: the row and the gate's line hold no text the session wrote, the card title is a neutral phrase and item id, and the quote is read in the wrapped card text",
+             "archived orders" not in json.dumps(row) and "archived orders" not in "\n".join(first_tick.stdout.splitlines()) and "archived orders" not in task(gate_card[0]["card"])["title"]
+             and "archived orders" in listed_ask["text"] and "<untrusted" in listed_ask["text"], json.dumps(row)[:200])
 
     run.step("summary items: nothing above wrote to GitHub, started a session or merged", gh_writes() == written and claude_calls(run) == claude and not run.merged(),
              f"writes={gh_writes() - written} claude={claude_calls(run) - claude}")

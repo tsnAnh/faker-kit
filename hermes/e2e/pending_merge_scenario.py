@@ -212,9 +212,12 @@ def pending_merge_scenario(run: Run, open_gates: Callable[[Run, int, str], None]
                  and len(different["notices"]) == 1 and different["notices"][0]["key"].startswith("needs_owner:71:") and "differs from the approved head" in different["notices"][0]["line"],
                  json.dumps(different)[:300])
         news = json_of(project("news"))
-        asked = [row for row in news.get("requests", []) if row["number"] == 71]
-        run.step("the chief's news lists the needs_owner request with its pull request link and approved head, and a pending one is not listed",
-                 len(asked) == 1 and asked[0]["head"] == sha(71) and asked[0]["url"].endswith("/pull/71") and all(row["number"] != 70 for row in news["requests"]), json.dumps(news)[:300])
+        asked = [row for row in news.get("asks", []) if row["kind"] == "merge_request" and "|71|" in row["key"]]
+        chief_asks = [row for row in json_of(run.kit("loop", "asks", bot=CHIEF)).get("asks", []) if row["kind"] == "merge_request" and "|71|" in row["key"]]
+        run.step("the project bot's news and the chief's loop asks list the needs_owner request once, with its link, unit and approved head in its key, and not a pending one",
+                 len(asked) == 1 and asked[0]["url"].endswith("/pull/71") and asked[0]["unit"] == "pending-b" and f"|71|merge request needs the owner|{sha(71)}|" in asked[0]["key"]
+                 and all("|70|" not in row["key"] for row in news["asks"]) and news["chief"] == CHIEF and chief_asks == asked
+                 and set(asked[0]) == {"kind", "key", "project", "unit", "card", "url"}, json.dumps([news, chief_asks])[:400])
         quiet = tick()
         run.step("a needs_owner request is not retried or announced again by later ticks", 71 not in rows(quiet) and quiet["notices"] == [], json.dumps(quiet))
         set_pull(71, mergeable=False)

@@ -234,8 +234,8 @@ def reviews_scenario(run: Run) -> None:
 
     skill = (SKILLS / "dispatch" / "SKILL.md").read_text()
     chief_skill = (SKILLS / "chief" / "SKILL.md").read_text()
-    run.step("the dispatch skill describes the item commands in one table row and the gate's line once, and the chief skill the review notice and waive once",
+    run.step("the dispatch skill describes the item commands in one table row and the gate's line once, and the chief skill has no review notice and waives only an owner question",
              skill.count("| `faker-kit item scan [--dry-run]`") == 1 and skill.count("a line starting `faker-kit item scan:`") == 1
-             and chief_skill.count("has an open review item") == 1 and chief_skill.count("faker-kit item waive <card>") == 1,
+             and chief_skill.count("has an open review item") == 0 and chief_skill.count("faker-kit item waive <card>") == 1,
              f"{skill.count('faker-kit item scan')} / {chief_skill.count('review item')}")
     run.step("review items: no pass above merged, replied, resolved, opened a session or wrote to GitHub", not run.merged() and len(writes(run)) == before_writes, "")
