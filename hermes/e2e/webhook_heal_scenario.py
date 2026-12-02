@@ -308,6 +308,22 @@ def deliveries_scenario(run: Run) -> None:
     bed.report()
     run.step("after the redelivery succeeded nothing is redelivered again", bed.posts() == [] and len(bed.repo_state(aa)["redeliveries"]) == 1, json.dumps(bed.writes()))
 
+    for ident, status in ((6, 401), (7, 404)):
+        bed.deliveries(aa, PR_HOOK, [bed.row(ident, f"g-refused-{status}", pr, status, 60, "synchronize")])
+        signed = bed.report()
+        run.step(
+            f"a delivery the gateway refused for its signature ({status}) puts this machine's secret back on the hook, then redelivers that event, and tells nobody",
+            signed["told"] == []
+            and bed.writes() == [("PATCH", f"repos/{aa}/hooks/{PR_HOOK}"), ("POST", f"repos/{aa}/hooks/{PR_HOOK}/deliveries/{ident}/attempts")]
+            and bed.repo_state(aa)["hooks"][0]["config"]["secret"] == bed.secret("aa-bot"),
+            json.dumps(bed.writes()),
+        )
+        bed.report()
+        run.step(f"once that delivery ({status}) is accepted the hook is left alone", bed.writes() == [], json.dumps(bed.writes()))
+    bed.deliveries(aa, PR_HOOK, [bed.row(8, "g-refused-ping", "ping", 404, 60)])
+    bed.report()
+    run.step("a refused ping does not rewrite the hook", bed.writes() == [], json.dumps(bed.writes()))
+
     bed.deliveries(bb, PR_HOOK, [bed.row(10, "g-ping", "ping", 502, 100), bed.row(9, "g-ok", pr, 200, 300, "opened"), bed.row(8, "g-fail", pr, 504, 600, "synchronize")])
     bed.report()
     run.step(

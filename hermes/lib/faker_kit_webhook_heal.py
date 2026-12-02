@@ -30,6 +30,7 @@ DAY_SECONDS = 86400.0
 KEEP_SECONDS = 2 * DAY_SECONDS
 RENAME_EVERY_SECONDS = 6 * 3600.0
 MAX_TRIES = 3
+REFUSED_STATUSES = (401, 404)
 ISSUES_PER_RUN = 10
 RETRY_CAP = 3
 PAGE = 100
@@ -54,7 +55,7 @@ class Ports(Protocol):
     def kept_machine(self) -> Machine | None: ...
     def secrets_known(self) -> tuple[str, ...]: ...
     def adopt_renames(self) -> list[dict]: ...
-    def github_hook(self, repo: str, url: str, events: list[str], secret: str) -> str: ...
+    def github_hook(self, repo: str, url: str, events: list[str], secret: str, renew_secret: bool = False) -> str: ...
     def ping_routes(self, bot: str, hooks: list[dict], problem: str | None, public: bool = True, local: bool = True, attempts: int = ...) -> tuple[list[str], list[str]]: ...
     def job_state(self, bot: str, seconds: int = 60) -> dict: ...
     def wake_state(self, bot: str, jobs: dict, expect_enabled: bool) -> tuple[str, str | None]: ...
@@ -179,7 +180,7 @@ class Report:
 
 
 def failed_status(code: int) -> bool:
-    return code in (0, 408, 429) or code >= 500
+    return code in (0, *REFUSED_STATUSES, 408, 429) or code >= 500
 
 
 def stamp(text: object) -> float | None:
@@ -358,7 +359,7 @@ class WebhookHeal:
         self.guarded(mine, bot, "route", self.route_step, mine, bot, secret)
         self.ping_step(mine, bot)
         if isinstance(ids, dict) and mine.local == "ok" and mine.public == "ok":
-            self.guarded(mine, bot, "github", self.deliveries_step, mine, bot, ids)
+            self.guarded(mine, bot, "github", self.deliveries_step, mine, bot, ids, secret)
         self.guarded(mine, bot, "job", self.job_step, mine, bot)
 
     def guarded(self, mine: BotReport, bot: Bot, what: str, step: Callable[..., object], *args: object) -> object:
@@ -435,10 +436,10 @@ class WebhookHeal:
                 )
             )
 
-    def deliveries_step(self, mine: BotReport, bot: Bot, ids: dict[str, int]) -> None:
+    def deliveries_step(self, mine: BotReport, bot: Bot, ids: dict[str, int], secret: str) -> None:
         floor = self.now - DAY_SECONDS
         before = mine.public_before
-        for name in routes(bot.name):
+        for name, route in routes(bot.name).items():
             if name not in ids:
                 continue
             kind = name.removeprefix(f"{bot.name}-")
@@ -446,7 +447,17 @@ class WebhookHeal:
             wanted = lost_events(kind, events, floor)
             if before is not None and not before.ok:
                 wanted += [e for e in recovered_events(kind, events, max(floor, before.ok_at or 0.0)) if e not in wanted]
+            if self.signature_refused(kind, events, floor):
+                self.kit.github_hook(mine.repo, route_url(self.base, bot.name, name), github_events(route), secret, renew_secret=True)
+                mine.repaired.append(f"GitHub hook of {name} got this machine's secret again")
             self.redeliver(mine, bot, name, kind, ids[name], wanted)
+
+    def signature_refused(self, kind: str, events: list[Event], since: float) -> bool:
+        newest = max((e for e in events if e.last.at >= since and wanted_event(kind, e)), key=lambda e: (e.last.at, e.last.id), default=None)
+        if newest is None or newest.last.status not in REFUSED_STATUSES:
+            return False
+        tries = self.state.redelivered.get(newest.guid)
+        return tries is None or tries.count < MAX_TRIES
 
     def redeliver(self, mine: BotReport, bot: Bot, name: str, kind: str, hook: int, wanted: list[Event]) -> None:
         cap, sent = (ISSUES_PER_RUN if kind in EACH_EVENT_KINDS else 1), 0

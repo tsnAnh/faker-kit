@@ -3363,14 +3363,14 @@ class Kit:
         if moved:
             print(f"faker-kit: moved {', '.join(moved)} from config.yaml to {SUBSCRIPTIONS_FILE}, which the gateway re-reads on every event", file=sys.stderr)
 
-    def github_hook(self, repo: str, url: str, events: list[str], secret: str) -> str:
+    def github_hook(self, repo: str, url: str, events: list[str], secret: str, renew_secret: bool = False) -> str:
         hooks = json.loads(self.run(["api", f"repos/{repo}/hooks?per_page=100"]) or "[]")
         current = next((h for h in hooks if (h.get("config") or {}).get("url") == url), None)
         body = {"active": True, "events": events, "config": {"url": url, "content_type": "json", "insecure_ssl": "0", "secret": secret}}
         if current is None:
             self.run(["api", "-X", "POST", f"repos/{repo}/hooks", "--input", "-"], input=json.dumps({"name": "web", **body}))
             return "created"
-        if set(current.get("events") or ()) == set(events) and current.get("active") is True:
+        if not renew_secret and set(current.get("events") or ()) == set(events) and current.get("active") is True:
             return "unchanged"
         self.run(["api", "-X", "PATCH", f"repos/{repo}/hooks/{int(current['id'])}", "--input", "-"], input=json.dumps(body))
         return "updated"
