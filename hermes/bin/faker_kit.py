@@ -404,7 +404,7 @@ class Kit:
                  kanban_runner: Callable[[str], KanbanRunner] = hermes_runner, monotonic: Callable[[], float] = time.monotonic) -> None:
         self.claude_state = claude_state
         self.kanban_runner = kanban_runner
-        self.runners: list[KanbanRunner] = []
+        self.runners: dict[str, KanbanRunner] = {}
         self.monotonic = monotonic
         self.gateway_spawn: Callable[[str, int], None] = self.spawn_gateway_worker
         self.process_rows: Callable[[], str] = process_listing
@@ -1569,12 +1569,12 @@ class Kit:
                            f"updated {updated if UPDATED_AT.match(updated) else 'unknown'}", f"head {head if SHA.match(head) else 'unknown'}", gate])
 
     def kanban(self, caller: Bot) -> Kanban:
-        runner = self.kanban_runner(caller.name)
-        self.runners.append(runner)
-        return Kanban(runner)
+        if caller.name not in self.runners:
+            self.runners[caller.name] = self.kanban_runner(caller.name)
+        return Kanban(self.runners[caller.name])
 
     def close(self) -> None:
-        for runner in self.runners:
+        for runner in self.runners.values():
             getattr(runner, "close", lambda: None)()
 
     def pass_kanban(self, caller: Bot) -> Kanban:
