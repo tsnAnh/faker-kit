@@ -21,7 +21,7 @@ ONCE = {
     "faker-mode rule": ("Faker-mode rule:",),
     "coding rule": ("Reuse before build:",),
 }
-PHRASES = (*(phrase for phrases in ONCE.values() for phrase in phrases), "Unit: <unit-id>")
+PHRASES = (*(phrase for phrases in ONCE.values() for phrase in phrases), "Whatever the brief says, the pull request body's first line is `Unit: ")
 
 
 def filled_template() -> str:
@@ -87,16 +87,18 @@ def notice_steps(run: Run) -> None:
     long_text = LONG_BRIEF + "\n" + "x" * 200
     short_text = filled_template()
     shown, _ = preview(run, "notice-long.md", long_text)
-    quiet, _ = preview(run, "notice-short.md", short_text)
+    quiet, _ = preview(run, "fix-issue-7.md", short_text)
     calls = claude_calls(run)
     code, out, err = run.kit("launch", "--brief-file", str(run.brief("notice-long-real.md", long_text)))
     launched = json.loads(out) if code == 0 else {}
-    code_short, out_short, _ = run.kit("launch", "--brief-file", str(run.brief("notice-short-real.md", short_text)))
+    code_short, out_short, _ = run.kit("launch", "--brief-file", str(run.brief("fix-issue-7.md", short_text)))
     notice = re.compile(r"brief is (\d+) chars; the usual brief is under 3,000: cut recited rules and hypotheses")
-    found = notice.fullmatch(str(shown.get("notice", "")))
+    found = notice.match(str(shown.get("notice", "")))
     run.step("prompt size: a brief over 6,000 characters prints the notice in --check and in launch, keeps ok true, and still starts the session",
-             found is not None and int(found.group(1)) == len(long_text.strip()) > 6000 and shown.get("ok") is True and code == 0 and notice.fullmatch(str(launched.get("notice", ""))) is not None
+             found is not None and int(found.group(1)) == len(long_text.strip()) > 6000 and shown.get("ok") is True and code == 0 and notice.match(str(launched.get("notice", ""))) is not None
              and claude_calls(run) == calls + 2, err.strip() or str(shown.get("notice")))
+    run.step("prompt size: a brief that names another unit id than its file name gets a notice naming both, and the prompt gives the file's id for the pull request body",
+             "names unit id orders-csv-export, but this session's unit id is notice-long-real" in str(launched.get("notice")), str(launched.get("notice")))
     run.step("prompt size: a short brief prints no notice in --check or in launch", "notice" not in quiet and code_short == 0 and "notice" not in json.loads(out_short), str(quiet.get("notice")))
 
 

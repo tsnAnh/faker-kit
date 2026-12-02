@@ -1,9 +1,9 @@
 {
-  "fixed_footers_chars": 1350,
+  "fixed_footers_chars": 1460,
   "sample_repo": "acme/shop",
   "components": {
     "andon": 430,
-    "closing summary": 550,
+    "closing summary": 660,
     "CI": 165,
     "faker-mode rule": 105,
     "coding rule": 140
