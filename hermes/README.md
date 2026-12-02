@@ -111,7 +111,7 @@ A bot's own turns run on the provider and model in its Hermes profile (`model.pr
 | Nothing | Nothing. The profile keeps the provider and model it has |
 | `--model M` alone, or `model` alone in the machine config | `model.default` only, as before |
 | `--provider P --model M`, or `provider` and `model` in the machine config | `model.provider` and `model.default`, and removes `model.base_url` and `model.api_mode` so no stale endpoint is left |
-| `--claude-subscription`, or `claude_subscription: true` | Hermes's [Claude Subscription DirectSDK](https://hermes-agent.nousresearch.com/docs/plugins/claude-subscription-directsdk) provider plugin and its provider, `model.default` (`sonnet` unless `--model` names another), and removes `model.base_url` and `model.api_mode`. Each turn runs through the Claude Code CLI logged in on this machine |
+| `--claude-subscription`, or `claude_subscription: true` | Hermes's [Claude Subscription DirectSDK](https://hermes-agent.nousresearch.com/docs/plugins/claude-subscription-directsdk) provider plugin and its provider, `model.default` (the model `--model` names, else the one a profile already on this provider has, else `sonnet`), and removes `model.base_url` and `model.api_mode`. Each turn runs through the Claude Code CLI logged in on this machine |
 
 The flags apply to the bot the command sets up: the bootstrap bot for `install` (with `--bootstrap-bot`), the project bot for `add-project`. In the machine config they are `bootstrap_provider` and `bootstrap_model`, `chief.provider` and `chief.model`, and `provider` and `model` on each project. A `--provider` or `--model` on `install` replaces the bootstrap pair from the machine config as a whole.
 

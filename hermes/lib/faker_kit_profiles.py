@@ -192,8 +192,9 @@ class Profiles:
             hermes("-p", bot, "plugins", "install", SUBSCRIPTION_PLUGIN)
         if not self.subscription_enabled(home):
             hermes("-p", bot, "plugins", "enable", SUBSCRIPTION_PROVIDER, "--no-allow-tool-override")
+        chosen = value_at(mapping(home / "config.yaml"), ("model", "default")) if self.subscription_in_use(bot) else None
         config_set(self.root, bot, ("model", "provider"), SUBSCRIPTION_PROVIDER)
-        config_set(self.root, bot, ("model", "default"), model or SUBSCRIPTION_DEFAULT_MODEL)
+        config_set(self.root, bot, ("model", "default"), model or (str(chosen) if chosen else SUBSCRIPTION_DEFAULT_MODEL))
         self.unset_endpoint(bot, home)
         self.record_config_dir(home, config_dir)
         if config_dir:
