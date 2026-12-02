@@ -40,13 +40,6 @@ def card_check(told: set[str]) -> tuple[str | None, list[object], set[str]]:
     return f"faker-kit loop check: {len(fresh)} new card(s) need action{partial}, first: {fresh[0].get('line')}; run faker-kit loop check for every fix line", findings, kept
 
 
-def probe_flagged() -> None:
-    try:
-        subprocess.run([gate.WRAPPER, "session", "probe", "--due"], env=gate.child_env(), capture_output=True, text=True, timeout=gate.TIMEOUT_SECONDS, check=False)
-    except (OSError, subprocess.SubprocessError):
-        return
-
-
 def read_told(kind: str = "settle") -> set[str]:
     return gate.read_told(JOB, kind)
 
@@ -265,7 +258,6 @@ def main() -> None:
     lines = gate.untold_notices(JOB, gate.labeled_lines(gate.collapse(gate.status_lines())), time.time())
     news = f"faker-kit issues lists {len(issues)} issue(s) to handle" if issues else None
     undelivered = chief_news.deliver(lines, time.time())
-    probe_flagged()
     told_cards = read_told("cards")
     cards, findings, kept_cards = card_check(told_cards)
     if kept_cards != told_cards:

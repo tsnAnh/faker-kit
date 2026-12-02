@@ -41,7 +41,7 @@ def closing_summary_after_head(pull: dict, comments: list[dict], machine_login: 
 
 
 def unit_hold(pull: dict, repo: str, project: str, bot: str, cards: dict[str, Card], kanban: Kanban) -> tuple[str | None, Card | None]:
-    if from_fork(pull, repo):
+    if from_fork(pull):
         return "comes from a fork", None
     unit = unit_of(pull)
     if unit is None:

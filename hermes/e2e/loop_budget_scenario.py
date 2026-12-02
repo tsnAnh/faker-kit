@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import time
 from collections import Counter
@@ -133,10 +134,10 @@ def loop_budget_scenario(run: Run) -> None:
 
     one = one_pass(BOT, "reconcile")
     first = one["out"]
-    run.step(f"reconcile on {cards} cards at {CALL_SECONDS}s a call: the first pass stops at its wall budget with exit 0, says partial, lists the cards it did not reach, and keeps what it settled "
-             f"({one['line']})",
-             one["code"] == 0 and first["partial"] is True and 0 < first["reached"] < first["candidates"] and first["unreached"] and one["seconds"] <= 30
-             and first["set_merged"] == len(settled()) > 0 and settled() <= landed, one["line"])
+    run.step(f"reconcile on {cards} cards at {CALL_SECONDS}s a call: the first pass settles every unit whose pull request merged even past its wall budget, then stops at the budget with exit 0, "
+             f"says partial and lists the cards it did not reach ({one['line']})",
+             one["code"] == 0 and first["partial"] is True and 0 < first["reached"] < first["candidates"] and first["unreached"] and one["seconds"] <= 35
+             and first["set_merged"] == len(settled()) == MERGED_UNITS and settled() == landed, one["line"])
     first_wave = settled()
     checkpoint = run.team / "passes" / BOT / "reconcile.json"
     marks = json.loads(checkpoint.read_text())
@@ -152,8 +153,8 @@ def loop_budget_scenario(run: Run) -> None:
     run.step("the next pass resumes from the resume marker: the cards the first pass did not reach are read first, in order, before any card it already reached",
              second["code"] == 0 and head == [i for i in first["unreached"] if i in listed][: len(head)] and not reached_first & set(head),
              f"{len(head)} cards read first, {len(reached_first & set(head))} of them reached by the first pass")
-    run.step("the next pass never touches a card the first pass merged, and settles more of the board inside its own budget",
-             not touched and second["out"]["set_merged"] > 0 and second["seconds"] <= 30, f"{touched} {second['line']}")
+    run.step("the next pass never touches a card the first pass merged, and reads more of the board inside its own budget",
+             not touched and second["out"]["set_merged"] == 0 and second["out"]["reached"] > 0 and second["seconds"] <= 30, f"{touched} {second['line']}")
     rest: list[dict] = []
     while len(rest) < 4:
         rest.append(one_pass(BOT, "reconcile"))
@@ -260,3 +261,30 @@ def loop_budget_scenario(run: Run) -> None:
     left = [name for name in shipped if "State: merged" not in str(tasks[ids[name]].get("body") or "")]
     run.step("a running unit card whose Unit-line pull request merged and carries no recorded PRs leaves in-progress within three bounded reconcile passes: six shipped units, none left in progress",
              all(p["code"] == 0 and p["seconds"] <= 30 for p in sweeps) and not left and len(sweeps) <= 3, f"left in progress: {left}; {len(sweeps)} passes; {sweeps[-1]['line']}")
+
+    watchers = [f"watch-{i}" for i in range(13)]
+    late = [f"late-{i}" for i in range(5)]
+    landing = []
+    for name in watchers:
+        board.add_card(f"faker-kit:{PROJECT}:{name}", name, unit_body(name) + "\nRun: 90 session session_01E2Ewatch", status="running")
+    for index, name in enumerate(late):
+        number = 9000 + index
+        landing.append({**run.pull(number, head_of(number)), "body": f"Unit: {name}\n\nChange for {name}", "state": "closed", "merged_at": "2026-10-10T00:00:00Z",
+                        "merge_commit_sha": commit_of(number)})
+        board.add_card(f"faker-kit:{PROJECT}:{name}", name, unit_body(name) + "\nRun: 90 session session_01E2Ewatch", status="running")
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(run.clock))
+    run.update_gh(lambda state: (state["pulls"].extend(landing), state.setdefault("commit_dates", {}).update({p["head"]: stamp for p in landing})))
+
+    def gate_kill(args: list[str], input: str | None = None) -> str:
+        if any("matching-refs" in a for a in args):
+            raise TimeoutError("the gate's timeout killed the pass while it watched sessions")
+        return meter.gh(args, input)
+
+    meter.reset()
+    result: tuple[int, str, str] = (0, "", "")
+    with contextlib.suppress(TimeoutError):
+        result = run.kit("loop", "reconcile", bot=BOT, wiring={**meter.wiring(), "run": gate_kill}, env=tiny)
+    done_late = {name for name in late if "State: merged" in str(board.by_key()[f"faker-kit:{PROJECT}:{name}"]["body"])}
+    run.step(f"reconcile on {len(board.state()['tasks'])} cards with {len(watchers)} watched sessions, a session watch that never returns and a spent budget still settles "
+             f"all {len(late)} units whose pull request merged (more than the {MIN_CARDS} cards a spent budget reads), because the merged ones settle before the watch starts",
+             done_late == set(late) and len(late) > MIN_CARDS, f"{sorted(done_late)} {result[0]} {result[1][:200]} {result[2][:300]}")

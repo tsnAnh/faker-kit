@@ -275,7 +275,7 @@ def check(kanban: Kanban, role: str, project: str | None, open_units: dict[tuple
             flag = flag_of(fields, stamp_time(steered_at(card.header)), now, bool(live and live.get("pr"))) if live else None
             if flag is not None:
                 session = session_label(card.header)
-                said = f"{saw_text(flag, str(session), fields)}; finished: {fields['Finished']}; output: {compact_output(fields)}" if fields.get("Finished") else saw_text(flag, str(session), fields)
+                said = f"{saw_text(flag, str(session))}; finished: {fields['Finished']}; output: {compact_output(fields)}" if fields.get("Finished") else saw_text(flag, str(session))
                 report(flag.cls, card, subject, said, as_bot(card, fix_text(flag, card.slug, str(session), steered(card.header), bool(fields.get("PRs")) or bool(live and live.get("pr"))), role),
                        extra={"unit": card.slug, "session": str(session), "wake_key": f"{card.slug}|{session}|{flag.cls}", "daily": flag.cls != "finished_no_output"})
             draft = live.get("pr") if live else None

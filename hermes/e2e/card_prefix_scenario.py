@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from kanban_scenario import CHIEF, Board, json_of, lines
-from repo_rename_scenario import repo_rename_steps
+from repo_rename_scenario import repo_rename_steps, settle_after_rename_steps, settle_without_unit_line_steps
 
 if TYPE_CHECKING:
     from run_dispatch_e2e import Run
@@ -127,3 +127,5 @@ def card_prefix_scenario(run: Run) -> None:
     run.step("card prefixes: after the owner repairs the file the same command works again", repaired.get("ref") == "AW-3", digest(registry.read_text()))
 
     repo_rename_steps(run, board)
+    settle_after_rename_steps(run, board)
+    settle_without_unit_line_steps(run, board)

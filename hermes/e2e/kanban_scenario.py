@@ -10,6 +10,35 @@ if TYPE_CHECKING:
     from run_dispatch_e2e import Run
 
 FAKE_KANBAN = r'''
+def kanban_batch():
+    import io, contextlib
+    global args
+    if os.environ.get("E2E_HERMES_NO_BATCH"):
+        print("hermes kanban: error: argument kanban_action: invalid choice: 'batch'", file=sys.stderr)
+        sys.exit(2)
+    requests, replies = sys.stdin, sys.stdout
+    board = args[args.index("--board") + 1] if "--board" in args else "default"
+    for line in requests:
+        request = json.loads(line)
+        args = ["kanban", "--board", board, *request["args"]]
+        with (root / "hermes-calls.log").open("a") as log:
+            log.write(json.dumps((["-p", profile] if profile != "default" else []) + args) + "\n")
+        out, err, code = io.StringIO(), io.StringIO(), 0
+        sys.stdin = io.StringIO(request["stdin"] or "")
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                kanban_main()
+        except SystemExit as stop:
+            code = stop.code or 0
+        finally:
+            sys.stdin = requests
+        if os.environ.get("E2E_BATCH_DROP_WRITE") and request["args"][0] in ("create", "link", "edit", "claim", "heartbeat", "reclaim", "evidence", "complete", "archive",
+                                                                            "block", "schedule", "unblock"):
+            os._exit(0)
+        replies.write(json.dumps({"code": code, "stdout": out.getvalue(), "stderr": err.getvalue()}) + "\n")
+        replies.flush()
+
+
 def kanban_main():
     import fcntl, os, re, sys
     state_path = root / "kanban-state.json"
@@ -162,9 +191,8 @@ def kanban_main():
         live = next((r for r in st["runs"] if r["id"] == int(found["--run-id"]) and r["task_id"] == positional[0] and r["ended_at"] is None), None)
         if live is None:
             die("cannot heartbeat: no live run")
-        if "--ttl" in found:
-            die("heartbeat: unknown option --ttl", 2)
-        live["last_heartbeat_at"], live["claim_expires"] = clock, clock + int(os.environ.get("HERMES_KANBAN_CLAIM_TTL_SECONDS", "900"))
+        window = int(found.get("--ttl") or os.environ.get("HERMES_KANBAN_CLAIM_TTL_SECONDS", "900"))
+        live["last_heartbeat_at"], live["claim_expires"] = clock, clock + window
         st.setdefault("heartbeats", []).append({"task": positional[0], "run_id": live["id"], "at": clock, "note": found.get("--note")})
     elif verb == "reclaim":
         found = task(rest[0])
@@ -341,6 +369,10 @@ class Board:
 
     def body(self, key: str) -> str:
         return str(self.by_key()[key]["body"])
+
+    def batch_starts(self) -> int:
+        log = self.run.hermes / "hermes-batch-starts.log"
+        return len(log.read_text().splitlines()) if log.exists() else 0
 
     def mutating(self) -> list[str]:
         return [verb[0] for verb in self.verbs() if verb[0] in ("create", "link", "edit", "claim", "reclaim", "evidence", "complete", "archive", "block", "schedule", "unblock")]
@@ -1039,14 +1071,15 @@ def stage_deadlock_scenario(run: Run, board: Board, chief: Callable[..., tuple[i
     folded = project("loop", "close", "bump-lint", "--as", "folded", "--reason", "merged, but its check run never finishes; the change shipped")
     after = board.by_key()[card_key("bump-lint")]
     state = board.state()
-    run.step("folded close: a unit whose pull request merged and whose check can never finish closes with loop close --as folded: the live claim is released, the card is archived, "
-             "its header says abandoned with the reason, and nothing is completed",
-             before["status"] == "running" and live_before and folded[0] == 0 and json_of(folded)["closed"] is True and after["status"] == "archived" and board.open_claims(card_key("bump-lint")) == []
-             and "State: abandoned" in lines(after) and "History: closed folded: merged, but its check run never finishes; the change shipped" in lines(after)
-             and all(c["task"] != after["id"] for c in state["completions"]), folded[1][:300] or folded[2].strip())
+    run.step("folded close: loop close of a unit whose pull request merged, in any kind, settles the card as merged and answers that it is already merged and must not be relaunched: the live "
+             "claim is released, the card is done and never archived as abandoned",
+             before["status"] == "running" and live_before and folded[0] == 0 and json_of(folded)["closed"] is False and json_of(folded)["settled"] is True
+             and json_of(folded)["answer"] == "bump-lint is already merged as #71; the card is settled, do not relaunch it" and after["status"] == "done"
+             and board.open_claims(card_key("bump-lint")) == [] and "State: abandoned" not in lines(after) and "State: merged" in lines(after)
+             and any(c["task"] == after["id"] for c in state["completions"]), folded[1][:300] or folded[2].strip())
     again = json_of(project("loop", "reconcile"))
-    run.step("folded close: a later reconcile leaves the folded card alone",
-             after["id"] not in json.dumps(again["entries"]) and board.by_key()[card_key("bump-lint")]["status"] == "archived", json.dumps(again["entries"])[:200])
+    run.step("folded close: a later reconcile leaves the settled card alone",
+             after["id"] not in json.dumps(again["entries"]) and board.by_key()[card_key("bump-lint")]["status"] == "done", json.dumps(again["entries"])[:200])
 
 
 def events_scenario(run: Run, board: Board, project: Callable[..., tuple[int, str, str]], add_pr: Callable[..., None], card_key: Callable[[str], str]) -> None:

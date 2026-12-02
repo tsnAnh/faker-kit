@@ -8,6 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from faker_kit_attempts import MergedCheck
 from faker_kit_gh import scrub
 from faker_kit_guard.t3code import SECRET_SHAPES
 from faker_kit_kanban import ACCEPTANCE_CLASSIFICATIONS, CLAIM_TTL, AlreadyDone, Card, EvidenceRow, FailedCheck, Header, Kanban, KanbanError, NewCard, Receipt
@@ -666,7 +667,8 @@ def close_target(kanban: Kanban, home: Path, role: str, project: str | None, tar
     return card
 
 
-def close_card(kanban: Kanban, home: Path, role: str, bot: str, project: str | None, repos: dict[str, str], target: int | str, reason: str | None, kind: str, now: float, dry_run: bool) -> dict:
+def close_card(kanban: Kanban, home: Path, role: str, bot: str, project: str | None, repos: dict[str, str], target: int | str, reason: str | None, kind: str, now: float, dry_run: bool,
+               merged: Callable[[Card], MergedCheck] | None = None) -> dict:
     why = clean_reason(reason)
     if kind not in CLOSE_KINDS:
         raise LoopError(f"--as must be one of {', '.join(CLOSE_KINDS)}")
@@ -687,12 +689,15 @@ def close_card(kanban: Kanban, home: Path, role: str, bot: str, project: str | N
             raise LoopError(f"card {card.id} holds text that looks like a token or key; nothing was changed")
         if card.archived or card.status == "done":
             raise LoopError(f"card {card.id} is already closed; nothing was changed")
+        found = merged(card) if merged is not None and fields.get("Kind") == "unit" else MergedCheck()
+        if found.answer is not None:
+            return found.answer
         if (fields.get("PRs") or header.lines("PR")) and kind not in ("superseded", "folded"):
             raise LoopError(f"card {card.id} records a pull request; close it with --as superseded or --as folded, or let loop reconcile settle it; nothing was changed")
         changed = header.with_fields({"State": "abandoned", "Waits-on": None, "Updated": str(float(now))}, (*header.repeated, ("History", f"closed {kind}: {why}")))
         repo = repos.get(fields.get("Project", ""))
         fresh = refresh(changed, card.title, repo)
-        out = {"card": card.id, "key": card.key, "kind": kind, "reason": why}
+        out = {"card": card.id, "key": card.key, "kind": kind, "reason": why, **({"notice": found.notice} if found.notice else {})}
         if dry_run:
             return {**out, "closed": False, "dry_run": True, "would_record": {"state": "abandoned", "text": fresh.text.split("\n", 1)[0], "closed": f"Closed ({kind}): {why}"}}
         fresh.render()

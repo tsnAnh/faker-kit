@@ -11,6 +11,7 @@ from faker_kit_gh import Refused, scrub
 from faker_kit_items import blocking
 from faker_kit_kanban import Card, Kanban, KanbanError
 from faker_kit_loop import CLOSED, DEFAULT_OUTCOME, Loop
+from faker_kit_merge import base_repo_name
 from faker_kit_merge_request import MERGED_BY_GITHUB
 from faker_kit_passes import Budget, Checkpoint, Reach, out_of_time
 from faker_kit_refusals import Refusals
@@ -89,7 +90,8 @@ class Settler:
 
 def seen_pull(raw: dict, repo: str, number: int) -> Seen:
     state, merged_at = raw.get("state"), raw.get("merged_at")
-    if raw.get("number") != number or str(raw.get("html_url") or "").lower() != f"https://github.com/{repo}/pull/{number}".lower():
+    home = base_repo_name(raw) or repo
+    if raw.get("number") != number or str(raw.get("html_url") or "").lower() != f"https://github.com/{home}/pull/{number}".lower():
         raise Unreadable(f"GitHub's answer for #{number} is not a pull request of {repo}")
     if state not in ("open", "closed") or "merged_at" not in raw or (merged_at is not None and not isinstance(merged_at, str)) or (merged_at and state != "closed"):
         raise Unreadable(f"GitHub's answer for #{number} has no usable state or merged_at")
@@ -340,15 +342,15 @@ class CardPass:
         self.kanban, self.cards, self.kind, self.repos, self.budget, self.checkpoint, self.discover = kanban, cards, kind, repos, budget, checkpoint, discover
         self.by_key = {c.key: c for c in cards if c.key}
         self.todo = checkpoint.order(candidate_cards(cards, kind, project, owner))
-        if kind == "unit" and discover is not None:
-            shipped = discover()
-            self.todo.sort(key=lambda c: (c.header.fields.get("Project", ""), c.slug) not in shipped if c.header else True)
+        shipped = discover() if kind == "unit" and discover is not None else {}
+        self.shipped = {c.id for c in self.todo if c.header and (c.header.fields.get("Project", ""), c.slug) in shipped}
+        self.todo.sort(key=lambda c: c.id not in self.shipped)
         checkpoint.keep_only(self.todo)
         self.reach = Reach(candidates=len(self.todo))
 
     def items(self) -> Iterator[Tracked]:
         for index, card in enumerate(self.todo):
-            if out_of_time(self.budget, self.reach.reached + len(self.reach.unread)):
+            if card.id not in self.shipped and out_of_time(self.budget, self.reach.reached + len(self.reach.unread)):
                 self.reach.unreached = tuple(c.id for c in self.todo[index:])
                 return
             try:

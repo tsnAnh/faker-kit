@@ -25,6 +25,8 @@ DEFAULT_MODEL = "claude-sonnet-5-5"
 MODEL_ALIASES = {DEFAULT_PROVIDER: {"sonnet": DEFAULT_MODEL, "opus": "claude-opus-5-5"}}
 READ_TOOL = "mcp__t3code__t3_thread_read"
 READ_BACK_BYTES = 1_000_000
+REPRINTED_NOTE = "this unit's T3 call was printed before and has not been made yet: this is the same call again, not a second launch; make it once"
+REPLACED_NOTE = "this unit had an earlier T3 call that was not made; it is replaced by this one, so make only this call"
 SEEDED_PROJECTS = {
     "titoniumlab/titox-mobile-sdk": "03f86665-683a-41b2-9982-f56069044a53",
 }
@@ -117,6 +119,16 @@ def shown(value: object) -> str:
     return value if isinstance(value, str) and SLUG.match(value) else "not a model name"
 
 
+def unused_launch(home: Path, bot: str, unit: str, now: float) -> bool:
+    for path in launches_dir(home, bot).glob("*.json"):
+        record = read_record(path)
+        created = record.get("created") if record else None
+        if (record and record.get("unit") == unit and record.get("used") is False and isinstance(created, (int, float)) and not isinstance(created, bool)
+                and 0 <= now - created < LAUNCH_TTL_SECONDS):
+            return True
+    return False
+
+
 def prepared_selection(home: Path, bot: str, unit: str) -> dict[str, object]:
     newest: tuple[float, dict[str, object]] | None = None
     for path in launches_dir(home, bot).glob("*.json"):
@@ -171,7 +183,7 @@ class T3CodeLauncher:
         args["modelSelection"] = {"instanceId": provider, "model": model}
         return args
 
-    def record(self, repo: str, digest: str, prepared: dict[str, object]) -> None:
+    def record(self, repo: str, digest: str, prepared: dict[str, object]) -> str | None:
         now = self.now()
         directory = launches_dir(self.home, self.bot)
         try:
@@ -180,21 +192,33 @@ class T3CodeLauncher:
             directory.chmod(0o700)
             with locked(directory):
                 self.prune(directory, now)
-                self.refuse_second(directory, now)
+                kept, dropped = self.drop_unused(directory, now, record_path(self.home, self.bot, digest), prepared)
+                if kept:
+                    return REPRINTED_NOTE
                 write_private(record_path(self.home, self.bot, digest), {
                     "version": RECORD_VERSION, "prompt_sha256": digest, "bot": self.bot, "repo": repo, "unit": self.unit, "created": now,
                     "used": False, "project_is_path": self.settings.project_is_path, "call": prepared,
                 })
+                return REPLACED_NOTE if dropped else None
         except OSError as err:
             raise Refused(f"could not record the prepared launch ({err.__class__.__name__}); nothing starts") from None
 
-    def refuse_second(self, directory: Path, now: float) -> None:
+    def drop_unused(self, directory: Path, now: float, keep: Path, prepared: dict[str, object]) -> tuple[bool, int]:
+        kept, dropped = False, 0
         for entry in directory.glob("*.json"):
             record = read_record(entry)
             created = record.get("created") if record else None
-            if record and record.get("unit") == self.unit and isinstance(created, (int, float)) and not isinstance(created, bool) and 0 <= now - created < LAUNCH_TTL_SECONDS:
-                raise Refused(f"unit {self.unit} already has a T3 launch prepared {int(now - created)}s ago, so no second call was printed; "
-                              f"read it with faker-kit session summary {self.unit}, or run the launch again once {LAUNCH_TTL_SECONDS // 60} minutes have passed")
+            if not record or record.get("unit") != self.unit or not isinstance(created, (int, float)) or isinstance(created, bool) or not 0 <= now - created < LAUNCH_TTL_SECONDS:
+                continue
+            if record.get("used") is not False:
+                raise Refused(f"unit {self.unit} already used its prepared T3 launch {int(now - created)}s ago, so no second call was printed; "
+                              f"read the thread with faker-kit session summary {self.unit}, or run the launch again once {LAUNCH_TTL_SECONDS // 60} minutes have passed")
+            if entry == keep and record.get("call") == prepared:
+                kept = True
+            else:
+                entry.unlink()
+                dropped += 1
+        return kept, dropped
 
     @staticmethod
     def prune(directory: Path, now: float) -> None:
@@ -208,7 +232,8 @@ class T3CodeLauncher:
     def start(self, repo: str, prompt: str, _workdir: Path, model: str | None, effort: str | None, /) -> LaunchResult:
         selection, notes = requested_selection(self.settings, model, effort)
         prepared = self.prepared_args(selection)
-        self.record(repo, message_digest(prompt), prepared)
+        again = self.record(repo, message_digest(prompt), prepared)
+        notes = [*notes, *([again] if again else [])]
         fields: dict[str, object] = {"unit": self.unit, "call": {"tool": LAUNCH_TOOL, "args": {**prepared, "message": prompt}}}
         if self.settings.project_is_path:
             fields["resolve_project"] = {
