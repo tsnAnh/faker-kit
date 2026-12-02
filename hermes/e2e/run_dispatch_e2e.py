@@ -593,6 +593,7 @@ elif args[:1] == ["cron"]:
         if args[1] == "edit":
             job["schedule"] = option("--schedule") or job["schedule"]
             job["prompt"] = option("--prompt") or job["prompt"]
+            job["name"] = option("--name") or job["name"]
             if "--script" in args:
                 job["script"] = option("--script") or None
             if "--deliver" in args:

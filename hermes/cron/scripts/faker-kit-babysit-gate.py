@@ -7,6 +7,7 @@ import faker_kit_gate_news as chief_news
 
 KIT_OWNED = True
 JOB = "faker-kit-babysit"
+BOARD_UNREAD = "board-unread"
 
 
 def listed_issues() -> list[object]:
@@ -18,7 +19,7 @@ def listed_issues() -> list[object]:
     return issues
 
 
-def card_check() -> tuple[str | None, list[object]]:
+def card_check(told: set[str]) -> tuple[str | None, list[object], set[str]]:
     try:
         done = subprocess.run([gate.WRAPPER, "loop", "check"], env=gate.child_env(), capture_output=True, text=True, timeout=gate.TIMEOUT_SECONDS, check=False)
         report = json.loads(done.stdout) if done.returncode in (0, 4) else None
@@ -26,13 +27,17 @@ def card_check() -> tuple[str | None, list[object]]:
         report = None
     findings = report.get("findings") if isinstance(report, dict) else None
     if not isinstance(findings, list):
-        return "faker-kit loop check could not read the board this tick; run faker-kit loop check", []
+        unread = "faker-kit loop check could not read the board this tick; run faker-kit loop check"
+        return None if BOARD_UNREAD in told else unread, [], told | {BOARD_UNREAD}
     wrong = [f for f in findings if isinstance(f, dict) and f.get("needs_action") and f.get("class") not in gate.LIVENESS_CLASSES]
-    if not wrong:
-        return None, findings
+    current = {gate.digest_of(str(f.get("line"))): f for f in wrong}
+    kept = (told - {BOARD_UNREAD} if report.get("partial") is True else set()) | set(current)
+    fresh = [f for key, f in current.items() if key not in told]
+    if not fresh:
+        return None, findings, kept
     unreached = report.get("unreached")
     partial = f" (partial pass, {len(unreached)} card(s) not reached yet)" if report.get("partial") is True and isinstance(unreached, list) else ""
-    return f"faker-kit loop check: {len(wrong)} card(s) need action{partial}, first: {wrong[0].get('line')}; run faker-kit loop check for every fix line", findings
+    return f"faker-kit loop check: {len(fresh)} new card(s) need action{partial}, first: {fresh[0].get('line')}; run faker-kit loop check for every fix line", findings, kept
 
 
 def probe_flagged() -> None:
@@ -248,7 +253,10 @@ def main() -> None:
     news = f"faker-kit issues lists {len(issues)} issue(s) to handle" if issues else None
     undelivered = chief_news.deliver(lines, time.time())
     probe_flagged()
-    cards, findings = card_check()
+    told_cards = read_told("cards")
+    cards, findings, kept_cards = card_check(told_cards)
+    if kept_cards != told_cards:
+        write_told(kept_cards, "cards")
     ready = f"faker-kit pickup: {len(fresh_picks)} ready unit card(s) to pick up" if fresh_picks else None
     news = (news or undelivered or cards or (fresh_requests[0] if fresh_requests else None) or (refusals[0] if refusals else None) or (fresh_ready[0] if fresh_ready else None)
             or (conflicts[0] if conflicts else None) or (ci[0] if ci else None) or (fresh_items[0] if fresh_items else None) or (fresh_summaries[0] if fresh_summaries else None) or ready)

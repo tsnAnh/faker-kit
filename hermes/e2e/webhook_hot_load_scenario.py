@@ -208,7 +208,7 @@ def hot_load_scenario(run: Run, machine_yaml: str) -> None:
              and added["events"] == dict.fromkeys([*PR_EVENTS, "issues"], "delivered")
              and len(probe_hits) >= len(PR_EVENTS) + 2 and all(r in (200, 202) for _, r in probe_hits), json.dumps(added["events"])[:300])
 
-    fields = {"events", "secret", "profile", "cron_job", "deliver", "prompt", "filters", "managed_by"}
+    fields = {"events", "secret", "profile", "cron_job", "deliver", "prompt", "filters", "coalesce", "managed_by"}
     run.step("the subscriptions file is mode 0600 valid JSON with one entry per route carrying the reader's fields, the literal secret and the kit's marker; config.yaml holds no route and no secret",
              stat.S_IMODE(store.stat().st_mode) == 0o600 and sorted(stored) == sorted(names) and all(set(entry) == fields for entry in stored.values())
              and all(entry["secret"] == secret and entry["profile"] == "crm-bot" and entry["cron_job"] == "faker-kit-babysit" and entry["deliver"] == "log" for entry in stored.values())
@@ -417,6 +417,17 @@ def layers_scenario(run: Run, machine_yaml: str, agent_turn: dict[str, str], boo
     later = calls_of(run)[again:]
     run.step("a second add-project after the reduction removes nothing and reports no duplicates",
              code == 0 and "jobs_duplicates_removed" not in settled and not any("remove" in call for call in later), json.dumps(settled.get("jobs_duplicates_removed")))
+
+    kept = json.loads(jobs_file.read_text())
+    renamed = [{**job, "name": "Babysit this project"} if job["name"] == "faker-kit-babysit" else job for job in kept]
+    stray = {**next(job for job in renamed if job["name"] == "Babysit this project"), "id": "stray-1"}
+    jobs_file.write_text(json.dumps([stray, *renamed], sort_keys=True))
+    code, adopted, err = run_add(fresh, bootstrap, agent_turn)
+    healed = [job for job in json.loads(jobs_file.read_text()) if job.get("script") == "faker-kit-babysit-gate.py"]
+    run.step("copies of the babysit job that Hermes stored under a title of its own are recognized by the kit's gate script: one is renamed back, the rest are removed, none is created",
+             code == 0 and [job["name"] for job in healed] == ["faker-kit-babysit"] and healed[0]["id"] in {job["id"] for job in [stray, *kept]}
+             and adopted["jobs_duplicates_removed"] == ["faker-kit-babysit"],
+             json.dumps([[(j["id"], j["name"]) for j in healed], adopted.get("jobs_duplicates_removed"), err[-200:]]))
 
     fired = len(fresh.fired)
     closed = {"action": "closed", "pull_request": {"number": 5, "merged": True}, "repository": {"full_name": "acme/crm"}}
