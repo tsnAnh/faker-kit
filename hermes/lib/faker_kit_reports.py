@@ -33,6 +33,8 @@ STATES = (WORKING, IDLE, BLOCKED, DONE, FAILED)
 WAKING = (BLOCKED, DONE, FAILED)
 FINISHED = (DONE, FAILED)
 UNIT = re.compile(r"\A[a-z0-9][a-z0-9-]{0,63}\Z")
+VERIFY_SUFFIX = "-verify"
+VERIFY_TOTAL_SECONDS = 90 * 60
 NONCE = re.compile(r"\A[0-9a-f]{16}\Z")
 KEY = re.compile(r"\A[0-9a-f]{32}\Z")
 NEVER_STARTED_SECONDS = 20 * 60
@@ -54,6 +56,12 @@ REMOVED = "[removed]"
 
 class ReportRefused(Exception):
     pass
+
+
+def reserved_refusal(unit: str) -> str | None:
+    if unit.endswith(VERIFY_SUFFIX):
+        return f"a unit id may not end in {VERIFY_SUFFIX}: the kit names the verification session of a pull request that way; pick another id"
+    return None
 
 
 @dataclass(frozen=True)
@@ -97,6 +105,8 @@ class Report:
     explicit_at: float | None
     answering: float | None
     answered: float | None
+    pr: int | None = None
+    head: str = ""
 
     @property
     def reported(self) -> bool:
@@ -156,16 +166,17 @@ def read_report(path: Path) -> Report | None:
     if not isinstance(unit, str) or not UNIT.match(unit) or not isinstance(nonce, str) or not NONCE.match(nonce) or launched is None or at is None or not isinstance(state, str):
         return None
     explicit = data.get("explicit_state")
-    session = data.get("session")
+    session, bound = data.get("session"), data.get("pr")
     return Report(unit, nonce, launched, session if isinstance(session, str) else None, state, text_of(data.get("note")), at,
                   explicit if isinstance(explicit, str) else None, text_of(data.get("explicit_note")), number(data.get("explicit_at")),
-                  number(data.get("answering")), number(data.get("answered")))
+                  number(data.get("answering")), number(data.get("answered")), bound if isinstance(bound, int) and not isinstance(bound, bool) else None,
+                  text_of(data.get("head")))
 
 
 def fields_of(report: Report) -> dict[str, object]:
     return {"version": VERSION, "unit": report.unit, "nonce": report.nonce, "launched": report.launched, "session": report.session, "state": report.state, "note": report.note,
             "at": report.at, "explicit_state": report.explicit_state, "explicit_note": report.explicit_note, "explicit_at": report.explicit_at,
-            "answering": report.answering, "answered": report.answered}
+            "answering": report.answering, "answered": report.answered, "pr": report.pr, "head": report.head}
 
 
 def parse_report(raw: bytes, known: tuple[str, ...] = ()) -> Fields:
@@ -228,11 +239,11 @@ class SessionReports:
                 temp.unlink()
             raise
 
-    def launch(self, unit: str, nonce: str) -> Report | None:
+    def launch(self, unit: str, nonce: str, pr: int | None = None, head: str = "") -> Report | None:
         with self.locked():
             before = self.read(unit)
             now = self.now()
-            self.write(Report(unit, nonce, now, None, LAUNCHED, "", now, None, "", None, None, None))
+            self.write(Report(unit, nonce, now, None, LAUNCHED, "", now, None, "", None, None, None, pr, head))
             return before
 
     def restore(self, unit: str, before: Report | None) -> None:
@@ -299,6 +310,8 @@ def crossings(reports: list[Report], now: float) -> dict[str, str]:
     found: dict[str, str] = {}
     for report in reports:
         effective = report.effective
+        if report.unit.endswith(VERIFY_SUFFIX) and (effective is None or effective[0] in (WORKING, IDLE)) and now - report.launched >= VERIFY_TOTAL_SECONDS:
+            found[f"{report.unit}|{report.nonce}|total"] = report.unit
         if effective is None:
             if now - report.launched >= NEVER_STARTED_SECONDS:
                 found[f"{report.unit}|{report.nonce}|never"] = report.unit

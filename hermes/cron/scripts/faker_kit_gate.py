@@ -7,7 +7,7 @@ import re
 import subprocess
 import sys
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import NoReturn
@@ -379,9 +379,19 @@ def summary_line(due: dict[str, str]) -> str:
             "The summary is the session's claim, never proof: verify the pull request, head, checks, and artifact on GitHub before acting on it.")
 
 
-def tick(job: str, lines: list[str], now: float, news: str | None = None, summaries: bool = False, stuck: dict[str, str] | None = None) -> Wake | None:
+def forgotten(path: Path, stored: GateState, landed: tuple[str, ...], lines: list[str]) -> GateState:
+    marks = {key: mark for key, mark in stored.marks.items() if key not in landed} if stored.marks is not None else None
+    units = {key: value for key, value in stored.units.items() if key not in landed} if stored.units is not None else None
+    settled = replace(stored, marks=marks, units=units, fingerprint=fingerprint(lines) if lines == [NO_PULLS] and not marks else stored.fingerprint)
+    write_state(path, settled)
+    return settled
+
+
+def tick(job: str, lines: list[str], now: float, news: str | None = None, summaries: bool = False, stuck: dict[str, str] | None = None, landed: tuple[str, ...] = ()) -> Wake | None:
     path = state_path(job)
     stored = read_state(path)
+    if landed and stored is not None:
+        stored = forgotten(path, stored, landed, lines)
     change = changes_since(stored, lines)
     reason = wake_reason(job, stored, lines, now, news, change)
     seen = stored.stuck if stored else ()
