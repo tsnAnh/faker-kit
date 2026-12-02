@@ -20,7 +20,9 @@ from pathlib import Path
 
 from faker_kit_claude_cli import claude_command
 from faker_kit_env import CLAUDE_CONFIG_DIR
-from faker_kit_gh import Refused
+from faker_kit_gh import TOKEN_SHAPES, Refused
+from faker_kit_guard.t3code import SECRET_SHAPES
+from faker_kit_incidents import redact
 
 SESSION = re.compile(r"https://claude\.ai/code/[A-Za-z0-9_-]+|\b(?:session|cse)_[A-Za-z0-9]{6,}\b")
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[PX^_][^\x1b]*\x1b\\|\x1b[ -/]*[0-~]")
@@ -28,7 +30,10 @@ SESSION_ID = re.compile(r"https://claude\.ai/code/[A-Za-z0-9_-]+|(?:session|cse)
 STEER_SECONDS = 120
 PROBE_SECONDS = 120
 PROBE_PROMPT = "Output a plain-text summary of this entire session history."
-PROBE_BUDGET_USD = "0.25"
+PROBE_BUDGET_USD = 1.50
+PROBE_BUDGET_CAP_USD = 3.00
+PROBE_BUDGET_ERROR = "Exceeded USD budget"
+PROBE_REASON_CHARS = 160
 PROBE_TOOLS_DENIED = ("Bash", "Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch", "Agent", "Task")
 PROBE_FLAGS = ("--tools", "--disallowedTools", "--permission-mode", "--strict-mcp-config", "--disable-slash-commands", "--setting-sources", "--no-session-persistence", "--max-budget-usd")
 PROBE_ENV_KEEP = ("PATH", "LANG")
@@ -143,9 +148,9 @@ def probe_env(home: Path) -> dict[str, str]:
     return {**kept, "HOME": str(home), "TMPDIR": str(home), CLAUDE_CONFIG_DIR: config}
 
 
-def probe_command(claude: str, session: str) -> list[str]:
+def probe_command(claude: str, session: str, budget: float = PROBE_BUDGET_USD) -> list[str]:
     return [claude, "--teleport", session.rsplit("/", 1)[-1], "--tools", "", "--disallowedTools", *PROBE_TOOLS_DENIED, "--permission-mode", "plan", "--strict-mcp-config",
-            "--disable-slash-commands", "--setting-sources", "", "--no-session-persistence", "--max-budget-usd", PROBE_BUDGET_USD, "-p", PROBE_PROMPT]
+            "--disable-slash-commands", "--setting-sources", "", "--no-session-persistence", "--max-budget-usd", f"{budget:g}", "-p", PROBE_PROMPT]
 
 
 def reap(proc: subprocess.Popen[bytes], timeout: float | None = None) -> None:
@@ -298,7 +303,12 @@ class Cloud:
             if lacking:
                 raise CloudError(f"the installed claude does not list {', '.join(lacking)}, and the probe never runs without its restrictions")
             self.run_gh(["repo", "clone", repo, str(clone), "--", "--depth", "1", "--quiet"])
-            done = subprocess.run(probe_command(claude, session), cwd=clone, capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL, timeout=self.probe_seconds)
+            budget = PROBE_BUDGET_USD
+            while True:
+                done = subprocess.run(probe_command(claude, session, budget), cwd=clone, capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL, timeout=self.probe_seconds)
+                if done.returncode == 0 or PROBE_BUDGET_ERROR not in done.stdout + done.stderr or budget >= PROBE_BUDGET_CAP_USD:
+                    break
+                budget = min(budget * 2, PROBE_BUDGET_CAP_USD)
         except subprocess.TimeoutExpired:
             raise CloudError(f"claude did not answer within {self.probe_seconds:g} s") from None
         except (OSError, Refused):
@@ -306,7 +316,8 @@ class Cloud:
         finally:
             shutil.rmtree(folder, ignore_errors=True)
         if done.returncode != 0:
-            raise CloudError(f"claude exited {done.returncode}")
+            reason = next((line.strip() for line in redact(redact(done.stdout + "\n" + done.stderr, (), SECRET_SHAPES), (), TOKEN_SHAPES).splitlines() if line.strip()), "")
+            raise CloudError(reason[:PROBE_REASON_CHARS] or f"claude exited {done.returncode}")
         if not done.stdout.strip():
             raise CloudError("claude printed no text")
         return done.stdout

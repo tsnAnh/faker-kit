@@ -66,6 +66,10 @@ elif args[:1] == ["--teleport"]:
         time.sleep(30)
     if mode == "fail":
         sys.exit(3)
+    spend = float(args[args.index("--max-budget-usd") + 1])
+    if mode == "budget" or (mode == "budget-once" and spend < 3):
+        print("Error: Exceeded USD budget (" + format(spend, "g") + ")")
+        sys.exit(1)
     sys.stdout.write({text!r})
 else:
     sys.exit(2)
@@ -292,7 +296,7 @@ def liveness_steps(run: Run, board: Board) -> None:
         return argv[argv.index(flag) + 1:] if flag in argv else ["<missing>"]
 
     run.step("session probe 4: the real subprocess call runs with no tools, a read-only permission mode, no MCP servers, no skills, no settings or hooks, no session file and a spend cap",
-             after("--tools")[0] == "" and after("--permission-mode")[0] == "plan" and after("--setting-sources")[0] == "" and float(after("--max-budget-usd")[0]) <= 0.5
+             after("--tools")[0] == "" and after("--permission-mode")[0] == "plan" and after("--setting-sources")[0] == "" and float(after("--max-budget-usd")[0]) == 1.5
              and {"--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence"} <= set(argv) and {"Bash", "Edit", "Write", "WebFetch"} <= set(after("--disallowedTools")[:8])
              and not {"--dangerously-skip-permissions", "--allow-dangerously-skip-permissions"} & set(argv), json.dumps(argv)[:400])
     run.step("session probe 4: the child gets only PATH, LANG, a scratch HOME and TMPDIR and the kit's login folder, no token, key or secret, and runs in the throwaway clone, deleted afterwards",
@@ -332,6 +336,19 @@ def liveness_steps(run: Run, board: Board) -> None:
              and slow["probed"][0]["probed"] is False and broke["probed"][0]["probed"] is False and list(scratch.glob("probe-*")) == [] and field("lv-probe-slow", "Finished") == ""
              and classes("lv-probe-slow") == ["no_push"] and probed_items("lv-probe-slow") == []
              and probed_items("lv-probe-fail") == [], f"{field('lv-probe-slow', 'Probe-note')} {field('lv-probe-fail', 'Probe-note')}")
+
+    add("lv-probe-budget", 5, first)
+    add("lv-probe-retry", 5, first)
+    tries = len(record.read_text().splitlines())
+    json_of(project("session", "probe", "lv-probe-budget", env=stub("budget")))
+    spent = [json.loads(line)["argv"] for line in record.read_text().splitlines()[tries:]]
+    tries = len(record.read_text().splitlines())
+    retried = json_of(project("session", "probe", "lv-probe-retry", env=stub("budget-once")))
+    again = [json.loads(line)["argv"] for line in record.read_text().splitlines()[tries:]]
+    run.step("session probe 5: a failed probe's first output line reaches the card, and a budget failure is retried once at double the budget, capped at 3.00",
+             field("lv-probe-budget", "Probe-note") == "probe unavailable: Error: Exceeded USD budget (3)" and [a[a.index("--max-budget-usd") + 1] for a in spent] == ["1.5", "3"]
+             and [a[a.index("--max-budget-usd") + 1] for a in again] == ["1.5", "3"] and retried["probed"][0]["probed"] is True and field("lv-probe-retry", "Probe-note").startswith("state:") is True,
+             f"{field('lv-probe-budget', 'Probe-note')} {field('lv-probe-retry', 'Probe-note')}")
 
     calls = len(log.read_text().splitlines())
     ran_due: list[str] = []
