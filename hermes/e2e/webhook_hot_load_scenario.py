@@ -477,7 +477,14 @@ def layers_scenario(run: Run, machine_yaml: str, agent_turn: dict[str, str], boo
     others_before = (bystander / "jobs.json").read_bytes()
     removed_before = sum("remove" in call for call in calls_of(run))
     run.update_gh(lambda state: state.update({"repo": "acme/shop"}))
+    store = run.hermes / SUBSCRIPTIONS
+    kit_routes = json.loads(store.read_text())
+    store.write_text(json.dumps({name: {k: v for k, v in entry.items() if k != "coalesce"} for name, entry in kit_routes.items()}))
     code, out, err = run.kit("install", "--config", str(run.team / "machine.yaml"), bot=None, post=fresh)
+    refreshed_routes = json.loads(store.read_text())
+    run.step("a refresh also rewrites the routes of a bot that has webhooks but is not in the machine file, with the same secret",
+             code == 0 and {name: refreshed_routes.get(name) for name in routes("crm-bot")} == {name: kit_routes[name] for name in routes("crm-bot")},
+             json.dumps(sorted(refreshed_routes)))
     installed = json.loads(out) if out.strip().startswith("{") else {}
     run.step("a refresh (install of the kept machine file) also leaves exactly one babysit job for the bot with the copy, removes one job and no more, and leaves the other bot's jobs byte for byte",
              code == 0 and [j["name"] for j in json.loads(jobs_file.read_text())].count("faker-kit-babysit") == 1 and sum("remove" in call for call in calls_of(run)) == removed_before + 1

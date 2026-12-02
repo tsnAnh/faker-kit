@@ -3170,6 +3170,9 @@ class Kit:
         skills = self.expose_kit_skills(["default", *policy.bots], machine)
         base = (machine.webhook_url if machine else None) or ""
         hooks = self.webhooks(base, [(p.bot, p.repo) for p in machine.projects]) if machine and base else []
+        if base:
+            env = parse_env_file(self.root / ".env")
+            self.webhooks(base, [(b.name, str(b.repo)) for b in policy.bots.values() if b.role == "project" and b.name not in done and env.get(secret_env(b.name))], github=False)
         layers: dict[str, dict] = {}
         repairs: dict[str, str] = {}
         up = bool(machine and base) and self.gateway_answers()
