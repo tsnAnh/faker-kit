@@ -64,6 +64,15 @@ def liveness_steps(run: Run, board: Board) -> None:
     run.step("session liveness 1: a unit with a session, no PR and no branch past the 3 hour timebox is listed by loop check as no_push with age, last push none, the session and the steer command",
              [f["class"] for f in seen] == ["no_push"] and "4.0 h" in seen[0]["line"] and "last push none" in seen[0]["line"] and first in seen[0]["line"]
              and f"faker-kit session steer lv-nopush --session {first}" in seen[0]["line"], json.dumps(seen)[:300])
+    add("lv-relaunched", 27, "session_01E2Eagain1", **{"Launch-at": str(run.clock - HOUR)})
+    fresh = classes("lv-relaunched")
+    add("lv-relaunched-old", 27, "session_01E2Eagain2", **{"Launch-at": str(run.clock - 4 * HOUR)})
+    late = findings("lv-relaunched-old")
+    run.step("session liveness 1: a unit launched again is timed from its newest launch, not from its card: one hour in it is not listed, four hours in it is no_push for 4.0 h",
+             fresh == [] and [f["class"] for f in late] == ["no_push"] and "4.0 h" in late[0]["line"], json.dumps([fresh, late])[:300])
+    data = board.state()
+    data["tasks"] = [t for t in data["tasks"] if t["title"] not in ("lv-relaunched", "lv-relaunched-old")]
+    board.path.write_text(json.dumps(data))
     steered = project("session", "steer", "lv-nopush", "--session", first)
     run.clock += HOUR + 300
     assert project("loop", "reconcile", env=None)[0] == 0
