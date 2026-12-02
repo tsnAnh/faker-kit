@@ -15,6 +15,7 @@ FOLLOW_UP = re.compile(r"(?m)^FOLLOW-UP-TO:[ \t]*#?(\d+)[ \t]*$")
 NAMED_UNIT = re.compile(r"\bUnit(?::| id:?)[ \t]+`?([a-z0-9][a-z0-9-]{0,63})")
 BLOCKERS = re.compile(r"(?i)blockers?\W*")
 CONTROL = re.compile(r"[\x00-\x1f\x7f]+")
+SESSION_MARK = re.compile(r"\b(?:session|cse)_[A-Za-z0-9]{6,}")
 MAX_UNITS = 3
 REPORT_CHARS = 400
 BLOCKER_CHARS = 300
@@ -74,12 +75,31 @@ def clean_text(text: str, limit: int) -> str:
     return flat if len(flat) <= limit else flat[:limit - 3].rstrip() + "..."
 
 
-def unit_pulls_of(pulls: Iterable[dict], repo: str) -> list[Pull]:
+def work_owners(headers: Iterable[tuple[str, Header]]) -> dict[str, str]:
+    owners: dict[str, set[str]] = {}
+    for unit, header in headers:
+        for mark in [*SESSION_MARK.findall(" ".join(header.lines("Session"))), (pushed_branch(header) or "").rpartition("@")[0]]:
+            if mark:
+                owners.setdefault(mark, set()).add(unit)
+    return {mark: next(iter(units)) for mark, units in owners.items() if len(units) == 1}
+
+
+def owner_of(pull: dict, owners: Mapping[str, str]) -> str | None:
+    named = unit_of(pull)
+    if named:
+        return named
+    head = pull.get("head")
+    marks = [*SESSION_MARK.findall(str(pull.get("body") or "")), str((head or {}).get("ref") or "") if isinstance(head, dict) else ""]
+    units = {owners[mark] for mark in marks if mark in owners}
+    return units.pop() if len(units) == 1 else None
+
+
+def unit_pulls_of(pulls: Iterable[dict], owners: Mapping[str, str]) -> list[Pull]:
     found: list[Pull] = []
     for pull in pulls:
-        unit, number = unit_of(pull), pull.get("number")
+        unit, number = owner_of(pull, owners), pull.get("number")
         merged = bool(pull.get("merged_at"))
-        if not unit or not isinstance(number, int) or from_fork(pull, repo) or not (merged or pull.get("state") == "open"):
+        if not unit or not isinstance(number, int) or from_fork(pull) or not (merged or pull.get("state") == "open"):
             continue
         if merged and label_state(pull) != "labeled":
             continue

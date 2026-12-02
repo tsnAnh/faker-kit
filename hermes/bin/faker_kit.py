@@ -34,7 +34,7 @@ if (HERE.parent / "vendor").is_dir() and str(HERE.parent / "vendor") not in sys.
 import faker_kit_ci_red as red
 import yaml
 from faker_kit_andon import LABEL, MACHINE, Andon, AndonError, Cord, clean_reason, issue_body
-from faker_kit_attempts import MergedCheck, Verdict, earlier_attempts, judge, merged_answer, merged_of, named_elsewhere, replacement_of, unit_pulls_of
+from faker_kit_attempts import MergedCheck, Verdict, earlier_attempts, judge, merged_answer, merged_of, named_elsewhere, owner_of, replacement_of, unit_pulls_of, work_owners
 from faker_kit_backfill import backfill, backfill_refs
 from faker_kit_card_watch import (
     LAUNCH_RUN,
@@ -601,7 +601,8 @@ class Kit:
             return None
         repo = str(target.repo)
         try:
-            earlier = earlier_attempts(unit, unit_pulls_of(self.repo_pulls(target, repo), repo), self.unit_headers(caller, target))
+            headers = self.unit_headers(caller, target)
+            earlier = earlier_attempts(unit, unit_pulls_of(self.repo_pulls(target, repo), work_owners(headers.items())), headers)
         except (Refused, ValueError, KanbanError) as err:
             checks.note(f"earlier attempts of {unit} were not looked for: {scrub(str(err))[:120]}")
             return None
@@ -1926,7 +1927,7 @@ class Kit:
         checkpoint = Checkpoint(self.home, caller.name, "reconcile")
         open_units = self.open_units(caller) if writes and not is_chief else {}
         claims_waiting = any(claimable(c, str(caller.project), caller.name, open_units) or extendable(c, str(caller.project), caller.name) for c in cards)
-        discover = self.discoverer(caller)
+        discover = self.discoverer(caller, cards)
         source = (CardPass(kanban, cards, "part", repos, budget, checkpoint, discover=discover) if is_chief
                   else CardPass(kanban, cards, "unit", repos, budget.share(CLAIMS_SHARE) if claims_waiting else budget, checkpoint, str(caller.project), caller.name, discover))
         settler = CardSettler(kanban, CardLoop(kanban, self.home, caller.name, repos), cards, self.now()) if writes else None
@@ -1982,26 +1983,28 @@ class Kit:
                 found.append({"key": f"probe-question|{card.key}", "line": owner_question_line(fields.get("Unit", ""), "", "", card, self.unit_session(cards, fields.get("Unit", "")))})
         return found
 
-    def unit_pulls(self, caller: Bot) -> dict[tuple[str, str], dict[str, set[int]]]:
+    def unit_pulls(self, caller: Bot, cards: list[Card]) -> dict[tuple[str, str], dict[str, set[int]]]:
         found: dict[tuple[str, str], dict[str, set[int]]] = {}
+        units = [(c.header.fields.get("Project"), c.slug, c.header) for c in cards if c.header is not None and c.header.fields.get("Kind") == "unit"]
         for project, repo in sorted(self.role_repos(caller).items()):
             try:
                 pulls = self.repo_pulls(caller, repo)
             except (Refused, ValueError):
                 continue
+            owners = work_owners((slug, header) for name, slug, header in units if name == project)
             for pull in pulls:
-                unit = unit_of(pull) if isinstance(pull.get("number"), int) else None
+                unit = owner_of(pull, owners) if isinstance(pull.get("number"), int) else None
                 state = "merged" if pull.get("merged_at") else pull.get("state") if pull.get("state") == "open" else None
                 if unit and state and not from_fork(pull) and (state == "open" or label_state(pull) == "labeled"):
                     found.setdefault((project, unit), {"merged": set(), "open": set()})[state].add(int(pull["number"]))
         return found
 
-    def discoverer(self, caller: Bot) -> Callable[[], dict[tuple[str, str], set[int]]]:
+    def discoverer(self, caller: Bot, cards: list[Card]) -> Callable[[], dict[tuple[str, str], set[int]]]:
         cache: list[dict[tuple[str, str], set[int]]] = []
 
         def discover() -> dict[tuple[str, str], set[int]]:
             if not cache:
-                cache.append({key: {*row["merged"], *row["open"]} for key, row in self.unit_pulls(caller).items() if row["merged"]})
+                cache.append({key: {*row["merged"], *row["open"]} for key, row in self.unit_pulls(caller, cards).items() if row["merged"]})
             return cache[0]
         return discover
 
@@ -2031,7 +2034,7 @@ class Kit:
             repos = self.role_repos(caller)
             cards = kanban.cards(True)
             now = self.now()
-            item = card_item(kanban, cards, {c.key: c for c in cards if c.key}, card, "unit", repos, self.discoverer(caller))
+            item = card_item(kanban, cards, {c.key: c for c in cards if c.key}, card, "unit", repos, self.discoverer(caller, cards))
             if item is None:
                 reason = NEEDS_VERDICT if state == "completed" else NEEDS_DECISION.format(state=state)
                 return {**out, "result": "needs_verdict" if state == "completed" else state, "reason": reason, **park(kanban, card, reason),
@@ -2180,7 +2183,7 @@ class Kit:
         if repo is None:
             return MergedCheck()
         try:
-            pulls = unit_pulls_of(self.repo_pulls(caller, repo), repo)
+            pulls = unit_pulls_of(self.repo_pulls(caller, repo), work_owners([(unit, card.header)] if card.header else []))
         except (Refused, ValueError) as err:
             return MergedCheck(notice=f"GitHub could not be read ({scrub(str(err))[:120]}), so no merged pull request of {unit} was looked for; this close did not check")
         merged = merged_of(pulls, unit)

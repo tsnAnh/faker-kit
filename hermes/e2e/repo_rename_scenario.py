@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 import yaml
 from kanban_scenario import commit_of, head_of
+from kanban_visibility_scenario import unit_body
 
 if TYPE_CHECKING:
     from kanban_scenario import Board
@@ -128,3 +129,21 @@ def settle_after_rename_steps(run: Run, board: Board) -> None:
              code == 0 and "#732" in out and "#733" not in out, err.strip() or out[:300])
     bots_file.write_text(kept)
     run.update_gh(lambda state: state.update(repo_aliases={}, repo_ids={}))
+
+
+def settle_without_unit_line_steps(run: Run, board: Board) -> None:
+    link = "https://claude.ai/code/session_"
+    cards = {"by-link": f"Session: {link}01LinkOwner", "by-branch": f"Branch: claude/by-branch-x1@{head_of(742)[:12]}",
+             "twin-a": f"Session: {link}01SharedLink", "twin-b": f"Session: {link}01SharedLink", "by-label": f"Session: {link}01NoLabel"}
+    for unit, line in cards.items():
+        board.add_card(f"faker-kit:{PROJECT}:{unit}", unit, f"{unit_body(unit)}\n{line}", status="ready")
+    landed = {"state": "closed", "merged_at": "2026-10-10T00:00:00Z"}
+    pulls = [{**run.pull(n, head_of(n)), **landed, "merge_commit_sha": commit_of(n), "body": body, **more} for n, body, more in (
+        (741, f"A change\n\n{link}01LinkOwner", {}), (742, "A change", {"branch": "claude/by-branch-x1"}),
+        (743, f"A change\n\n{link}01SharedLink", {}), (744, f"A change\n\n{link}01NoLabel", {"labels": []}))]
+    run.update_gh(lambda state: state["pulls"].extend(pulls))
+    code, _, err = run.kit("loop", "reconcile", bot=BOT)
+    bodies = {unit: str(board.by_key()[f"faker-kit:{PROJECT}:{unit}"]["body"]) for unit in cards}
+    run.step("a merged pull request with no Unit line settles the one unit whose card records its session link or branch, and nothing when units share the link or the label is missing",
+             code == 0 and {unit for unit, body in bodies.items() if "State: merged" in body} == {"by-link", "by-branch"}
+             and "PRs: 741" in bodies["by-link"] and "PRs: 742" in bodies["by-branch"], err.strip() or json.dumps(bodies)[:600])
