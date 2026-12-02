@@ -495,9 +495,25 @@ class Gates:
         third = line.replace("t_1abb3883", "t_3cdd5105")
         self.serve([NO_PULLS, NOTICE])
         self.program("loop-check", json.dumps({"findings": [{"line": third, "needs_action": True}], "lines": [third], "needs_action": True}))
-        stopped, loop_stopped = self.tick(BABYSIT), self.tick(LOOP)
+        self.program("loop-reconcile", json.dumps({**RECONCILE_QUIET, "blocked": [{"unit": "corded-unit", "card": "t_46", "blocked": True, "reason": "x"}]}))
+        expired = "Merge request: the owner's request to merge #46 expired"
+        self.program("merge---pending", json.dumps({"requests": [], "notices": [{"key": "expired:46", "line": expired}]}))
+        before = len(self.calls())
+        stopped = self.tick(BABYSIT)
+        stopped_calls, before = self.calls()[before:], len(self.calls())
+        loop_stopped = self.tick(LOOP)
+        loop_calls = self.calls()[before:]
+        self.program("loop-reconcile", json.dumps(RECONCILE_QUIET))
+        self.program("merge---pending", json.dumps({"requests": [], "notices": []}))
+        still_stopped = self.tick(BABYSIT)
         cord.unlink()
-        resumed = self.tick(BABYSIT)
+        resumed, after = self.tick(BABYSIT), self.tick(BABYSIT)
+        step("while the andon cord is pulled the gates still settle cards and merge requests, and launch or read nothing else",
+             stopped_calls == ["merge --pending", "loop reconcile"] and loop_calls == ["loop reconcile"], json.dumps([stopped_calls, loop_calls]))
+        step("what the kit reports only once while the cord is pulled is told once, on the first tick after the cord is cleared",
+             self.silent(still_stopped) and len([row for row in resumed.stdout.splitlines() if row.startswith("faker-kit loop reconcile: unit corded-unit (card t_46) was blocked")]) == 1
+             and resumed.stdout.splitlines().count(expired) == 1 and self.silent(after),
+             json.dumps([resumed.stdout[:900], after.stdout[:300]]))
         step("while the owner's andon cord is pulled no gate wakes a bot, whatever is new; once it is cleared the next tick tells what is new",
              self.silent(stopped) and self.silent(loop_stopped) and wakes(resumed.stdout) and third in resumed.stdout and NOTICE in resumed.stdout,
              json.dumps([stopped.stdout[:200], loop_stopped.stdout[:200], loop_stopped.stderr[:200], third in resumed.stdout, NOTICE in resumed.stdout]))

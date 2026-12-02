@@ -204,10 +204,20 @@ def pickup_lines() -> dict[str, str]:
             if isinstance(row, dict) and isinstance(row.get("unit"), str) and isinstance(row.get("card"), str)}
 
 
+def settle_in_silence() -> None:
+    requests = request_notices()
+    settled, _, _ = settle_cards()
+    once = {line for key, line in requests.items() if key != "could-not-run"} | {line for key, line in settled.items() if key.startswith("blocked:")}
+    if once:
+        write_told(read_told("held") | once, "held")
+
+
 def main() -> None:
     if gate.cord_pulled():
+        settle_in_silence()
         gate.quiet()
         return
+    held = read_told("held")
     issues = listed_issues()
     requests = request_notices()
     told_requests = read_told("requests")
@@ -261,7 +271,8 @@ def main() -> None:
     if kept_cards != told_cards:
         write_told(kept_cards, "cards")
     ready = f"faker-kit pickup: {len(fresh_picks)} ready unit card(s) to pick up" if fresh_picks else None
-    news = (news or undelivered or cards or (fresh_requests[0] if fresh_requests else None) or (refusals[0] if refusals else None) or (fresh_ready[0] if fresh_ready else None)
+    news = (news or (min(held) if held else None) or undelivered or cards
+            or (fresh_requests[0] if fresh_requests else None) or (refusals[0] if refusals else None) or (fresh_ready[0] if fresh_ready else None)
             or (conflicts[0] if conflicts else None) or (ci[0] if ci else None) or (fresh_items[0] if fresh_items else None) or (fresh_summaries[0] if fresh_summaries else None) or ready)
     told_pending = read_told("pending")
     notices = [line for key, line in pending.items() if key not in told_pending]
@@ -269,6 +280,8 @@ def main() -> None:
     kept_pending = {key for key in told_pending if partial or key in pending} | (set(pending) if wake is not None else set())
     if kept_pending != told_pending:
         write_told(kept_pending, "pending")
+    if held:
+        write_told(set(), "held")
     if wake is None:
         gate.quiet()
         return
@@ -280,8 +293,8 @@ def main() -> None:
         *wake.lines,
         *([undelivered] if undelivered else []),
         *([cards] if cards else []),
-        *fresh_requests,
-        *refusals,
+        *sorted(held),
+        *(line for line in [*fresh_requests, *refusals] if line not in held),
         *notices,
         *fresh_ready,
         *conflicts,
