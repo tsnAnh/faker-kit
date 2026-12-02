@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import argparse
+import json
+import shlex
 import sys
 from pathlib import Path
 from typing import NamedTuple
@@ -9,6 +11,9 @@ from typing import NamedTuple
 FIRST_PLUGIN = "trust-ladder"
 LAST_PLUGIN = "team-workflows"
 KINDS = ("skills", "agents")
+REPORT_HOOK = Path("plugins") / FIRST_PLUGIN / "hooks" / "session-report-hook.mjs"
+REPORT_EVENTS = {"UserPromptSubmit": "user-prompt-submit", "Stop": "stop"}
+REPORT_TIMEOUT_SECONDS = 5
 
 
 class KitLinksError(Exception):
@@ -77,17 +82,37 @@ def apply(kit: Path, config: Path) -> dict[str, int]:
     return counts
 
 
+def register_report_hook(kit: Path, config: Path) -> None:
+    script = kit.resolve() / REPORT_HOOK
+    if not script.is_file():
+        return
+    path = config / "settings.json"
+    settings = json.loads(path.read_text().strip() or "{}") if path.exists() else {}
+    before = json.dumps(settings)
+    for event, argument in REPORT_EVENTS.items():
+        groups = settings.setdefault("hooks", {}).setdefault(event, [])
+        command = f'f={shlex.quote(str(script))}; [ -f "$f" ] && node "$f" {argument}; exit 0'
+        if not any(hook.get("command") == command for group in groups for hook in group.get("hooks", [])):
+            groups.append({"hooks": [{"type": "command", "command": command, "timeout": REPORT_TIMEOUT_SECONDS}]})
+    if json.dumps(settings) == before:
+        return
+    pending = path.with_name(path.name + ".pending")
+    pending.write_text(json.dumps(settings, indent=2) + "\n")
+    pending.replace(path)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="kit_links.py",
-        description="Link a faker-kit checkout's skills and subagents into a Claude Code config folder. Never replaces a skill or file that is not a link.",
+        description="Link a faker-kit checkout's skills and subagents into a Claude Code config folder and register its status hooks there. Never replaces a skill or file that is not a link.",
     )
     parser.add_argument("--kit", type=Path, required=True, help="a checkout of the kit")
     parser.add_argument("--config", type=Path, required=True, help="the Claude Code config folder, usually ~/.claude")
     args = parser.parse_args(argv)
     try:
         counts = apply(args.kit, args.config)
-    except (KitLinksError, OSError) as err:
+        register_report_hook(args.kit, args.config)
+    except (KitLinksError, OSError, ValueError, AttributeError) as err:
         print(f"kit_links: {err}", file=sys.stderr)
         return 1
     print(f"kit_links: {counts['skills']} skills, {counts['agents']} agents linked into {args.config}; kept {counts['kept']} of your own, removed {counts['removed']} stale")

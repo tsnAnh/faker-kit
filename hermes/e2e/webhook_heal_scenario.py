@@ -15,8 +15,9 @@ from urllib.parse import urlsplit
 
 import yaml
 from faker_kit import spawn_detached
-from faker_kit_machine import github_events, route_url, routes, secret_env
+from faker_kit_machine import github_events, route_url, routes, secret_env, session_route_name
 from faker_kit_public_path import Redirected
+from faker_kit_reports import SessionReports
 from gate_scenario import QUIET
 from wake_gate_scenario import Gates
 from webhook_hot_load_scenario import PalReader, delivery
@@ -193,6 +194,7 @@ def webhook_heal_scenario(c: Ctx) -> None:
     slow_machine_scenario(c.run("heal-slow"))
     rename_scenario(c.run("heal-rename"))
     rate_limit_scenario(c.run("heal-rate"))
+    watchdog_scenario(c.run("heal-watchdog"))
 
 
 def hooks_scenario(run: Run) -> None:
@@ -210,8 +212,8 @@ def hooks_scenario(run: Run) -> None:
     )
     store = json.loads((run.hermes / "webhook_subscriptions.json").read_text())
     run.step(
-        "the first run stores both routes of every bot for the gateway and its signed pings reach each route through the local listener and the public address",
-        sorted(store) == sorted(name for bot in PEOPLE for name in routes(bot))
+        "the first run stores the pr, issues and session routes of every bot for the gateway and its signed pings reach each route through the local listener and the public address",
+        sorted(store) == sorted(name for bot in PEOPLE for name in (*routes(bot), session_route_name(bot)))
         and sorted({(h, p.split("/")[2]) for h, p in bed.net.sent}) == sorted((h, bot) for bot in PEOPLE for h in ("127.0.0.1", "hermes.example.com")),
         json.dumps(sorted(store)),
     )
@@ -432,7 +434,7 @@ def redirect_scenario(run: Run) -> None:
     store = json.loads((run.hermes / "webhook_subscriptions.json").read_text())
     run.step(
         "the signed ping the kit sends is not redirected by the kit's own client: the redirect is judged as a failure, never followed",
-        bed.net.sent[0][0] == "127.0.0.1" and all(host in ("127.0.0.1", "hermes.example.com") for host, _ in bed.net.sent) and len(store) == 2,
+        bed.net.sent[0][0] == "127.0.0.1" and all(host in ("127.0.0.1", "hermes.example.com") for host, _ in bed.net.sent) and len(store) == 3,
         json.dumps(sorted(set(bed.net.sent)))[:200],
     )
 
@@ -804,3 +806,75 @@ def install_scenario(run: Run, hermes: Path, bot: str, chief: str, env: dict[str
         chiefless.returncode == 0 and "faker-kit-webhooks" in on_bootstrap and restored.returncode == 0 and "faker-kit-webhooks" not in after and "faker-kit-webhooks" in listed(),
         json.dumps([chiefless.returncode, on_bootstrap, after, chiefless.stderr[-200:], restored.stderr[-200:]]),
     )
+
+
+def watchdog_scenario(run: Run) -> None:
+    bed = Bed(run)
+    aa, bb, cc = "aa-bot", "bb-bot", "cc-bot"
+    assert bed.heal() == (0, "", "")
+
+    def reports(bot: str, ago: float = 0.0) -> SessionReports:
+        return SessionReports(run.team, bot, lambda: run.clock - ago)
+
+    def starts(bot: str) -> list[list[str]]:
+        return [argv for argv in bed.spawned if argv[:4] == ["hermes", "-p", bot, "cron"]]
+
+    reports(aa, 19 * 60).launch("quiet-one", "0123456789abcdef")
+    nothing = bed.report(advance=0)
+    run.step("a unit launched 19 minutes ago with no report starts nothing", starts(aa) == [] and nothing["told"] == [], json.dumps(bed.spawned))
+    first = bed.report(advance=120)
+    run.step("a unit with no report 20 minutes after its launch starts the bot's babysit job once, through the same detached start, with no GitHub call for it",
+             starts(aa) == [["hermes", "-p", aa, "cron", "run", "job-aa"]] and any("started the babysit job because a coding session" in line for line in first["repaired"])
+             and not [call for call in bed.since() if "reports" in " ".join(call)], json.dumps([bed.spawned, first["repaired"]]))
+    bed.report()
+    bed.report()
+    run.step("the same unit and launch never starts it a second time", len(starts(aa)) == 1, json.dumps(bed.spawned))
+    reports(aa, 0).launch("quiet-one", "fedcba9876543210")
+    bed.report(advance=25 * 60)
+    run.step("a relaunch is a new launch and crosses again once", len(starts(aa)) == 2, json.dumps(bed.spawned))
+
+    reports(bb, 30 * 60).launch("held-unit", "0123456789abcdef")
+    bed.job(bb, lambda job: job.update(enabled=False))
+    bed.report()
+    run.step("a paused babysit job is not started, and nothing is recorded as started", starts(bb) == [], json.dumps(bed.spawned))
+    bed.job(bb, lambda job: job.update(enabled=True))
+    bed.report()
+    bed.report()
+    run.step("once the owner resumes the job the held crossing starts it once", len(starts(bb)) == 1, json.dumps(bed.spawned))
+
+    reports(cc, 40 * 60).launch("cord-unit", "0123456789abcdef")
+    cord = run.team / "andon" / f"{cc}.json"
+    cord.parent.mkdir(parents=True, exist_ok=True)
+    cord.write_text(json.dumps({"reason": "stop for the e2e", "by": "owner", "at": run.clock, "issues": {}}))
+    bed.report()
+    held = starts(cc) == []
+    cord.unlink()
+    bed.report()
+    run.step("a bot whose andon cord is up is left alone, and its crossing is started once the cord is cleared", held and len(starts(cc)) == 1, json.dumps(bed.spawned))
+
+    reports(aa, 0).record("quiet-one", "fedcba9876543210", "working", "")
+    reports(aa, 0).record("quiet-one", "fedcba9876543210", "idle", "")
+    before = len(starts(aa))
+    bed.report(advance=16 * 60)
+    bed.report(advance=0)
+    run.step("a session that reported and went idle crosses once at 15 minutes and once at 45 minutes, never twice for the same idle spell",
+             len(starts(aa)) == before + 1, json.dumps(bed.spawned))
+    bed.report(advance=31 * 60)
+    bed.report()
+    run.step("the second idle threshold starts the job again once", len(starts(aa)) == before + 2, json.dumps(bed.spawned))
+
+    reports(aa, 0).record("quiet-one", "fedcba9876543210", "working", "")
+    reports(aa, 0).record("quiet-one", "fedcba9876543210", "blocked", "a question")
+    before = len(starts(aa))
+    bed.report(advance=3 * 3600)
+    run.step("a blocked unit is not a time crossing: the report itself already woke the job", len(starts(aa)) == before, json.dumps(bed.spawned))
+
+    tick = {"now": 0.0}
+
+    def monotonic() -> float:
+        tick["now"] += 75.0
+        return tick["now"]
+
+    reports(bb, 30 * 60).launch("late-unit", "aaaaaaaaaaaaaaaa")
+    spent = bed.report(wiring={"monotonic": monotonic})
+    run.step("the watchdog runs even when the GitHub budget of the pass was spent", spent["partial"] is True and len(starts(bb)) == 2, json.dumps([spent["partial"], bed.spawned]))

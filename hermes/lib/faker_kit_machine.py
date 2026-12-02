@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import re
 from dataclasses import dataclass, field
@@ -44,6 +45,13 @@ ROUTE_JOBS: dict[str, tuple[str, tuple[str, ...], str, tuple[dict[str, str | boo
 
 
 COALESCE: dict[str, str | int] = {"key": "repository.full_name", "window_seconds": 60, "max_wait_seconds": 600}
+SESSION_KIND = "session"
+SESSION_SCRIPT = "faker-kit-session-report.py"
+SESSION_JOB = "faker-kit-babysit"
+SESSION_PROMPT = "A coding session of this project reported its status. Babysit the open pull requests."
+SESSION_SECRET_LABEL = b"faker-kit session route v1"
+SESSION_KEY_LABEL = "session report v1"
+SESSION_KEY_CHARS = 32
 
 
 class Route(TypedDict):
@@ -55,6 +63,16 @@ class Route(TypedDict):
     prompt: str
     filters: list[dict[str, str | bool]]
     coalesce: dict[str, str | int]
+
+
+class SessionRoute(TypedDict):
+    secret: str
+    signature: str
+    profile: str
+    cron_job: str
+    deliver: str
+    prompt: str
+    script: str
 
 
 class MachineError(ValueError):
@@ -290,6 +308,22 @@ def routes(bot: str) -> dict[str, Route]:
             for kind, (job, events, prompt, filters) in ROUTE_JOBS.items()}
 
 
+def session_route_name(bot: str) -> str:
+    return f"{bot}-{SESSION_KIND}"
+
+
+def session_secret(webhook_secret: str) -> str:
+    return hmac.new(webhook_secret.encode(), SESSION_SECRET_LABEL, hashlib.sha256).hexdigest()
+
+
+def session_route(bot: str, webhook_secret: str) -> SessionRoute:
+    return SessionRoute(secret=session_secret(webhook_secret), signature="gitlab", profile=bot, cron_job=SESSION_JOB, deliver="log", prompt=SESSION_PROMPT, script=SESSION_SCRIPT)
+
+
+def session_report_key(webhook_secret: str, project: str, unit: str, nonce: str) -> str:
+    return hmac.new(webhook_secret.encode(), f"{SESSION_KEY_LABEL}\n{project}\n{unit}\n{nonce}".encode(), hashlib.sha256).hexdigest()[:SESSION_KEY_CHARS]
+
+
 def github_events(route: Route) -> list[str]:
     return [event for event in route["events"] if not event.startswith(IDENTITY_PREFIX)]
 
@@ -304,7 +338,7 @@ def route_url(base: str, bot: str, route: str) -> str:
 
 def stale_route(name: str, bot: str) -> bool:
     kind = re.fullmatch(re.escape(bot) + r"-([a-z]+)", name)
-    return kind is not None and kind.group(1) not in ROUTE_JOBS
+    return kind is not None and kind.group(1) not in ROUTE_JOBS and kind.group(1) != SESSION_KIND
 
 
 def stale_hook(url: str, base: str, bot: str) -> bool:

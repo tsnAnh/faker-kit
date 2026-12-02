@@ -7,7 +7,7 @@ import os
 import tempfile
 from pathlib import Path
 
-from faker_kit_machine import routes, stale_route
+from faker_kit_machine import routes, session_route, session_route_name, stale_route
 
 SUBSCRIPTIONS_FILE = "webhook_subscriptions.json"
 LOCK_FILE = ".webhook_subscriptions.lock"
@@ -20,7 +20,9 @@ class SubscriptionsError(Exception):
 
 
 def kit_entries(bot: str, secret: str) -> dict[str, dict]:
-    return {name: {**route, "secret": secret, "managed_by": MANAGED_BY} for name, route in routes(bot).items()}
+    entries: dict[str, dict] = {name: {**route, "secret": secret, "managed_by": MANAGED_BY} for name, route in routes(bot).items()}
+    entries[session_route_name(bot)] = {**session_route(bot, secret), "managed_by": MANAGED_BY}
+    return entries
 
 
 def read_store(path: Path) -> dict[str, object]:

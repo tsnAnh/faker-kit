@@ -2873,9 +2873,9 @@ def install_scenario(run: Run, work: Path) -> None:
         return {h["config"]["url"].rsplit("-", 1)[-1]: h["events"] for h in run.gh_now()["hooks"]}
 
     yaml_module = __import__("yaml")
-    kit_kinds = ("issues", "pr")
+    kit_kinds = ("issues", "pr", "session")
     kit_routes = [f"{BOT}-{kind}" for kind in kit_kinds]
-    run.step("install.sh writes exactly the issues and pr routes into the subscriptions file and none into config.yaml, which keeps the platform enabled with its host, port and 300 a minute limit",
+    run.step("install.sh writes exactly the issues, pr and session routes into the subscriptions file and none into config.yaml, which keeps the platform enabled with its host, port and rate limit",
              sorted(json.loads((hermes / "webhook_subscriptions.json").read_text())) == kit_routes and "routes" not in default_config["platforms"]["webhook"]["extra"]
              and default_config["platforms"]["webhook"]["extra"].keys() == {"host", "port", "rate_limit"}
              and default_config["platforms"]["webhook"]["extra"]["rate_limit"] == 300, json.dumps(default_config["platforms"]["webhook"]))
@@ -2913,7 +2913,7 @@ def install_scenario(run: Run, work: Path) -> None:
     after_subscriptions = json.loads((hermes / "webhook_subscriptions.json").read_text())
     after_hooks = run.gh_now()["hooks"]
     after_urls = sorted(h["config"]["url"] for h in after_hooks)
-    wanted_urls = sorted([f"{hook_base}{route}" for route in kit_routes] + [h["config"]["url"] for h in unrelated_hooks])
+    wanted_urls = sorted([f"{hook_base}{BOT}-{kind}" for kind in kit_kinds if kind != "session"] + [h["config"]["url"] for h in unrelated_hooks])
     run.step("a reinstall over a stale comments route and GitHub hook removes both and leaves an unrelated hook and an unrelated route untouched,"
              " and the kit's routes stay in the subscriptions file only",
              pruned.returncode == 0 and f"{BOT}-comments" not in after_routes and sorted(after_routes) == sorted(unrelated_routes) and sorted(after_subscriptions) == kit_routes
@@ -5118,6 +5118,7 @@ SCENARIOS: dict[str, Callable[[Ctx], None]] = {
     "merged-ready": lambda c: merged_ready_scenario.merged_ready_scenario(c.run()),
     "part-follows-units": lambda c: part_follows_units_scenario.part_follows_units_scenario(c.run()),
     "finished-units": lambda c: importlib.import_module("finished_units_scenario").finished_units_scenario(c.run()),
+    "session-reports": lambda c: importlib.import_module("session_reports_scenario").reports_scenario(c.run(), MACHINE_YAML),
     "kanban-text": lambda c: kanban_text_scenario.kanban_text_scenario(c.run()),
     "kanban-backfill": lambda c: kanban_text_scenario.kanban_backfill_scenario(c.run()),
     "kanban-close": lambda c: kanban_text_scenario.kanban_close_scenario(c.run()),

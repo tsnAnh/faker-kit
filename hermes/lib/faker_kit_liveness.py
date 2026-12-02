@@ -4,6 +4,8 @@ import calendar
 import time
 from dataclasses import dataclass
 
+from faker_kit_reports import BLOCKED, IDLE, IDLE_SECONDS, NEVER_STARTED_SECONDS, NONCE_FIELD, STATE_FIELD
+
 KIT_OWNED = True
 
 TIMEBOX_SECONDS = 3 * 3600
@@ -17,8 +19,10 @@ UNREADABLE = "unreadable"
 NO_PUSH = "no_push"
 SILENT = "silent_session"
 REPLACE = "replace"
+NEVER_STARTED = "never_started"
 FINISHED_NO_OUTPUT = "finished_no_output"
-CLASSES = (NO_PUSH, SILENT, REPLACE, FINISHED_NO_OUTPUT)
+CLASSES = (NO_PUSH, SILENT, REPLACE, NEVER_STARTED, FINISHED_NO_OUTPUT)
+
 NO_OUTPUT = "no output"
 FACTS = "GitHub facts: "
 OUTPUT_SEP = " || "
@@ -49,6 +53,12 @@ def launched_at(fields: dict[str, str]) -> float | None:
     return started if started is not None else number(fields, "Added")
 
 
+def reported_state(fields: dict[str, str]) -> tuple[str, float] | None:
+    name, _, stamp = fields.get(STATE_FIELD, "").partition(" ")
+    moment = stamp_time(stamp)
+    return (name, moment) if name and moment is not None else None
+
+
 def hours(seconds: float) -> str:
     return f"{max(seconds, 0) / 3600:.1f} h"
 
@@ -72,11 +82,24 @@ def flag_of(fields: dict[str, str], steer_at: float | None, now: float, open_pr:
         return Flag(FINISHED_NO_OUTPUT, now - launched, pushed, False) if fields.get("Output", "").startswith(FACTS + NO_OUTPUT) else None
     if open_pr and pushed is None:
         return None
-    seen = [v for v in (pushed, number(fields, "Updated"), launched) if v is not None]
-    if not fields.get("PRs") and pushed is None:
-        if fields.get("Branch") in (UNATTRIBUTED, UNREADABLE) or now - launched < TIMEBOX_SECONDS:
+    reported = reported_state(fields)
+    if reported is not None and reported[0] == BLOCKED:
+        return None
+    seen = [v for v in (pushed, number(fields, "Updated"), launched, reported[1] if reported else None) if v is not None]
+    no_output = not fields.get("PRs") and pushed is None
+    if no_output and reported is not None and reported[0] == IDLE and steer_at is not None and now - max(reported[1], steer_at) >= IDLE_SECONDS:
+        return Flag(REPLACE, now - max(reported[1], steer_at), pushed, now - launched >= STUCK_LONG_SECONDS)
+    if no_output and reported is not None and reported[0] == IDLE and fields.get("Backend") == "t3code" and now - reported[1] >= IDLE_SECONDS:
+        return Flag(NO_PUSH, now - launched, pushed, now - launched >= STUCK_LONG_SECONDS)
+    if no_output:
+        if fields.get("Branch") in (UNATTRIBUTED, UNREADABLE):
             return None
-        cls, age = NO_PUSH, now - launched
+        if fields.get(NONCE_FIELD) and reported is None and now - launched >= NEVER_STARTED_SECONDS:
+            cls, age = NEVER_STARTED, now - launched
+        elif (now - max(seen) < SILENCE_SECONDS and reported is not None) or now - launched < TIMEBOX_SECONDS:
+            return None
+        else:
+            cls, age = NO_PUSH, now - launched
     elif now - max(seen) >= SILENCE_SECONDS and fields.get("Checks") != "pending":
         cls, age = SILENT, now - max(seen)
     else:
@@ -86,7 +109,7 @@ def flag_of(fields: dict[str, str], steer_at: float | None, now: float, open_pr:
     return Flag(cls, age, pushed, now - max(pushed or launched, launched) >= STUCK_LONG_SECONDS)
 
 
-def fix_text(flag: Flag, unit: str, session: str, steered: bool, has_pr: bool = False) -> str:
+def fix_text(flag: Flag, unit: str, session: str, steered: bool, has_pr: bool = False, t3code: bool = False) -> str:
     if flag.cls == FINISHED_NO_OUTPUT:
         return (f"session unresponsive and nothing readable on GitHub; replace with a fresh brief: write a new brief, run faker-kit loop close {unit} --as superseded --reason TEXT, "
                 "then launch it as a new unit; never a second session while the first can still push")
@@ -94,6 +117,9 @@ def fix_text(flag: Flag, unit: str, session: str, steered: bool, has_pr: bool = 
         return (f"session unresponsive; replace with a fresh brief: write a new brief, run faker-kit loop close {unit} --as superseded --reason TEXT, then launch it as a new unit "
                 "(one replacement per unit, logged by the close reason; a unit that already ends in -2 is the owner's decision: launch nothing); "
                 "the kit never relaunches and a second session is never started while the first can still push")
+    if t3code:
+        return (f"read its thread ({session}) with mcp__t3code__t3_thread_read: when its turn ended unfinished, ask it once with mcp__t3code__t3_thread_send for the pull request or the "
+                f"closing summary, then record what you read with faker-kit loop thread {unit} --state running|completed|failed|interrupted")
     if has_pr:
         return "a unit with a pull request is never steered by session steer, so if it stays silent replace it with a fresh brief"
     if steered:
@@ -104,6 +130,7 @@ def fix_text(flag: Flag, unit: str, session: str, steered: bool, has_pr: bool = 
 def saw_text(flag: Flag, session: str) -> str:
     last = f"last push {stamp_of(flag.pushed)}" if flag.pushed is not None else "last push none"
     what = {NO_PUSH: "no pull request or branch commit since launch", SILENT: "no push or card change", REPLACE: "still no push since the steer",
+            NEVER_STARTED: "the session never reported, so it may not have started",
             FINISHED_NO_OUTPUT: "finished with no output (inferred from GitHub only)"}[flag.cls]
     return f"{flag.cls}: {what} for {hours(flag.age)}, {last}, session {session}"
 

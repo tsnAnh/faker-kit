@@ -26,6 +26,14 @@ SUMMARY_FOOTER = (
     "write `hosted CI evidence missing: <cause>`, never claim CI passed.\n"
 )
 SUMMARY_RULE = SUMMARY_FOOTER.strip().removeprefix("Closing summary rule: ")
+STATUS_COMMAND = ("curl -sS -m 20 --retry 3 '{url}' -H 'X-Gitlab-Token: {token}' -d 'unit={unit}&launch={nonce}&key={key}&state=STATE' "
+                  '--data-urlencode "note=ONE LINE"')
+STATUS_FOOTER = (
+    "\nStatus rule: run this to say where you are, and never print or commit its token: `{command}`. STATE: `working` when you start and before a long build, "
+    "`blocked` when only an answer lets you go on (note: the question and the options; then end your turn, the answer comes as a message), "
+    "`done` once the pull request is open or updated and your summary is posted, `failed` when you cannot deliver (note: why). If it fails, go on.\n"
+)
+STATUS_PLACEHOLDERS = {"token": "<token>", "nonce": "<launch>", "key": "<key>"}
 UNIT_PLACEHOLDER = "<unit-id>"
 ANY_UNIT = r"(?:<unit-id>|[a-z0-9][a-z0-9-]*)"
 FAKER_FOOTER = (
@@ -41,7 +49,15 @@ class Part:
     held_by_brief: bool = False
 
 
-def parts_of(brief: str, repo: str, unit: str | None = None, previous: str | None = None) -> list[Part]:
+def status_footer(url: str, unit: str, token: str, nonce: str, key: str) -> str:
+    return STATUS_FOOTER.format(command=STATUS_COMMAND.format(url=url, unit=unit, token=token, nonce=nonce, key=key))
+
+
+def placeholder_status(url: str, unit: str) -> str:
+    return status_footer(url, unit, **STATUS_PLACEHOLDERS)
+
+
+def parts_of(brief: str, repo: str, unit: str | None = None, previous: str | None = None, status: str = "") -> list[Part]:
     def named(text: str) -> str:
         return text.replace(UNIT_PLACEHOLDER, unit) if unit else text
 
@@ -55,19 +71,19 @@ def parts_of(brief: str, repo: str, unit: str | None = None, previous: str | Non
     for name, rule, footer in footers:
         held = re.search(re.escape(rule).replace(re.escape(UNIT_PLACEHOLDER), ANY_UNIT), brief) is not None
         parts.append(Part(name, "" if held else named(footer), held))
-    return parts
+    return [*parts, Part("status", status)] if status else parts
 
 
-def prompt_of(brief: str, repo: str, unit: str | None = None, previous: str | None = None) -> str:
-    return "".join(part.text for part in parts_of(brief, repo, unit, previous))
+def prompt_of(brief: str, repo: str, unit: str | None = None, previous: str | None = None, status: str = "") -> str:
+    return "".join(part.text for part in parts_of(brief, repo, unit, previous, status))
 
 
 def tokens_of(chars: int) -> int:
     return -(-chars // CHARS_PER_TOKEN)
 
 
-def describe(brief: str, repo: str, unit: str | None = None, previous: str | None = None) -> dict[str, object]:
-    parts = parts_of(brief, repo, unit, previous)
+def describe(brief: str, repo: str, unit: str | None = None, previous: str | None = None, status: str = "") -> dict[str, object]:
+    parts = parts_of(brief, repo, unit, previous, status)
     total = sum(len(part.text) for part in parts)
     return {
         "prompt": "".join(part.text for part in parts),

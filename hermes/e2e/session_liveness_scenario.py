@@ -78,7 +78,7 @@ def liveness_steps(run: Run, board: Board) -> None:
     assert project("loop", "reconcile", env=None)[0] == 0
     seen = findings("lv-nopush")
     run.step("session liveness 1: after the steer and an hour with nothing on GitHub the unit is recorded as finished with no output (inferred), parked as needs a verdict, never forced done",
-             steered[0] == 0 and field("lv-nopush", "Finished").endswith("(inferred from GitHub only; a cloud session's own state cannot be read)")
+             steered[0] == 0 and field("lv-nopush", "Finished").endswith("(inferred from GitHub and the session's own reports)")
              and field("lv-nopush", "Output").startswith("GitHub facts: no output")
              and field("lv-nopush", "Output").startswith("GitHub facts: no output") and " || " not in field("lv-nopush", "Output")
              and board.by_key()[key("lv-nopush")]["status"] == "scheduled" and [f["class"] for f in seen] == ["finished_no_output"] and "replace with a fresh brief" in seen[0]["line"],
@@ -150,7 +150,7 @@ def liveness_steps(run: Run, board: Board) -> None:
     report = digest()
     out = field("lv-fin", "Output")
     run.step("session liveness 5: a cloud unit that posts a closing summary and opens a PR is finished (inferred), and its card records the summary pointer, PR, commits, files and artifacts",
-             field("lv-fin", "Finished").endswith("closing summary comment (inferred; a cloud session's own state cannot be read)")
+             field("lv-fin", "Finished").endswith("closing summary comment (inferred from GitHub)")
              and out.startswith("GitHub facts: PR #803 open, 3 commit(s) | summary: Done: the shortcut.")
              and "files: 3 (artifacts/, docs/, hermes/)" in out and "artifacts: e2e.json" in out, out)
     run.step("session liveness 5: a finished unit's Output is the GitHub facts alone, written by one pass that runs no claude (no session account is read), under the header limit",

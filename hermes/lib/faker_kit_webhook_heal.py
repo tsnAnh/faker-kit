@@ -18,6 +18,7 @@ from faker_kit_gh import Refused, Runner, scrub
 from faker_kit_guard.policy import Bot, Policy, PolicyError
 from faker_kit_host import clean
 from faker_kit_machine import ROUTE_JOBS, Machine, MachineError, github_events, route_url, routes, secret_env
+from faker_kit_reports import SessionReports, crossings
 from faker_kit_subscriptions import SUBSCRIPTIONS_FILE, SubscriptionsError, sync_subscriptions
 
 STATE_DIR = "webhooks"
@@ -52,6 +53,7 @@ class Ports(Protocol):
     monotonic: Callable[[], float]
 
     def policy(self) -> Policy: ...
+    def cord(self, bot: str | None) -> object | None: ...
     def kept_machine(self) -> Machine | None: ...
     def secrets_known(self) -> tuple[str, ...]: ...
     def adopt_renames(self) -> list[dict]: ...
@@ -106,6 +108,7 @@ class State:
     retried: dict[str, Retried] = field(default_factory=dict)
     public: dict[str, PublicSeen] = field(default_factory=dict)
     checked: dict[str, float] = field(default_factory=dict)
+    sessions: dict[str, float] = field(default_factory=dict)
 
     @classmethod
     def read(cls, path: Path) -> State:
@@ -119,6 +122,7 @@ class State:
                 retried={str(k): Retried(str(v["at"]), int(v["count"])) for k, v in data["retried"].items()},
                 public={str(k): PublicSeen(bool(v["ok"]), float(v["at"]), None if v["ok_at"] is None else float(v["ok_at"])) for k, v in data["public"].items()},
                 checked={str(k): float(v) for k, v in data.get("checked", {}).items()},
+                sessions={str(k): float(v) for k, v in data.get("sessions", {}).items()},
             )
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return cls()
@@ -310,6 +314,7 @@ class WebhookHeal:
                 self.check_all(report)
             except BudgetSpent:
                 report.partial = True
+        self.session_step(report)
         judged += [f"bot:{b.bot}:" for b in report.bots if b.finished]
         if not report.partial:
             found += self.outage(report)
@@ -482,6 +487,30 @@ class WebhookHeal:
             self.state.redelivered[event.guid] = Tries(tries.count + 1, self.now)
             mine.repaired.append(f"asked GitHub to redeliver the {event.last.event} event {event.guid[:8]} of {name}")
             sent += 1
+
+    def session_step(self, report: Report) -> None:
+        current: set[str] = set()
+        try:
+            bots = self.projects()
+        except PolicyError:
+            return
+        for bot in bots:
+            crossed = crossings(SessionReports(self.kit.home, bot.name, lambda: self.now).all(), self.now)
+            current |= {f"{bot.name}|{key}" for key in crossed}
+            fresh = [f"{bot.name}|{key}" for key in crossed if f"{bot.name}|{key}" not in self.state.sessions]
+            if not fresh or self.kit.cord(bot.name) is not None:
+                continue
+            try:
+                jobs = self.kit.job_state(bot.name, int(CALL_SECONDS))
+                state, _ = self.kit.wake_state(bot.name, jobs, True)
+                if state != "ok":
+                    continue
+                self.kit.spawn(["hermes", "-p", bot.name, "cron", "run", str(next(iter(jobs["copies"].values()))[0]["id"])])
+            except STEP_ERRORS:
+                continue
+            self.state.sessions.update(dict.fromkeys(fresh, self.now))
+            report.repaired.append(f"{bot.name}: started the babysit job because a coding session went quiet or never reported")
+        self.state.sessions = {key: at for key, at in self.state.sessions.items() if key in current}
 
     def job_step(self, mine: BotReport, bot: Bot) -> None:
         jobs = self.kit.job_state(bot.name, int(max(MIN_CALL_SECONDS, min(self.left(), CALL_SECONDS))))

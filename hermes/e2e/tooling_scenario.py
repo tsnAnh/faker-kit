@@ -12,6 +12,7 @@ HERMES = Path(__file__).resolve().parent.parent
 KIT = HERMES.parent
 SCRIPTS = KIT / "plugins" / "trust-ladder" / "skills" / "setup-cloud-agents" / "scripts"
 LINKS = SCRIPTS / "kit_links.py"
+REPORT_HOOK = Path("plugins") / "trust-ladder" / "hooks" / "session-report-hook.mjs"
 ENVIRONMENT_SETUP = SCRIPTS / "environment-setup.sh"
 COMPAT = KIT / "plugins" / "trust-ladder" / "references" / "compat.md"
 RATCHET = KIT / "scripts" / "agent-checks" / "ratchet.mjs"
@@ -48,15 +49,17 @@ def make_kit(root: Path) -> Path:
     scripts = kit / "plugins" / "trust-ladder" / "skills" / "setup-cloud-agents" / "scripts"
     scripts.mkdir(parents=True)
     shutil.copy2(LINKS, scripts / "kit_links.py")
+    (kit / REPORT_HOOK).parent.mkdir()
+    shutil.copy2(KIT / REPORT_HOOK, kit / REPORT_HOOK)
     subprocess.run(["git", "init", "-q", "-b", "main", str(kit)], check=True, capture_output=True)
     git(kit, "add", ".")
     git(kit, "commit", "-qm", "kit")
     return kit
 
 
-def hook_registrations(config: Path) -> list[str]:
+def hook_registrations(config: Path, event: str = "SessionStart") -> list[str]:
     settings = json.loads((config / "settings.json").read_text())
-    return [hook["command"] for group in settings["hooks"]["SessionStart"] for hook in group["hooks"]]
+    return [hook["command"] for group in settings["hooks"].get(event, []) for hook in group["hooks"]]
 
 
 def environment_scenario(root: Path, step: Step) -> None:
@@ -98,6 +101,11 @@ def environment_scenario(root: Path, step: Step) -> None:
          and started.stdout == compat and started.stderr == "" and " installed" in log and "3 skills, 1 agents" in log and (kit_dir / ".faker-kit-installed").is_file()
          and not leaked and token not in started.stdout + started.stderr, started.stderr.strip()[-300:] or str(skills))
 
+    status_hooks = {event: hook_registrations(config, event) for event in ("UserPromptSubmit", "Stop")}
+    step("the fetched kit registers its status hooks itself, so an environment set up before they existed needs no new paste, and the user's own hooks and settings stay",
+         all(len(found) == 1 and str(kit_dir.resolve() / REPORT_HOOK) in found[0] for found in status_hooks.values()) and hook_registrations(config) == commands
+         and json.loads((config / "settings.json").read_text())["model"] == "sonnet", json.dumps(status_hooks))
+
     shutil.rmtree(kit)
     again = hook()
     step("a second hook run is a no-op that fetches nothing, changes nothing, and still prints exactly the compat block",
@@ -116,6 +124,7 @@ def environment_scenario(root: Path, step: Step) -> None:
     rerun = hook({"FAKER_KIT_URL": str(kit)})
     step("a skill folder the user already has is kept as it is, a link to a skill the kit dropped is removed, and the rest still link",
          rerun.returncode == 0 and (own / "SKILL.md").read_text() == "mine" and not own.is_symlink() and not stale.is_symlink()
+         and {len(hook_registrations(config, event)) for event in ("UserPromptSubmit", "Stop")} == {1}
          and (config / "skills" / "shared").is_symlink() and "kept 1 of your own, removed 1 stale" in (config / "faker-kit-setup.log").read_text(), rerun.stderr.strip()[-300:])
 
     shutil.rmtree(kit_dir)
