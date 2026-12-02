@@ -238,6 +238,8 @@ class Profiles:
         for name, found in copies.items():
             recorded = (records.get(name) or {}).get("id")
             keeper = next((c for c in found if c["id"] == recorded), None) or next((c for c in found if c["enabled"]), found[0])
+            if keeper.get("misnamed"):
+                hermes("-p", bot, "cron", "edit", keeper["id"], "--name", name)
             kept[name] = keeper
             if name in wanted:
                 for extra in (c for c in found if c is not keeper):
@@ -245,10 +247,20 @@ class Profiles:
                     dropped.append(name)
         return kept, dropped
 
+    @staticmethod
+    def by_kit_name(copies: dict[str, list[dict]], jobs: list[dict]) -> dict[str, list[dict]]:
+        owners = {job["script"]: job["name"] for job in jobs if job["script"]}
+        named: dict[str, list[dict]] = {}
+        for name, found in copies.items():
+            for copy in found:
+                kit_name = owners.get(Path(str(copy.get("script") or "")).name, name)
+                named.setdefault(kit_name, []).append({**copy, "misnamed": True} if kit_name != name else copy)
+        return {name: sorted(found, key=lambda c: "misnamed" in c) for name, found in named.items()}
+
     def register_jobs(self, bot: str, spec: str, intervals: dict[str, str], slack_channel: str | None, enabled: bool, chief: str | None = None) -> JobChanges:
         jobs = cron_spec(self.pkg / "cron" / spec, bot, chief)
         records = self.job_records(bot)
-        existing, duplicates = self.keep_one(bot, cron_copies(hermes("-p", bot, "cron", "list", "--all")), {job["name"] for job in jobs}, records)
+        existing, duplicates = self.keep_one(bot, self.by_kit_name(cron_copies(hermes("-p", bot, "cron", "list", "--all")), jobs), {job["name"] for job in jobs}, records)
         scripts = {job["name"]: self.job_script(bot, self.pkg / "cron" / "scripts" / job["script"]) for job in jobs if job["script"]}
         libraries = [self.job_script(bot, self.pkg / folder / name) for folder, name in GATE_LIBRARIES] if scripts else []
         digests = {}

@@ -49,6 +49,8 @@ class PalReader:
         self.seen: set[tuple[str, str, str]] = set()
         self.fired: list[tuple[str, str, str]] = []
         self.dropped: list[tuple[str, str, str, int]] = []
+        self.window_open = False
+        self.grouped: dict[tuple[str, str], tuple[str, str, str]] = {}
         self.restarts_seen = self.restarts()
         self.start()
         self.held = {}
@@ -131,7 +133,12 @@ class PalReader:
                 return Answered(200, json.dumps({"status": "duplicate", "delivery_id": delivery}))
             self.seen.add((match["profile"], match["route"], delivery))
         if route.get("cron_job"):
-            self.fire(match["profile"], route["cron_job"], event or "")
+            wake = (match["profile"], route["cron_job"], event or "")
+            entity = self.entity(route.get("coalesce"), payload)
+            if self.window_open and entity:
+                self.grouped[match["route"], entity] = wake
+                return Answered(202, json.dumps({"status": "coalesced", "route": match["route"], "event": event}))
+            self.fire(*wake)
         return Answered(202, json.dumps({"status": "accepted", "route": match["route"], "event": event}))
 
     @staticmethod
@@ -141,6 +148,23 @@ class PalReader:
             found = found.get(part, MISSING) if isinstance(found, dict) else MISSING
         present = found is not MISSING
         return present is bool(spec["exists"]) if "exists" in spec else present and found == spec.get("equals")
+
+    @staticmethod
+    def entity(coalesce: object, payload: dict) -> str | None:
+        if not isinstance(coalesce, dict):
+            return None
+        if not all(isinstance(coalesce.get(field), int) and coalesce[field] > 0 for field in ("window_seconds", "max_wait_seconds")):
+            raise AssertionError(f"Pal refuses this coalesce block: {coalesce}")
+        found: object = payload
+        for part in str(coalesce["key"]).split("."):
+            found = found.get(part) if isinstance(found, dict) else None
+        return str(found) if found is not None else None
+
+    def close_window(self) -> None:
+        self.window_open = False
+        pending, self.grouped = self.grouped, {}
+        for wake in pending.values():
+            self.fire(*wake)
 
     def fire(self, profile: str, job: str, event: str) -> None:
         folder = self.home / "profiles" / profile
@@ -208,7 +232,7 @@ def hot_load_scenario(run: Run, machine_yaml: str) -> None:
              and added["events"] == dict.fromkeys([*PR_EVENTS, "issues"], "delivered")
              and len(probe_hits) >= len(PR_EVENTS) + 2 and all(r in (200, 202) for _, r in probe_hits), json.dumps(added["events"])[:300])
 
-    fields = {"events", "secret", "profile", "cron_job", "deliver", "prompt", "filters", "managed_by"}
+    fields = {"events", "secret", "profile", "cron_job", "deliver", "prompt", "filters", "coalesce", "managed_by"}
     run.step("the subscriptions file is mode 0600 valid JSON with one entry per route carrying the reader's fields, the literal secret and the kit's marker; config.yaml holds no route and no secret",
              stat.S_IMODE(store.stat().st_mode) == 0o600 and sorted(stored) == sorted(names) and all(set(entry) == fields for entry in stored.values())
              and all(entry["secret"] == secret and entry["profile"] == "crm-bot" and entry["cron_job"] == "faker-kit-babysit" and entry["deliver"] == "log" for entry in stored.values())
@@ -418,6 +442,17 @@ def layers_scenario(run: Run, machine_yaml: str, agent_turn: dict[str, str], boo
     run.step("a second add-project after the reduction removes nothing and reports no duplicates",
              code == 0 and "jobs_duplicates_removed" not in settled and not any("remove" in call for call in later), json.dumps(settled.get("jobs_duplicates_removed")))
 
+    kept = json.loads(jobs_file.read_text())
+    renamed = [{**job, "name": "Babysit this project"} if job["name"] == "faker-kit-babysit" else job for job in kept]
+    stray = {**next(job for job in renamed if job["name"] == "Babysit this project"), "id": "stray-1"}
+    jobs_file.write_text(json.dumps([stray, *renamed], sort_keys=True))
+    code, adopted, err = run_add(fresh, bootstrap, agent_turn)
+    healed = [job for job in json.loads(jobs_file.read_text()) if job.get("script") == "faker-kit-babysit-gate.py"]
+    run.step("copies of the babysit job that Hermes stored under a title of its own are recognized by the kit's gate script: one is renamed back, the rest are removed, none is created",
+             code == 0 and [job["name"] for job in healed] == ["faker-kit-babysit"] and healed[0]["id"] in {job["id"] for job in [stray, *kept]}
+             and adopted["jobs_duplicates_removed"] == ["faker-kit-babysit"],
+             json.dumps([[(j["id"], j["name"]) for j in healed], adopted.get("jobs_duplicates_removed"), err[-200:]]))
+
     fired = len(fresh.fired)
     closed = {"action": "closed", "pull_request": {"number": 5, "merged": True}, "repository": {"full_name": "acme/crm"}}
     first = delivery(fresh, "crm-bot", secret, "pull_request", closed, "delivery-after")
@@ -426,6 +461,16 @@ def layers_scenario(run: Run, machine_yaml: str, agent_turn: dict[str, str], boo
              " and GitHub's redelivery of the same delivery id is answered 200 duplicate and wakes nothing more",
              first == 202 and replay == 200 and json.loads(replay.body)["status"] == "duplicate" and len(fresh.fired) == fired + 1 and fresh.fired[-1][0] == "crm-bot",
              json.dumps([first, replay, len(fresh.fired) - fired]))
+
+    fired = len(fresh.fired)
+    fresh.window_open = True
+    burst = [delivery(fresh, "crm-bot", secret, event, {"repository": {"full_name": "acme/crm"}}, f"burst-{number}")
+             for number, event in enumerate(("check_run", "check_run", "workflow_run", "check_suite", "push"))]
+    during = len(fresh.fired) - fired
+    fresh.close_window()
+    run.step("five GitHub events on one repository inside the route's quiet window wake the bot's job once, with the latest event, because the route groups by repository",
+             burst == [202] * 5 and during == 0 and len(fresh.fired) == fired + 1 and fresh.fired[-1][0] == "crm-bot" and fresh.fired[-1][2] == "push",
+             json.dumps([burst, during, len(fresh.fired) - fired]))
 
     registered = json.loads(jobs_file.read_text())
     jobs_file.write_text(json.dumps([*registered, {**next(j for j in registered if j["name"] == "faker-kit-babysit"), "id": "copy-2"}], sort_keys=True))

@@ -42,6 +42,9 @@ ROUTE_JOBS: dict[str, tuple[str, tuple[str, ...], str, tuple[dict[str, str | boo
 }
 
 
+COALESCE: dict[str, str | int] = {"key": "repository.full_name", "window_seconds": 60, "max_wait_seconds": 600}
+
+
 class Route(TypedDict):
     events: list[str]
     secret: str
@@ -50,6 +53,7 @@ class Route(TypedDict):
     deliver: str
     prompt: str
     filters: list[dict[str, str | bool]]
+    coalesce: dict[str, str | int]
 
 
 class MachineError(ValueError):
@@ -275,13 +279,13 @@ def secret_env(bot: str) -> str:
 
 
 def route_identity(bot: str, events: tuple[str, ...], job: str, prompt: str, filters: tuple[dict[str, str | bool], ...]) -> str:
-    digest = hashlib.sha256(json.dumps([bot, events, job, prompt, filters], sort_keys=True).encode()).hexdigest()
+    digest = hashlib.sha256(json.dumps([bot, events, job, prompt, filters, COALESCE], sort_keys=True).encode()).hexdigest()
     return IDENTITY_PREFIX + digest[:12]
 
 
 def routes(bot: str) -> dict[str, Route]:
     return {f"{bot}-{kind}": Route(events=[*events, route_identity(bot, events, job, prompt, filters)], secret="${" + secret_env(bot) + "}", profile=bot, cron_job=job,
-                                   deliver="log", prompt=prompt, filters=[dict(f) for f in filters])
+                                   deliver="log", prompt=prompt, filters=[dict(f) for f in filters], coalesce=dict(COALESCE))
             for kind, (job, events, prompt, filters) in ROUTE_JOBS.items()}
 
 

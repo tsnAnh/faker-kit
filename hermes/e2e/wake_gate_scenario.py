@@ -479,6 +479,17 @@ class Gates:
         added = [row for row in loud.stdout.splitlines() if row.startswith("faker-kit loop check:")]
         step("card check gate: with nothing wrong loop check adds nothing and the tick stays quiet; a card that does not show the work wakes it with exactly one line naming the card and its fix",
              self.silent(quiet) and wakes(loud.stdout) and len(added) == 1 and line in added[0], self.say(loud))
+        repeats = [self.tick(BABYSIT) for _ in range(3)]
+        step("card check gate: the same card on the next ticks is told once, so a burst of GitHub events starts no model turn and sends no second message",
+             all(self.silent(tick) for tick in repeats), self.say(repeats[-1]))
+        other = line.replace("t_1abb3883", "t_2bcc4994")
+        self.program("loop-check", json.dumps({"findings": [{"line": line, "needs_action": True}, {"line": other, "needs_action": True}], "lines": [line, other], "needs_action": True}))
+        joined = self.tick(BABYSIT)
+        fresh_lines = [row for row in joined.stdout.splitlines() if row.startswith("faker-kit loop check:")]
+        step("card check gate: a second card that needs action wakes the gate with that card only, not the one already told",
+             wakes(joined.stdout) and len(fresh_lines) == 1 and "1 new card(s)" in fresh_lines[0] and other in fresh_lines[0] and line not in fresh_lines[0], self.say(joined))
+        self.program("loop-check", json.dumps({"findings": [], "lines": [], "ok": True, "needs_action": False}))
+        self.tick(BABYSIT)
         partial = {"ok": False, "partial": True, "candidates": 40, "reached": 12, "unreached": ["t_9", "t_10"]}
         self.program("loop-check", json.dumps({"findings": [], "lines": [], "needs_action": False, **partial}))
         unread = self.tick(BABYSIT)
