@@ -28,6 +28,7 @@ SUBSCRIPTION_PROVIDER = "claude-subscription-directsdk-experimental"
 
 WEBHOOK_HOST = "127.0.0.1"
 WEBHOOK_PORT = 8644
+WEBHOOK_RATE_LIMIT = 300
 PR_EVENTS = ("pull_request", "pull_request_review", "pull_request_review_comment", "pull_request_review_thread", "check_suite", "check_run",
              "workflow_run", "status", "issue_comment", "push")
 PROBE_FIELD = "faker_kit_probe"

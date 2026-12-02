@@ -67,10 +67,14 @@ def retry_scale() -> float:
 
 
 def run_gh(args: list[str], input: str | None = None, *, sleep: Callable[[float], None] = time.sleep, monotonic: Callable[[], float] = time.monotonic,
-           jitter: Callable[[], float] = random.random) -> str:
+           jitter: Callable[[], float] = random.random, timeout: float | None = None, wall: float | None = None) -> str:
     scale, started = retry_scale(), monotonic()
+    limit = RETRY_WALL_SECONDS * scale if wall is None else min(RETRY_WALL_SECONDS * scale, wall)
     for attempt in range(1, RETRY_ATTEMPTS + 1):
-        done = subprocess.run(["gh", *args], capture_output=True, text=True, input=input)
+        try:
+            done = subprocess.run(["gh", *args], capture_output=True, text=True, input=input, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            raise Refused(f"gh {' '.join(args[:2])} did not answer within {timeout:.0f} seconds") from None
         if done.returncode == 0:
             return done.stdout
         if args[:1] == ["api"] and "--include" in args:
@@ -84,7 +88,7 @@ def run_gh(args: list[str], input: str | None = None, *, sleep: Callable[[float]
         delay = max(RETRY_BASE_SECONDS * RETRY_FACTOR ** (attempt - 1), hint) * scale
         delay += delay * RETRY_JITTER * jitter()
         waited = monotonic() - started
-        if attempt == RETRY_ATTEMPTS or waited + delay > RETRY_WALL_SECONDS * scale:
+        if attempt == RETRY_ATTEMPTS or waited + delay > limit:
             raise Refused(f"{message} (GitHub is rate limiting this login; gave up after {attempt} attempts over {waited:.0f} seconds, so wait for the limit to reset and run it again)")
         sleep(delay)
     raise AssertionError("unreachable")

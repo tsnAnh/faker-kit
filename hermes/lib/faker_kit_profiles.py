@@ -35,6 +35,7 @@ SUBSCRIPTION_PLUGIN = "claude-subscription-directsdk"
 SUBSCRIPTION_DEFAULT_MODEL = "sonnet"
 PLUGIN_CLAUDE_DIR_ENV = "CLAUDE_SUBSCRIPTION_DIRECTSDK_CONFIG_DIR"
 KIT_OWNED_MARK = "\nKIT_OWNED = True\n"
+NO_AGENT_MODE = "no-agent"
 GATE_LIBRARIES = (("cron/scripts", "faker_kit_gate.py"), ("cron/scripts", "faker_kit_gate_news.py"), ("lib", "faker_kit_cron_list.py"))
 RETIRED_JOBS = {"project-jobs.md": ("faker-kit-issues", "faker-kit-security", "faker-kit-incidents")}
 JOBS_PAUSED_REASON = "Awaiting the bot's GitHub login"
@@ -287,22 +288,29 @@ class Profiles:
                 continue
             if not job["script"] and KIT_GATE_SCRIPT.match(Path(str(current.get("script") or "")).name):
                 script_args = ["--script", ""]
-            if not applied(records.get(job["name"]), current, digests[job["name"]]):
+            mode_drift = job["no_agent"] and not str(current.get("mode") or "").startswith(NO_AGENT_MODE)
+            if mode_drift or not applied(records.get(job["name"]), current, digests[job["name"]]):
                 hermes("-p", bot, "cron", "edit", current["id"], "--schedule", schedule, "--prompt", job["prompt"], *script_args,
-                       *(["--deliver", deliver] if job["chief"] else []))
+                       *(["--deliver", deliver] if job["chief"] else []), *(["--no-agent"] if mode_drift else []))
                 edited = True
             if enabled and not current["enabled"] and (records.get(job["name"]) or {}).get("awaiting_login") is True:
                 hermes("-p", bot, "cron", "resume", current["id"])
                 edited = True
-        removed = self.retire_jobs(bot, spec, existing, {target.name for target, _ in scripts.values()})
+        removed = self.retire_jobs(bot, RETIRED_JOBS.get(spec, ()), existing, {target.name for target, _ in scripts.values()})
         if created or edited or removed or duplicates:
             waiting = set() if enabled else {*created, *(name for name, record in records.items() if record.get("awaiting_login") is True)}
             self.record_jobs(bot, digests, waiting)
         return JobChanges(created, removed, duplicates)
 
-    def retire_jobs(self, bot: str, spec: str, existing: dict[str, dict], kept_scripts: set[str]) -> list[str]:
+    def drop_jobs(self, bot: str, spec: str) -> list[str]:
+        with self.job_lock(bot):
+            jobs = cron_spec(self.pkg / "cron" / spec, bot)
+            existing, _ = self.keep_one(bot, self.by_kit_name(cron_copies(hermes("-p", bot, "cron", "list", "--all")), jobs), set(), self.job_records(bot))
+            return self.retire_jobs(bot, tuple(job["name"] for job in jobs), existing, set())
+
+    def retire_jobs(self, bot: str, names: tuple[str, ...], existing: dict[str, dict], kept_scripts: set[str]) -> list[str]:
         removed = []
-        for name in RETIRED_JOBS.get(spec, ()):
+        for name in names:
             current = existing.get(name)
             if current is not None:
                 hermes("-p", bot, "cron", "remove", current["id"])

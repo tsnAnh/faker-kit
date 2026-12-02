@@ -140,6 +140,7 @@ from faker_kit_machine import (
     PROBE_FIELD,
     WEBHOOK_HOST,
     WEBHOOK_PORT,
+    WEBHOOK_RATE_LIMIT,
     Machine,
     MachineError,
     Project,
@@ -238,6 +239,7 @@ from faker_kit_text import refresh as refresh_text
 from faker_kit_thread import NEEDS_DECISION, NEEDS_VERDICT, THREAD_ID, THREAD_STATES, USAGE, park, record
 from faker_kit_touches import TOUCHES_FIELD, overlap_refusal, parse_touches
 from faker_kit_units import SESSION_URL
+from faker_kit_webhook_heal import heal as heal_webhooks
 from install_config import InstallError, config_set, hermes, mapping, value_at
 
 RECENT_CLOSED_PAGES = 3
@@ -282,8 +284,8 @@ LOOP_ACTIONS = {"chief": ("show", "set", "digest", "migrate", "reconcile", "back
                 "project": ("show", "set", "migrate", "unit", "reconcile", "ready", "backfill", "close", "check", "title", "thread")}
 ROLE_COMMANDS = {
     "project": {"launch", "merge", "status", "andon", "incidents", "issues", "loop", "news", "session", "item", "pickup", "host", "packet", "gateway"},
-    "bootstrap": {"add-project", "launch", "status", "andon", "refresh", "import", "gateway"},
-    "chief": {"status", "handoff", "packet", "loop", "item", "add-project", "merge", "refresh", "pickup", "host", "gateway"},
+    "bootstrap": {"add-project", "launch", "status", "andon", "refresh", "import", "gateway", "webhooks"},
+    "chief": {"status", "handoff", "packet", "loop", "item", "add-project", "merge", "refresh", "pickup", "host", "gateway", "webhooks"},
 }
 HOST_BOT_ROLES = ("chief", "project")
 OWNER_ONLY = {"install", "runner", "projects", "host"}
@@ -303,6 +305,11 @@ GATEWAY_RESTART = "faker-kit gateway restart"
 BOT_TURN_NO_RESTART = "a bot's turn never restarts the gateway"
 Poster = Callable[[str, dict[str, str], bytes], "int | str"]
 Refresher = Callable[[Path], str]
+Spawner = Callable[[list[str]], None]
+
+
+def spawn_detached(argv: list[str]) -> None:
+    subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
 
 def post_ping(url: str, headers: dict[str, str], body: bytes) -> int | str:
@@ -403,8 +410,9 @@ class Kit:
     def __init__(self, run: Runner = run_gh, cloud: Cloud | None = None, home: Path | None = None, now: Callable[[], float] = time.time,
                  fetch_api: FetchJson = fetch_json, fetch_url: FetchStatus = fetch_status, sleep: Callable[[float], None] = time.sleep, post: Poster = post_ping,
                  tool: Tool = run_tool, refresher: Refresher = refresh, claude_state: ClaudeState = claude_cli_state,
-                 kanban_runner: Callable[[str], KanbanRunner] = hermes_runner, monotonic: Callable[[], float] = time.monotonic) -> None:
+                 kanban_runner: Callable[[str], KanbanRunner] = hermes_runner, monotonic: Callable[[], float] = time.monotonic, spawn: Spawner = spawn_detached) -> None:
         self.claude_state = claude_state
+        self.spawn = spawn
         self.kanban_runner = kanban_runner
         self.runners: dict[str, KanbanRunner] = {}
         self.monotonic = monotonic
@@ -2620,6 +2628,16 @@ class Kit:
             if changes.duplicates:
                 out["jobs_duplicates_removed"] = changes.duplicates
             out["jobs_active"] = active
+        if bot.role == "bootstrap":
+            if any(b.role == "chief" for b in self.policy().bots.values()):
+                dropped = self.profiles.drop_jobs(bot.name, "bootstrap-jobs.md")
+                if dropped:
+                    out["jobs_removed"] = dropped
+            else:
+                active = self.profiles.github_login(home, self.machine_login())
+                changes = self.profiles.ensure_jobs(bot.name, "bootstrap-jobs.md", {}, None, active)
+                out["jobs_created"], out["jobs_removed"] = changes.created, changes.removed
+                out["jobs_active"] = active
         return out
 
     def resolve_repo(self, name: str) -> tuple[int, str]:
@@ -2664,7 +2682,7 @@ class Kit:
                 found.append({"bot": bot, "project": entry["project"], "repo": stored, "adopted": False, "reason": scrub(str(err))[:160]})
                 continue
             if canonical_id != stored_id:
-                found.append({"bot": bot, "project": entry["project"], "repo": stored, "adopted": False,
+                found.append({"bot": bot, "project": entry["project"], "repo": stored, "adopted": False, "different_repository": True,
                               "reason": f"{stored} is repository id {stored_id} but {canonical} is repository id {canonical_id}; a project has one repository, so nothing was changed"})
                 continue
             self.register_project(data, canonical, bot, entry["project"], dict.fromkeys(SCHEDULE_DEFAULTS), None, stored)
@@ -2820,6 +2838,10 @@ class Kit:
             raise Refused(str(result.get("line")))
         return [str(result.get("line"))]
 
+    def webhooks_command(self, as_json: bool) -> object:
+        report = heal_webhooks(self)
+        return report.as_json() if as_json else report.lines
+
     def restart_gateway(self, wait: float | None = 120) -> str | None:
         try:
             hermes("-p", "default", "gateway", "restart", timeout=wait)
@@ -2846,7 +2868,8 @@ class Kit:
                 self.sleep(PING_PAUSE_SECONDS)
         return answer
 
-    def ping_routes(self, bot: str, hooks: list[dict], problem: str | None, public: bool = True, local: bool = True) -> tuple[list[str], list[str]]:
+    def ping_routes(self, bot: str, hooks: list[dict], problem: str | None, public: bool = True, local: bool = True,
+                    attempts: int = PING_ATTEMPTS) -> tuple[list[str], list[str]]:
         secret = parse_env_file(self.root / ".env").get(secret_env(bot), "")
         listener = os.environ.get(LISTENER_ENV) or f"http://{WEBHOOK_HOST}:{WEBHOOK_PORT}"
         failed, unreachable = [], []
@@ -2854,7 +2877,7 @@ class Kit:
             path = urlsplit(hook["url"]).path
             route = path.rsplit("/", 1)[-1]
             if local:
-                answer = self.signed_ping(listener.rstrip("/") + path, secret)
+                answer = self.signed_ping(listener.rstrip("/") + path, secret, attempts)
                 ok = isinstance(answer, int) and 200 <= answer < 300
                 hook["ping"] = "ok" if ok else str(answer)
                 if not ok:
@@ -2863,7 +2886,7 @@ class Kit:
                     continue
             if not public:
                 continue
-            answer = self.signed_ping(hook["url"], secret)
+            answer = self.signed_ping(hook["url"], secret, attempts)
             hook.pop("public_cause", None)
             hook.pop("public_why", None)
             hook["public_ping"] = "ok" if isinstance(answer, int) and 200 <= answer < 300 else str(answer)
@@ -3296,6 +3319,8 @@ class Kit:
         config_set(self.root, "default", (*listener, "enabled"), True)
         config_set(self.root, "default", (*listener, "extra", "host"), WEBHOOK_HOST)
         config_set(self.root, "default", (*listener, "extra", "port"), WEBHOOK_PORT)
+        if value_at(mapping(self.root / "config.yaml"), (*listener, "extra", "rate_limit")) is None:
+            config_set(self.root, "default", (*listener, "extra", "rate_limit"), WEBHOOK_RATE_LIMIT)
         env = parse_env_file(self.root / ".env")
         done = []
         for bot, repo in projects:
@@ -3338,14 +3363,14 @@ class Kit:
         if moved:
             print(f"faker-kit: moved {', '.join(moved)} from config.yaml to {SUBSCRIPTIONS_FILE}, which the gateway re-reads on every event", file=sys.stderr)
 
-    def github_hook(self, repo: str, url: str, events: list[str], secret: str) -> str:
+    def github_hook(self, repo: str, url: str, events: list[str], secret: str, renew_secret: bool = False) -> str:
         hooks = json.loads(self.run(["api", f"repos/{repo}/hooks?per_page=100"]) or "[]")
         current = next((h for h in hooks if (h.get("config") or {}).get("url") == url), None)
         body = {"active": True, "events": events, "config": {"url": url, "content_type": "json", "insecure_ssl": "0", "secret": secret}}
         if current is None:
             self.run(["api", "-X", "POST", f"repos/{repo}/hooks", "--input", "-"], input=json.dumps({"name": "web", **body}))
             return "created"
-        if set(current.get("events") or ()) == set(events) and current.get("active") is True:
+        if not renew_secret and set(current.get("events") or ()) == set(events) and current.get("active") is True:
             return "unchanged"
         self.run(["api", "-X", "PATCH", f"repos/{repo}/hooks/{int(current['id'])}", "--input", "-"], input=json.dumps(body))
         return "updated"
@@ -3424,8 +3449,8 @@ class Kit:
             return "unverifiable"
         return "delivered" if verdict(answer, event).accepted else "not delivered"
 
-    def job_state(self, bot: str) -> dict:
-        code, text = self.tool(["hermes", "-p", bot, "cron", "list", "--all"], 60)
+    def job_state(self, bot: str, seconds: int = 60) -> dict:
+        code, text = self.tool(["hermes", "-p", bot, "cron", "list", "--all"], seconds)
         if code != 0:
             return {"readable": False}
         wanted = {route["cron_job"] for route in routes(bot).values()}
@@ -3508,6 +3533,10 @@ def parser() -> argparse.ArgumentParser:
     cmd.add_argument("--claude-subscription", action="store_true")
     secret_flag(cmd)
     cmd = sub.add_parser("refresh")
+    cmd = sub.add_parser("webhooks", description="Check every project bot's GitHub webhooks and repair what can be repaired: the hook on GitHub, the gateway's stored route, lost deliveries, "
+                         "a failed babysit run. Prints nothing unless the owner has something to do")
+    cmd.add_argument("action", choices=("heal",))
+    cmd.add_argument("--json", action="store_true")
     cmd = sub.add_parser("host")
     cmd.add_argument("action", choices=HOST_ACTIONS)
     cmd.add_argument("--json", action="store_true", default=True, help="accepted and always on: host prints one JSON envelope for the Pal app")
@@ -3688,6 +3717,8 @@ def run_command(args: argparse.Namespace, kit: Kit, who: str, stdin: IO[bytes]) 
         return [line, *kit.rename_lines(), *(kit.reapply_profiles() if line.startswith(CURRENT_PREFIX) else [])]
     if args.command == "projects":
         return kit.project_names()
+    if args.command == "webhooks":
+        return kit.webhooks_command(args.json)
     if args.command == "host":
         return {"status": kit.host_status, "update": kit.host_update, "reload": kit.host_reload, "rotate": kit.host_rotate}[args.action]()
     if args.command == "add-project":
@@ -3778,7 +3809,7 @@ def main(argv: list[str] | None = None, run: Runner = run_gh, cloud: Cloud | Non
          sleep: Callable[[float], None] = time.sleep, post: Poster = post_ping, tool: Tool = run_tool, refresher: Refresher = refresh,
          stdin: IO[bytes] | None = None, claude_state: ClaudeState = claude_cli_state, kanban_runner: Callable[[str], KanbanRunner] = hermes_runner,
          monotonic: Callable[[], float] = time.monotonic, gateway_spawn: Callable[[str, int], None] | None = None,
-         process_rows: Callable[[], str] = process_listing) -> int:
+         process_rows: Callable[[], str] = process_listing, spawn: Spawner = spawn_detached) -> int:
     given = sys.argv[1:] if argv is None else argv
     try:
         args = parser().parse_args(argv)
@@ -3795,7 +3826,7 @@ def main(argv: list[str] | None = None, run: Runner = run_gh, cloud: Cloud | Non
     kit: Kit | None = None
     try:
         kit = Kit(run, cloud, now=now, fetch_api=fetch_api, fetch_url=fetch_url, sleep=sleep, post=post, tool=tool, refresher=refresher, claude_state=claude_state,
-                  kanban_runner=kanban_runner, monotonic=monotonic)
+                  kanban_runner=kanban_runner, monotonic=monotonic, spawn=spawn)
         kit.gateway_spawn = gateway_spawn or kit.spawn_gateway_worker
         kit.process_rows = process_rows
         out = run_command(args, kit, bot or current_bot(), stdin or sys.stdin.buffer)
@@ -3815,7 +3846,8 @@ def main(argv: list[str] | None = None, run: Runner = run_gh, cloud: Cloud | Non
     if wants_json and isinstance(out, dict) and "ok" in out and "code" in out:
         print(json.dumps(out, ensure_ascii=False))
         return 0 if out["ok"] else EXIT_REFUSED
-    print("\n".join(out) if isinstance(out, list) else json.dumps(out, ensure_ascii=False))
+    if out != [] or args.command != "webhooks":
+        print("\n".join(out) if isinstance(out, list) else json.dumps(out, ensure_ascii=False))
     if isinstance(out, dict) and out.get("failed_projects"):
         print("faker-kit: install finished, but " + "; ".join(f"project {f['project']} ({f['repo']}): {f['error']}" for f in out["failed_projects"]), file=sys.stderr)
         return EXIT_PARTIAL
