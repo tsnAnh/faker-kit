@@ -200,6 +200,11 @@ if args[0] == "api":
             print(f"HTTP/2.0 {limited['status']} Limited\r\n{after}\r\n" + json.dumps({"message": limited["message"]}))
         fail(f"gh: {limited['message']} (HTTP {limited['status']})")
     other_repo = "/".join(route.split("/")[1:3])
+    named_route = route
+    renamed = state.get("repo_aliases", {}).get(other_repo.lower())
+    if renamed and route.startswith("repos/"):
+        route = route.replace(other_repo, renamed, 1)
+        other_repo = renamed
     if other_repo in root_state.get("alt", {}):
         state = root_state["alt"][other_repo]
     prefix = f"repos/{state['repo']}"
@@ -254,7 +259,8 @@ if args[0] == "api":
     elif route == prefix or (re.fullmatch(r"repos/[^/]+/[^/]+", route) and route[len("repos/"):] not in state.get("unreadable_repos", [])):
         asked = route[len("repos/"):]
         canonical = state.get("repo_aliases", {}).get(asked.lower(), asked)
-        answer({"id": state.get("repo_ids", {}).get(canonical.lower(), 1 + sum(map(ord, canonical.lower()))), "default_branch": "main", "full_name": canonical,
+        known_id = state.get("repo_ids", {}).get(canonical.lower(), 1 + sum(map(ord, canonical.lower())))
+        answer({"id": state.get("asked_ids", {}).get(named_route[len("repos/"):].lower(), known_id), "default_branch": "main", "full_name": canonical,
                 "permissions": {"push": asked not in state.get("readonly_repos", [])}})
     elif route == prefix + "/commits/main":
         answer({"sha": state["main_head"]})
@@ -432,12 +438,23 @@ if len(args) == 2 and args[0] == "--cloud":
         out.write(json.dumps({"argv": args, "cwd": os.getcwd(), **chosen}) + "\n")
     print("Created cloud session: Task", flush=True)
     print("View: https://claude.ai/code/session_01E2Eabc" + (str(os.getpid()) if os.environ.get("E2E_CLAUDE_UNIQUE") else "") + "?from=cli&m=0", flush=True)
-elif args[:2] == ["-p", "--cloud"] and len(args) == 4:
+elif args[:1] == ["-p"] and "--cloud" in args:
+    shown = "json" if args[1:3] == ["--output-format", "json"] else None
+    rest = [a for i, a in enumerate(args[1:], 1) if not (shown and i in (1, 2))]
     with open(os.environ["E2E_CLAUDE_LOG"], "a") as out:
-        out.write(json.dumps({"argv": args, "cwd": os.getcwd(), "steer": True}) + "\n")
-    if args[2].endswith("01E2Efail"):
+        out.write(json.dumps({"argv": ["-p", *rest], "cwd": os.getcwd(), "steer": True, "format": shown}) + "\n")
+    session = rest[1]
+    sent_text = "Sent to cloud session.\nSession ID: " + session + "\nView: https://claude.ai/code/" + session
+    if session.endswith("01E2Efail"):
         sys.exit(1)
-    print(json.dumps({"ok": True, "session_id": args[2], "url": "https://claude.ai/code/" + args[2]}))
+    if session.endswith("01E2Earchived"):
+        reason = "cloud session " + session + " is archived and cannot accept new messages"
+        print(json.dumps({"ok": False, "session_id": session, "error": reason}) if shown else "Error: " + reason)
+        sys.exit(1)
+    if session.endswith("01E2Etext") or not shown:
+        print(sent_text)
+    else:
+        print(json.dumps({"ok": True, "session_id": session, "url": "https://claude.ai/code/" + session}))
 elif args == ["--version"]:
     print("2.1.300 (Claude Code)")
 elif args == ["auth", "status"]:
@@ -4611,6 +4628,26 @@ def host_scenario(run: Run, work: Path) -> None:
     run.step("a second host update changes nothing in the tunnel: same bytes, no new backup, no restart, changed false",
              code == 0 and again["data"]["changed"] is False and (tunnel.config.read_text(), tunnel.restarts(), len(tunnel.backups())) == snapshot
              and "already" in next(s["detail"] for s in again["data"]["steps"] if s["name"] == "public_tunnel"), out[:300])
+
+    bots_path = h.team / "bots.yaml"
+    named = bots_path.read_text()
+    renamed_to = "acme/shop-next"
+    h.update_gh(lambda st: st.update(repo_aliases={"acme/shop": renamed_to, renamed_to: renamed_to}, repo_ids={renamed_to: 77}, asked_ids={"acme/shop": 5}))
+    code, out, err, other_id = host("update", tool=tunnel, refresher=refresher)
+    run.step("host update leaves bots.yaml alone and says why when the name GitHub redirects to has another repository id than the stored name",
+             code == 0 and bots_path.read_text() == named and "repository id 5" in next(s["detail"] for s in other_id["data"]["steps"] if s["name"] == "repositories"), out[:300])
+    h.update_gh(lambda st: st.update(asked_ids={}))
+    code, out, err, adopted = host("update", tool=tunnel, refresher=refresher)
+    kept = yaml.safe_load(bots_path.read_text())["bots"][BOT]
+    others = {k: v for k, v in yaml.safe_load(named)["bots"][BOT].items() if k != "repo"}
+    detail = next(s["detail"] for s in adopted["data"]["steps"] if s["name"] == "repositories")
+    run.step("host update adopts a renamed repository: bots.yaml names the canonical repository, the bot's project and schedule are kept, and the step reports the rename",
+             code == 0 and kept["repo"] == renamed_to and {k: v for k, v in kept.items() if k != "repo"} == others and "renamed acme/shop -> acme/shop-next" in detail, out[:300])
+    code, out, err, steady = host("update", tool=tunnel, refresher=refresher)
+    run.step("a second host update after the rename adds no repositories step and changes nothing",
+             code == 0 and "repositories" not in steps_of(steady) and yaml.safe_load(bots_path.read_text())["bots"][BOT] == kept, out[:300])
+    bots_path.write_text(named)
+    h.update_gh(lambda st: st.update(repo_aliases={}, repo_ids={}, asked_ids={}))
 
     odd = Tunnel(work / "tunnel-odd", OTHER_TUNNEL)
     code, out, err, unmanaged = host("update", tool=odd, refresher=refresher)

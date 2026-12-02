@@ -6,26 +6,20 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from faker_kit_card_watch import ENDED_THREADS, open_card, session_of, unit_card
-from faker_kit_cloud import SESSION_ID, CloudError
+from faker_kit_cloud import SESSION_ID
 from faker_kit_gh import Gh, Refused, scrub
-from faker_kit_items import FOLLOW_UP_WORK, OWNER_QUESTION, SOURCE_SUMMARY, Item, by_unit, quoted
+from faker_kit_items import by_unit, quoted
 from faker_kit_kanban import Card, Header, Kanban, KanbanError
 from faker_kit_liveness import (
-    ACCOUNT,
-    ACCOUNT_CHARS,
     BRANCH_PREFIX,
     CHECKED_REFRESH_SECONDS,
     FACTS,
     FACTS_CHARS,
-    MAX_QUESTIONS,
     NO_OUTPUT,
-    OUTPUT_SEP,
     STEER_WINDOW_SECONDS,
     TIMEBOX_SECONDS,
     UNATTRIBUTED,
     UNREADABLE,
-    Excerpt,
-    excerpt_of,
     number,
     stamp_of,
     stamp_time,
@@ -33,8 +27,6 @@ from faker_kit_liveness import (
 from faker_kit_reviews import instant
 from faker_kit_session_card import steered_at
 from faker_kit_session_summary import MARKER, closing_comments
-from faker_kit_summary_items import ident_of, scan_text
-from faker_kit_summary_scan import Summary, Tally, settle_item
 from faker_kit_text import refresh
 from faker_kit_thread import NEEDS_VERDICT, park
 
@@ -61,10 +53,7 @@ class Pass:
     locked: Callable[[], contextlib.AbstractContextManager[None]]
     spent: Callable[[], bool]
     verdict: bool
-    tally: Tally
-    probe: Callable[[str], str]
     rows: list[dict] = field(default_factory=list)
-    probed: int = 0
 
 
 def commit_time(gh: Gh, sha: str) -> float | None:
@@ -134,44 +123,6 @@ def session_id(header: Header) -> str | None:
     return next((s for s in (session_of(header), *header.lines("Session")) if s and SESSION_ID.fullmatch(s)), None)
 
 
-def make_items(tally: Tally, held: dict[str, Card], unit: str, found: Excerpt, now: float) -> list[dict]:
-    made: list[dict] = []
-    seen: set[str] = set()
-    raws = [*scan_text("**Open questions**\n" + found.questions, "session probe"), *scan_text("**Skipped**\n" + found.skipped, "session probe")]
-    for raw in raws:
-        if raw.cls not in (OWNER_QUESTION, FOLLOW_UP_WORK) or len(seen) >= MAX_QUESTIONS:
-            continue
-        ident = ident_of(unit, raw.line)
-        if ident in seen:
-            continue
-        seen.add(ident)
-        item = Item(SOURCE_SUMMARY, raw.cls, ident, 0, "", False, "session probe", quoted(raw.line), "", now)
-        row = settle_item(tally, held, item, Summary(unit, 0, "", "", "", ()), False)
-        made.append({"ident": ident, "class": raw.cls, "action": row["action"], "card": row.get("card")})
-    return made
-
-
-def account_of(p: Pass, card: Card, cards: list[Card]) -> tuple[str, list[dict]] | None:
-    assert card.header is not None
-    session = session_id(card.header)
-    if session is None:
-        return f"{ACCOUNT}unavailable (the unit card records no session)", []
-    if p.probed:
-        return None
-    p.probed += 1
-    try:
-        text = p.probe(session)
-    except CloudError as err:
-        return f"{ACCOUNT}unavailable ({scrub(str(err))[:120]})", []
-    found = excerpt_of(text)
-    if not (found.state or found.action or found.questions or found.skipped):
-        return f"{ACCOUNT}unavailable (the session's account had no readable section)", []
-    held = {c.key: c for c in cards if c.key}
-    items = make_items(p.tally, held, card.slug, found, p.now)
-    asked = f" | open questions: {len([i for i in items if i['class'] == OWNER_QUESTION])} | skipped: {len([i for i in items if i['class'] == FOLLOW_UP_WORK])}" if items else ""
-    return f"{ACCOUNT}state: {quoted(found.state)} | last action: {quoted(found.action)}{asked}"[:ACCOUNT_CHARS], items
-
-
 def write(p: Pass, card: Card, changes: dict[str, str | None]) -> bool:
     header = card.header
     assert header is not None
@@ -239,14 +190,10 @@ def watch_card(p: Pass, card: Card, cards: list[Card], branches: tuple[dict, set
     if how:
         shown = {**fields, **{k: v for k, v in changes.items() if v is not None}}
         facts = output_of(p, shown, unit, cards, pr, said)
-        account = account_of(p, card, cards)
-        if account is None:
-            row["deferred"] = "one session probe per pass"
-        else:
-            if facts.startswith(NO_OUTPUT) and p.verdict and card.status in ("ready", "running"):
-                park(p.kanban, card, NEEDS_VERDICT)
-            changes.update({"Finished": f"{stamp_of(p.now)} {how}"[:300], "Output": f"{FACTS}{facts}{OUTPUT_SEP}{account[0]}"})
-            row.update({"finished": how, "items": account[1]})
+        if facts.startswith(NO_OUTPUT) and p.verdict and card.status in ("ready", "running"):
+            park(p.kanban, card, NEEDS_VERDICT)
+        changes.update({"Finished": f"{stamp_of(p.now)} {how}"[:300], "Output": f"{FACTS}{facts}"})
+        row["finished"] = how
     row["wrote"] = write(p, card, changes)
     row.update({"pr": pr, "pushed": changes.get("Pushed"), "head": changes.get("Head"), })
     return row

@@ -219,6 +219,19 @@ def reviews_scenario(run: Run) -> None:
              any(r["action"] == "unreadable" for r in unread["items"]) and board.mutations() == mutations, json.dumps(unread["items"])[:200])
     run.update_gh(lambda state: state.__setitem__("fail_reads", []))
 
+    archived = "session_01E2Earchived"
+    run.update_gh(lambda state: state["pulls"].append(pull(29, "review-archived")))
+    assert project("loop", "unit", "review-archived", "--title", "Visitors see change 29", "--pr", "29")[0] == 0
+    add_footer("review-archived", f"Session: https://claude.ai/code/{archived}")
+    feed(29, reviews=[review(901, "alice", "CHANGES_REQUESTED", "Please add tests.", stamp(run, 2))])
+    asked = len(sent())
+    first = [r for r in scan()["items"] if r["pr"] == 29]
+    after_first = len(sent())
+    second = [r for r in scan()["items"] if r["pr"] == 29]
+    run.step("review items: a follow-up to an archived session is tried once, says the session is archived and the item waits on the bot, and the next ticks send nothing to it again",
+             after_first == asked + 1 and not any(r["action"] == "steer-failed" for r in second) and after_first == len(sent())
+             and [r["action"] for r in first] == ["steer-failed"] and "is archived" in first[0]["line"] and "ready card" in first[0]["line"], json.dumps([first, second])[:400])
+
     skill = (SKILLS / "dispatch" / "SKILL.md").read_text()
     chief_skill = (SKILLS / "chief" / "SKILL.md").read_text()
     run.step("the dispatch skill describes the item commands in one table row and the gate's line once, and the chief skill the review notice and waive once",

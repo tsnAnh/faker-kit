@@ -5,7 +5,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from faker_kit_card_watch import session_of
-from faker_kit_cloud import SESSION_ID, CloudError
+from faker_kit_cloud import SESSION_ID, CloudError, SessionArchived
 from faker_kit_gh import Gh, Refused
 from faker_kit_items import (
     CHANGES_REQUESTED,
@@ -59,7 +59,7 @@ def label_of(item: Item, card_id: str) -> str:
 
 def ours(scan: Scan, pull: dict, units: dict[str, Card]) -> tuple[str | None, str | None]:
     unit = unit_of(pull)
-    if from_fork(pull, scan.gh.repo):
+    if from_fork(pull):
         return None, "pull request comes from a fork"
     if not unit:
         return None, "no `Unit: <id>` first line in the body"
@@ -91,6 +91,8 @@ def send(scan: Scan, card: Card, item: Item, unit: str, session: str, row: dict)
     scan.kanban.edit_body(fresh.id, with_steer(fresh.header, session, scan.stamp(), scan.now()))
     try:
         scan.steer(session, steer_message(item, unit))
+    except SessionArchived:
+        return {**row, "action": "steer-failed", "line": f"{label_of(item, card.id)}: session {session} is archived and takes no follow-up, so the item waits on {scan.bot} as a ready card"}
     except CloudError:
         scan.kanban.edit_body(fresh.id, fresh.header)
         return {**row, "action": "steer-failed", "line": f"{label_of(item, card.id)}: the follow-up to session {session} was not delivered; the next tick tries again"}

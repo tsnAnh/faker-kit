@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import json
+import time
 from typing import TYPE_CHECKING
 
 import yaml
+from kanban_scenario import commit_of, head_of
 
 if TYPE_CHECKING:
     from kanban_scenario import Board
@@ -99,3 +101,30 @@ def hook_rename_steps(run: Run) -> None:
              code == 0 and yaml.safe_load(bots_file.read_text())["bots"]["crm-bot"] == {**before, "repo": new} and hooks and {h["repo"] for h in hooks} == {new}
              and {h["hook"] for h in hooks} == {"unchanged"} and sorted(h["config"]["url"] for h in run.gh_now()["hooks"]) == urls and done.get("webhooks_live") is True
              and done.get("rename", {}).get("from") == old and done["next"] == [], err.strip() or out[:300])
+
+
+def settle_after_rename_steps(run: Run, board: Board) -> None:
+    bots_file = run.team / "bots.yaml"
+    kept = bots_file.read_text()
+    data = yaml.safe_load(kept)
+    data["bots"][BOT]["repo"] = OLD
+    bots_file.write_text(yaml.safe_dump(data))
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(run.clock))
+    landed = {**run.pull(731, head_of(731)), "body": "Unit: rn-landed\n\nChange", "state": "closed", "merged_at": "2026-10-10T00:00:00Z", "merge_commit_sha": commit_of(731)}
+    live = {**run.pull(732, head_of(732)), "body": "Unit: rn-live\n\nChange"}
+    foreign = {**run.pull(733, head_of(733)), "body": "Unit: rn-fork\n\nChange", "head_repo": "someone/acme-widgets-next"}
+    run.update_gh(lambda state: (state.update(repo=NEW, repo_aliases={OLD: NEW, NEW: NEW}, repo_ids={NEW: REPO_ID}), state["pulls"].extend([landed, live, foreign]),
+                                 state.setdefault("commit_dates", {}).update({p["head"]: stamp for p in (landed, live, foreign)})))
+    for unit in ("rn-landed", "rn-live"):
+        assert run.kit("loop", "unit", unit, "--title", f"Widgets {unit}", bot=BOT)[0] == 0
+    code, out, err = run.kit("loop", "reconcile", bot=BOT)
+    report = json.loads(out) if code == 0 else {}
+    states = {name: str(board.by_key()[f"faker-kit:{PROJECT}:{name}"]["body"]) for name in ("rn-landed", "rn-live")}
+    run.step("repo rename: with bots.yaml still naming the old repository, a unit whose pull request merged under the new name settles on the first reconcile and nothing is unreadable",
+             code == 0 and "State: merged" in states["rn-landed"] and "PRs: 731" in states["rn-landed"] and report.get("unreadable") == 0
+             and "State: merged" not in states["rn-live"], err.strip() or out[:300])
+    code, out, err = run.kit("status", bot=BOT)
+    run.step("repo rename: with the old name configured, the open unit pull request is found, and a pull request from a fork of the renamed repository is still not one of ours",
+             code == 0 and "#732" in out and "#733" not in out, err.strip() or out[:300])
+    bots_file.write_text(kept)
+    run.update_gh(lambda state: state.update(repo_aliases={}, repo_ids={}))

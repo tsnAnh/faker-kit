@@ -302,7 +302,7 @@ class Gates:
              and first.stdout.splitlines()[6].startswith("Closing summaries to read: unit csv (#1, head aaaaaaa, ready)") and len(first.stdout.splitlines()) == 7
              and self.calls() == ["issues", "merge --pending", "item summaries", "loop reconcile", "loop ready", "session conflicts", "session ci", "item scan",
                                   "pickup status --no-job", "status", "news",
-                                  "session probe --due", "loop check"], self.say(first))
+                                  "loop check"], self.say(first))
         step("it stores the status fingerprint and the wake time as an owner-only file, with no temp file left beside it",
              set(stored) == {"fingerprint", "woke_at", "retries", "pulls", "asked", "units", "stuck"} and stored["asked"] == [f"csv|{'a' * 40}|ready"]
              and stored["retries"] == 0 and stored["stuck"] == []
@@ -552,7 +552,7 @@ class Gates:
         broken_again = self.tick(BABYSIT)
         step("ready gate: a loop ready that cannot run prints one line once, the rest of the tick still runs, and the next tick is quiet",
              wakes(broken.stdout) and "faker-kit loop ready could not check the draft unit pull requests this tick" in broken.stdout and "loop check" in self.calls()
-             and "session probe --due" in self.calls() and self.silent(broken_again), self.say(broken))
+             and self.silent(broken_again), self.say(broken))
         failed = {**READY_QUIET, "failed": [{"pr": 6, "unit": "csv-three", "head": "f" * 12, "reason": "GitHub refused"}]}
         self.program("loop-ready", json.dumps(failed))
         refused = self.tick(BABYSIT)
@@ -782,7 +782,7 @@ class Gates:
         lists = self.hermes_lists()
         opening = self.tick(BABYSIT)
         step("with no pull request open, no issue, and no notice the first tick is quiet, with no first-run wake, and records the empty status so the next pull request counts as a change",
-             self.silent(opening) and self.state(BABYSIT)["fingerprint"] == fingerprint_of([NO_PULLS]) and self.calls()[-4:] == ["status", "news", "session probe --due", "loop check"]
+             self.silent(opening) and self.state(BABYSIT)["fingerprint"] == fingerprint_of([NO_PULLS]) and self.calls()[-3:] == ["status", "news", "loop check"]
              and self.hermes_lists() == lists, self.say(opening))
         self.set_woke_at(BABYSIT, time.time() - 7 * 60 * 60)
         kept = self.snapshot(BABYSIT)
