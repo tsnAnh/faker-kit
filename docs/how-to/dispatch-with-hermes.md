@@ -180,4 +180,4 @@ Then add the project bot in Bot Mode and ask it for one small change, such as a 
 
 ## Where this differs from the design
 
-- **Gates, notices, and Slack go to Bot Chat.** Hermes delivers scheduled job output to `bot-chat:<profile>` and cannot target another named session. That delivery arrives as a turn the bot answers, so every delivered line starts with `faker-kit notice:`, and the guard taints any turn that contains it.
+- **Gates reach a bot as data, never the owner as text.** A gate prints lines for the bot's own turn and the bot answers in its own words and the owner's language, only when the owner must act. Hermes delivers a job's reply to `bot-chat:<profile>` and cannot target another named session; no kit job delivers raw kit text, and the guard taints any turn that contains `faker-kit notice:`.

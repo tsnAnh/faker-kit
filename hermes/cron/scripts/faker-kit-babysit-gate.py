@@ -3,7 +3,7 @@ import subprocess
 import time
 
 import faker_kit_gate as gate
-import faker_kit_gate_news as chief_news
+import faker_kit_gate_chief as chief
 
 KIT_OWNED = True
 JOB = "faker-kit-babysit"
@@ -72,7 +72,7 @@ def settle_cards() -> tuple[dict[str, str], dict[str, str], bool]:
                 found[key] = (f"{head} The kit never relaunches it (a second paid session); you replace it once, logged on the card, never while the first session can still push. "
                               f"Run faker-kit loop close {unit} --as superseded --reason \"{reason}\", "
                               f"then faker-kit loop unit {unit}-2 --title \"<the unit's title>\", write its brief again and launch it "
-                              "(the launch claims the card and allows one session per unit); the chief is told once by chief news; a second replacement needs the owner")
+                              "(the launch claims the card and allows one session per unit); a second replacement needs the owner")
         elif isinstance(row, dict):
             found[f"block-refused:{row.get('card')}:{row.get('detail', '')}"] = f"faker-kit loop reconcile: could not block unit {row.get('unit')} ({row.get('detail', '')}); the next pass retries"
     for row in report.get("asked") or []:
@@ -260,13 +260,13 @@ def main() -> None:
         write_told(set(picked), "pickup")
     lines = gate.untold_notices(JOB, gate.labeled_lines(gate.collapse(gate.status_lines())), time.time())
     news = f"faker-kit issues lists {len(issues)} issue(s) to handle" if issues else None
-    undelivered = chief_news.deliver(lines, time.time())
+    chief.wake_chief()
     told_cards = read_told("cards")
     cards, findings, kept_cards = card_check(told_cards)
     if kept_cards != told_cards:
         write_told(kept_cards, "cards")
     ready = f"faker-kit pickup: {len(fresh_picks)} ready unit card(s) to pick up" if fresh_picks else None
-    news = (news or (min(held) if held else None) or undelivered or cards
+    news = (news or (min(held) if held else None) or cards
             or (fresh_requests[0] if fresh_requests else None) or (refusals[0] if refusals else None) or (fresh_ready[0] if fresh_ready else None)
             or (conflicts[0] if conflicts else None) or (ci[0] if ci else None) or (fresh_items[0] if fresh_items else None) or (fresh_summaries[0] if fresh_summaries else None) or ready)
     told_pending = read_told("pending")
@@ -286,7 +286,6 @@ def main() -> None:
         json.dumps({"issues": issues}, sort_keys=True),
         "faker-kit status:",
         *wake.lines,
-        *([undelivered] if undelivered else []),
         *([cards] if cards else []),
         *sorted(held),
         *(line for line in [*fresh_requests, *refusals] if line not in held),

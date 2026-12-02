@@ -89,6 +89,8 @@ def flag_of(fields: dict[str, str], steer_at: float | None, now: float, open_pr:
     no_output = not fields.get("PRs") and pushed is None
     if no_output and reported is not None and reported[0] == IDLE and steer_at is not None and now - max(reported[1], steer_at) >= IDLE_SECONDS:
         return Flag(REPLACE, now - max(reported[1], steer_at), pushed, now - launched >= STUCK_LONG_SECONDS)
+    if no_output and reported is not None and reported[0] == IDLE and fields.get("Backend") == "t3code" and now - reported[1] >= IDLE_SECONDS:
+        return Flag(NO_PUSH, now - launched, pushed, now - launched >= STUCK_LONG_SECONDS)
     if no_output:
         if fields.get("Branch") in (UNATTRIBUTED, UNREADABLE):
             return None
@@ -107,7 +109,7 @@ def flag_of(fields: dict[str, str], steer_at: float | None, now: float, open_pr:
     return Flag(cls, age, pushed, now - max(pushed or launched, launched) >= STUCK_LONG_SECONDS)
 
 
-def fix_text(flag: Flag, unit: str, session: str, steered: bool, has_pr: bool = False) -> str:
+def fix_text(flag: Flag, unit: str, session: str, steered: bool, has_pr: bool = False, t3code: bool = False) -> str:
     if flag.cls == FINISHED_NO_OUTPUT:
         return (f"session unresponsive and nothing readable on GitHub; replace with a fresh brief: write a new brief, run faker-kit loop close {unit} --as superseded --reason TEXT, "
                 "then launch it as a new unit; never a second session while the first can still push")
@@ -115,6 +117,9 @@ def fix_text(flag: Flag, unit: str, session: str, steered: bool, has_pr: bool = 
         return (f"session unresponsive; replace with a fresh brief: write a new brief, run faker-kit loop close {unit} --as superseded --reason TEXT, then launch it as a new unit "
                 "(one replacement per unit, logged by the close reason; a unit that already ends in -2 is the owner's decision: launch nothing); "
                 "the kit never relaunches and a second session is never started while the first can still push")
+    if t3code:
+        return (f"read its thread ({session}) with mcp__t3code__t3_thread_read: when its turn ended unfinished, ask it once with mcp__t3code__t3_thread_send for the pull request or the "
+                f"closing summary, then record what you read with faker-kit loop thread {unit} --state running|completed|failed|interrupted")
     if has_pr:
         return "a unit with a pull request is never steered by session steer, so if it stays silent replace it with a fresh brief"
     if steered:

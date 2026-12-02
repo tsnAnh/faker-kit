@@ -260,6 +260,18 @@ def reports_scenario(run: Run, machine_yaml: str) -> None:
              and woke(report("rp-t3", "working")) is False,
              t3[1][:200] + t3[2])
 
+    fixture("rp-t3-idle", HOUR, Backend="t3code", Thread="thread-78")
+    assert woke(report("rp-t3-idle", "idle")) is False
+    reconcile()
+    t3_early = classes("rp-t3-idle")
+    run.clock += 16 * MINUTE
+    count = len(steers())
+    reconcile()
+    t3_line = json.dumps(project("loop", "check"))
+    run.step("session reports: a T3 unit idle for 16 minutes with no pull request is told to the bot with the thread to read, and the kit sends nothing to it itself",
+             t3_early == [] and classes("rp-t3-idle") == ["no_push"] and "mcp__t3code__t3_thread_read" in t3_line and "session steer rp-t3-idle" not in t3_line and len(steers()) == count,
+             t3_line[-600:])
+
     # finishing, pull requests and cards
     fixture("rp-done", 2 * HOUR)
     fixture("rp-failed", 2 * HOUR)

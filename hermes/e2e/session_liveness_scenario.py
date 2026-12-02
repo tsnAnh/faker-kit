@@ -50,8 +50,8 @@ def liveness_steps(run: Run, board: Board) -> None:
     def classes(unit: str) -> list[str]:
         return [f["class"] for f in findings(unit)]
 
-    def notices() -> dict[str, str]:
-        return {row["key"]: row["line"] for row in json_of(project("news")).get("notices", [])}
+    def digest() -> dict:
+        return json_of(run.kit("loop", "digest", bot=CHIEF, tool=cron))
 
     def items() -> list[dict]:
         return [t for t in board.state()["tasks"] if "Kind: item" in t["body"].splitlines()]
@@ -147,7 +147,7 @@ def liveness_steps(run: Run, board: Board) -> None:
     thread_pr = project("loop", "thread", "lv-t3-pr", "--state", "completed", "--thread", "thr-9")
     thread_no = project("loop", "thread", "lv-t3-no", "--state", "completed")
     assert project("loop", "reconcile")[0] == 0
-    notes = notices()
+    report = digest()
     out = field("lv-fin", "Output")
     run.step("session liveness 5: a cloud unit that posts a closing summary and opens a PR is finished (inferred), and its card records the summary pointer, PR, commits, files and artifacts",
              field("lv-fin", "Finished").endswith("closing summary comment (inferred from GitHub)")
@@ -166,13 +166,16 @@ def liveness_steps(run: Run, board: Board) -> None:
              and thread_pr[0] == 0 and thread_no[0] == 0 and field("lv-t3-no", "Output").startswith("GitHub facts: no output")
              and "Session account" not in field("lv-t3-no", "Output") and board.by_key()[key("lv-t3-no")]["status"] == "scheduled",
              f"{field('lv-t3-pr', 'Output')} | {field('lv-t3-no', 'Output')} | {board.by_key()[key('lv-t3-no')]['status']}")
-    finished = {k: v for k, v in notes.items() if k.startswith("finished|") and any(u in k for u in ("lv-nopush", "lv-fin", "lv-t3-pr", "lv-t3-no"))}
-    run.step("session liveness 5: each finished session yields exactly one notice line, `faker-kit notice: <unit>: finished, <what>`, keyed by unit and session",
-             sorted(v for v in finished.values()) == sorted(["faker-kit notice: lv-nopush: finished, no output", "faker-kit notice: lv-fin: finished, PR #803 open, 3 commit(s)",
-                                                           "faker-kit notice: lv-t3-pr: finished, PR #804 open, 1 commit(s)", "faker-kit notice: lv-t3-no: finished, no output"])
-             and len(finished) == 4, json.dumps(finished))
-    run.step("session liveness 5: a unit that reached replace gets its chief notice once", any(k.startswith("replace|lv-amb-a|") for k in notes), json.dumps(sorted(notes)))
+    units = ("lv-nopush", "lv-fin", "lv-t3-pr", "lv-t3-no")
+    finished = [row for row in report["finished"] if row["unit"] in units]
+    run.step("session liveness 5: the chief's digest lists each finished unit once with what it left behind, from the cards, and the kit sends no notice line",
+             sorted((row["unit"], row["what"]) for row in finished) == sorted([("lv-nopush", "no output"), ("lv-fin", "PR #803 open, 3 commit(s)"), ("lv-t3-pr", "PR #804 open, 1 commit(s)"),
+                                                                              ("lv-t3-no", "no output")])
+             and all(row["project"] == PROJECT for row in finished) and "faker-kit notice" not in json.dumps(report), json.dumps(finished))
+    run.step("session liveness 5: a unit that reached replace is in the chief's digest check lines",
+             any("unit lv-amb-a" in line and "replace:" in line for line in report["check"]), json.dumps(report["check"])[:300])
     run.clock += 24 * HOUR
-    again = notices()
-    run.step("session liveness 5: a unit silent for over 24 hours gets one stuck notice, and every earlier notice keeps its key so the chief's dedupe state sends none twice",
-             any(k.startswith("stuck24|lv-amb-b|") for k in again) and all(k in again for k in finished), json.dumps(sorted(again)))
+    again = digest()
+    run.step("session liveness 5: a unit silent for over 24 hours is in the digest check lines with its age, and every finished unit is still listed once",
+             any("unit lv-amb-b" in line and ("no_push:" in line or "silent_session:" in line) and " for 2" in line for line in again["check"])
+             and sorted(row["unit"] for row in again["finished"] if row["unit"] in units) == sorted(units), json.dumps(again["check"])[:300])

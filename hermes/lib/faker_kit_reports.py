@@ -126,10 +126,6 @@ def new_nonce() -> str:
     return secrets.token_hex(NONCE_BYTES)
 
 
-def report_key(webhook_secret: str, project: str, unit: str, nonce: str) -> str:
-    return session_report_key(webhook_secret, project, unit, nonce)
-
-
 def clean_note(raw: str, known: tuple[str, ...] = ()) -> str:
     text = ANSI.sub(" ", raw)
     text = CONTROL.sub(" ", text)

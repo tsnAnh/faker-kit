@@ -36,9 +36,10 @@ SUBSCRIPTION_DEFAULT_MODEL = "sonnet"
 PLUGIN_CLAUDE_DIR_ENV = "CLAUDE_SUBSCRIPTION_DIRECTSDK_CONFIG_DIR"
 KIT_OWNED_MARK = "\nKIT_OWNED = True\n"
 NO_AGENT_MODE = "no-agent"
-GATE_LIBRARIES = (("cron/scripts", "faker_kit_gate.py"), ("cron/scripts", "faker_kit_gate_news.py"), ("lib", "faker_kit_cron_list.py"))
+GATE_LIBRARIES = (("cron/scripts", "faker_kit_gate.py"), ("cron/scripts", "faker_kit_gate_chief.py"), ("lib", "faker_kit_cron_list.py"))
 ROUTE_SCRIPTS = {"project-jobs.md": (SESSION_SCRIPT,)}
-RETIRED_JOBS = {"project-jobs.md": ("faker-kit-issues", "faker-kit-security", "faker-kit-incidents")}
+RETIRED_LIBRARIES = ("faker_kit_gate_news.py",)
+RETIRED_JOBS = {"project-jobs.md": ("faker-kit-issues", "faker-kit-security", "faker-kit-incidents", "faker-kit-chief-news")}
 JOBS_PAUSED_REASON = "Awaiting the bot's GitHub login"
 SCHEDULE_FIELDS = {"faker-kit-babysit": "heartbeat_every"}
 UPDATE_STEP = ("updates", "post_update_steps", "faker-kit")
@@ -272,28 +273,34 @@ class Profiles:
         edited = False
         for library in libraries:
             self.write_job_script(*library)
+        for name in RETIRED_LIBRARIES:
+            self.drop_kit_script(self.home(bot) / "scripts" / name)
         for job in jobs:
             schedule = f"every {intervals[SCHEDULE_FIELDS[job['name']]]}" if intervals and job["name"] in SCHEDULE_FIELDS else job["schedule"]
             deliver = f"{job['deliver']},slack:{slack_channel}" if slack_channel and not job["chief"] else job["deliver"]
             current = existing.get(job["name"])
             script_args = ["--script", self.write_job_script(*scripts[job["name"]])] if job["script"] else []
             digests[job["name"]] = job_digest(schedule, job["prompt"], job["script"]) if not job["chief"] else job_digest(schedule, job["prompt"], job["script"], deliver)
+            create_args = ["-p", bot, "cron", "create", schedule, job["prompt"], "--name", job["name"], "--deliver", deliver, "--continuity",
+                           *(["--skill", job["skill"]] if job["skill"] else []), *script_args, *(["--no-agent"] if job["no_agent"] else []),
+                           *([] if enabled else ["--paused", "--paused-reason", JOBS_PAUSED_REASON])]
             if current is None:
-                args = ["-p", bot, "cron", "create", schedule, job["prompt"], "--name", job["name"], "--deliver", deliver, "--continuity"]
-                if job["skill"]:
-                    args += ["--skill", job["skill"]]
-                args += script_args + (["--no-agent"] if job["no_agent"] else [])
-                if not enabled:
-                    args += ["--paused", "--paused-reason", JOBS_PAUSED_REASON]
-                hermes(*args)
+                hermes(*create_args)
                 created.append(job["name"])
                 continue
             if not job["script"] and KIT_GATE_SCRIPT.match(Path(str(current.get("script") or "")).name):
                 script_args = ["--script", ""]
-            mode_drift = job["no_agent"] and not str(current.get("mode") or "").startswith(NO_AGENT_MODE)
+            is_no_agent = str(current.get("mode") or "").startswith(NO_AGENT_MODE)
+            mode_drift = job["no_agent"] != is_no_agent
             if mode_drift or not applied(records.get(job["name"]), current, digests[job["name"]]):
-                hermes("-p", bot, "cron", "edit", current["id"], "--schedule", schedule, "--prompt", job["prompt"], *script_args,
-                       *(["--deliver", deliver] if job["chief"] else []), *(["--no-agent"] if mode_drift else []))
+                try:
+                    hermes("-p", bot, "cron", "edit", current["id"], "--schedule", schedule, "--prompt", job["prompt"], *script_args,
+                           *(["--deliver", deliver] if job["chief"] else []), *(["--no-agent"] if mode_drift and job["no_agent"] else ["--agent"] if mode_drift else []))
+                except InstallError:
+                    if not mode_drift:
+                        raise
+                    hermes("-p", bot, "cron", "remove", current["id"])
+                    hermes(*create_args)
                 edited = True
             if enabled and not current["enabled"] and (records.get(job["name"]) or {}).get("awaiting_login") is True:
                 hermes("-p", bot, "cron", "resume", current["id"])

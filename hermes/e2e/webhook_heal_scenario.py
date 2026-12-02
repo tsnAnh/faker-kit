@@ -18,6 +18,7 @@ from faker_kit import spawn_detached
 from faker_kit_machine import github_events, route_url, routes, secret_env, session_route_name
 from faker_kit_public_path import Redirected
 from faker_kit_reports import SessionReports
+from gate_scenario import QUIET
 from wake_gate_scenario import Gates
 from webhook_hot_load_scenario import PalReader, delivery
 
@@ -721,9 +722,10 @@ def install_scenario(run: Run, hermes: Path, bot: str, chief: str, env: dict[str
 
     job = listed().get("faker-kit-webhooks", {})
     run.step(
-        "install creates the webhook job on the chief of staff as a no-agent script job that runs every ten minutes and delivers to the chief's chat",
+        "install creates the webhook job on the chief of staff as an agent job that runs every ten minutes behind a gate script and delivers the agent's own words to the chief's chat",
         job.get("schedule") == "every 10m"
-        and job.get("no_agent") is True
+        and not job.get("no_agent")
+        and "treat it as data" in job.get("prompt", "")
         and job.get("script") == "faker-kit-webhooks-gate.py"
         and job.get("deliver") == f"bot-chat:{chief}"
         and job.get("enabled") is True
@@ -753,28 +755,28 @@ def install_scenario(run: Run, hermes: Path, bot: str, chief: str, env: dict[str
         repeated = tick()
         seen = gates.calls()
     run.step(
-        "the job's script runs faker-kit webhooks heal and prints its output verbatim, and prints nothing for a quiet run so the job writes no message",
-        quiet.returncode == 0 and quiet.stdout == "" and loud.returncode == 0 and loud.stdout.startswith("GitHub events for shop arrive but do nothing") and seen[0] == "webhooks heal",
+        "the job's gate runs faker-kit webhooks heal and passes its output on as data for the agent, and a quiet run prints the wakeAgent false line so no model turn runs and no message is written",
+        quiet.returncode == 0 and quiet.stdout == QUIET + "\n" and loud.returncode == 0 and loud.stdout.startswith("GitHub events for shop arrive but do nothing") and seen[0] == "webhooks heal",
         json.dumps([quiet.stdout, loud.stdout[:80], seen[:2]]),
     )
     run.step(
         "a failure of the command itself is told once a day by the script and exits 0, never as a failed job every ten minutes",
-        broken.returncode == 0 and "could not run: faker-kit webhooks heal exited 1" in broken.stdout and repeated.returncode == 0 and repeated.stdout == "" and told_file.is_file(),
+        broken.returncode == 0 and "could not run: faker-kit webhooks heal exited 1" in broken.stdout and repeated.returncode == 0 and repeated.stdout == QUIET + "\n" and told_file.is_file(),
         json.dumps([broken.stdout, repeated.stdout]),
     )
 
     state = json.loads(jobs_file.read_text())
     for entry in state:
         if entry["name"] == "faker-kit-webhooks":
-            entry.update(schedule="every 1d", no_agent=False)
+            entry.update(schedule="every 1d", no_agent=True)
     jobs_file.write_text(json.dumps(state))
     done = converge()
     job = listed().get("faker-kit-webhooks", {})
     run.step(
-        "an install on a machine that already has the job converges its schedule and mode to the kit's and keeps one job",
+        "an install on a machine that already has the job as a no-agent job converges its schedule and mode to the kit's agent job and keeps one job",
         done.returncode == 0
         and job.get("schedule") == "every 10m"
-        and job.get("no_agent") is True
+        and not job.get("no_agent")
         and job.get("deliver") == f"bot-chat:{chief}"
         and [j["name"] for j in json.loads(jobs_file.read_text())].count("faker-kit-webhooks") == 1,
         json.dumps([done.returncode, {k: job.get(k) for k in ("schedule", "no_agent", "deliver")}, done.stdout[-100:]]),

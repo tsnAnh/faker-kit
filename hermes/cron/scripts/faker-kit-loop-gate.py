@@ -73,6 +73,19 @@ def ci_notices(now: float) -> list[str]:
     return list(fresh.values())
 
 
+def owner_asks() -> list[dict]:
+    try:
+        done = subprocess.run([gate.WRAPPER, "loop", "asks"], env=gate.child_env(), capture_output=True, text=True, timeout=gate.TIMEOUT_SECONDS, check=False)
+        rows = json.loads(done.stdout).get("asks") if done.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
+        return []
+    current = {row["key"]: row for row in rows if isinstance(row, dict) and isinstance(row.get("key"), str)} if isinstance(rows, list) else {}
+    told = gate.read_told(JOB, "asks")
+    if told != set(current):
+        gate.write_told(JOB, set(current), "asks")
+    return [row for key, row in current.items() if key not in told]
+
+
 def main() -> None:
     settle_parts()
     if gate.cord_pulled():
@@ -81,14 +94,15 @@ def main() -> None:
     parts, to_report = read_report(gate.run_kit("loop", "--all"))
     due, to_report = distinct(due_waiting(parts)), distinct(to_report)
     notices = ci_notices(time.time())
-    if not due and not to_report and not notices:
+    asks = owner_asks()
+    if not due and not to_report and not notices and not asks:
         gate.quiet()
         return
     gate.say(
-        "The loop gate woke this tick because a waiting part is due or a part has news for the owner.",
+        "The loop gate woke this tick because a waiting part is due, a part has news for the owner, or something waits on the owner.",
         *notices,
         "faker-kit loop:",
-        json.dumps({"due_waiting": due, "to_report": to_report}, sort_keys=True),
+        json.dumps({"due_waiting": due, "to_report": to_report, **({"owner_asks": asks} if asks else {})}, sort_keys=True),
     )
 
 

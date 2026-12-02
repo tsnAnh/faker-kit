@@ -4,6 +4,7 @@ import path from "node:path";
 
 const STATE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const SEND_TIMEOUT_MS = 4000;
+const TRANSCRIPT_HEAD_BYTES = 1024 * 1024;
 const STATUS_COMMAND = new RegExp(
   "curl -sS -m 20 --retry 3 '(https://[a-z0-9.-]+\\.[a-z]{2,}(?::[0-9]{1,5})?/p/([a-z0-9][a-z0-9_-]{0,63})/webhooks/\\2-session)' "
     + "-H 'X-Gitlab-Token: ([0-9a-f]{64})' "
@@ -37,6 +38,19 @@ export function saveReporting(dir, sessionId, config) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const command = `curl -sS -m 20 --retry 3 '${config.url}' -H 'X-Gitlab-Token: ${config.token}' -d 'unit=${config.unit}&launch=${config.launch}&key=${config.key}&state=STATE'`;
   fs.writeFileSync(stateFile(dir, sessionId), `${JSON.stringify({ command })}\n`, { mode: 0o600 });
+}
+
+export function reportingFromTranscript(file) {
+  let handle;
+  try {
+    handle = fs.openSync(file, "r");
+    const head = Buffer.alloc(TRANSCRIPT_HEAD_BYTES);
+    return parseStatusCommand(head.toString("utf8", 0, fs.readSync(handle, head, 0, head.length, 0)));
+  } catch {
+    return null;
+  } finally {
+    if (handle !== undefined) fs.closeSync(handle);
+  }
 }
 
 export function pruneReporting(dir, now = Date.now()) {
@@ -75,7 +89,9 @@ export async function handleReport(event, input, { dir = reportsDir(), post } = 
     return;
   }
   if (event === "stop") {
-    const config = loadReporting(dir, input.session_id);
+    const stored = loadReporting(dir, input.session_id);
+    const config = stored ?? reportingFromTranscript(input.transcript_path);
+    if (config && !stored) saveReporting(dir, input.session_id, config);
     if (config) await sendReport(config, stopState(input), post);
   }
 }

@@ -34,6 +34,7 @@ if (HERE.parent / "vendor").is_dir() and str(HERE.parent / "vendor") not in sys.
 import faker_kit_ci_red as red
 import yaml
 from faker_kit_andon import LABEL, MACHINE, Andon, AndonError, Cord, clean_reason, issue_body
+from faker_kit_asks import finished_units, owner_asks
 from faker_kit_attempts import MergedCheck, Verdict, earlier_attempts, judge, merged_answer, merged_of, named_elsewhere, owner_of, replacement_of, unit_pulls_of, work_owners
 from faker_kit_backfill import backfill, backfill_refs
 from faker_kit_card_watch import (
@@ -48,7 +49,6 @@ from faker_kit_card_watch import (
     live_unit,
     open_card,
     release_launch,
-    session_label,
     session_of,
     stale_launch,
 )
@@ -79,7 +79,6 @@ from faker_kit_conflicts import (
     STEER,
     TELL_OWNER,
     Facts,
-    conflicting,
     followup_message,
     followup_times,
     not_ours,
@@ -116,7 +115,7 @@ from faker_kit_incident_sources import FetchJson, fetch_json
 from faker_kit_incidents import FetchStatus, IncidentStore, Watch, fetch_status
 from faker_kit_issues import LABELS, IssueStore, Reports
 from faker_kit_item_scan import Scan, find_item, item_listing, run_scan
-from faker_kit_items import OWNER_QUESTION, SOURCE_SUMMARY, blocking, chief_reason, is_item, open_item, owner_question_line, quoted, with_close
+from faker_kit_items import OWNER_QUESTION, SOURCE_SUMMARY, blocking, quoted, with_close
 from faker_kit_kanban import CLAIM_TTL, EXTERNAL, Card, Kanban, KanbanError, KanbanRunner, cutover, hermes_runner
 from faker_kit_launch import (
     DISPATCH_FILE,
@@ -133,8 +132,6 @@ from faker_kit_launch import (
     preflight,
     read_dispatch,
 )
-from faker_kit_liveness import REPLACE, compact_output, flag_of, stamp_time
-from faker_kit_liveness import stamp_of as liveness_stamp
 from faker_kit_loop import CLOSED, DEFAULT_OUTCOME, OUTCOMES, Loop, LoopError, part_row
 from faker_kit_machine import (
     PROBE_FIELD,
@@ -158,11 +155,9 @@ from faker_kit_machine import (
 from faker_kit_merge import (
     CI_STUCK_KINDS,
     MERGE_METHOD,
-    PASSING_CONCLUSIONS,
     PR_LABEL,
     PR_LABEL_COLOR,
     PR_LABEL_DESCRIPTION,
-    UNIT_LINE,
     CiState,
     Evidence,
     Merge,
@@ -239,11 +234,9 @@ from faker_kit_reports import (
 from faker_kit_reports import (
     MAX_PAYLOAD_BYTES as REPORT_STDIN_BYTES,
 )
-from faker_kit_reviews import changes_requested
-from faker_kit_reviews import instant as review_instant
 from faker_kit_routing import route_brief
 from faker_kit_runner import RunnerError, Services, Slot, build_image, check_slot, up
-from faker_kit_session_card import ci_followups, conflict_followups, steered, steered_at, with_ci_followup, with_conflict_followup, with_steer, with_summary
+from faker_kit_session_card import ci_followups, conflict_followups, steered, with_ci_followup, with_conflict_followup, with_steer, with_summary
 from faker_kit_session_summary import STEER_MESSAGE, closing_comments, read_summary
 from faker_kit_session_watch import Pass, session_id, watch_sessions
 from faker_kit_subscriptions import SUBSCRIPTIONS_FILE, SubscriptionsError, read_store, sync_subscriptions
@@ -295,7 +288,7 @@ EXIT_HOOKS = 6
 MATCH_MAX_CHARS = 100
 SHA = re.compile(r"\A[0-9a-f]{40}\Z")
 UPDATED_AT = re.compile(r"\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z")
-LOOP_ACTIONS = {"chief": ("show", "set", "digest", "migrate", "reconcile", "backfill", "close", "check", "align", "title", "ci"),
+LOOP_ACTIONS = {"chief": ("show", "set", "digest", "migrate", "reconcile", "backfill", "close", "check", "align", "title", "ci", "asks"),
                 "project": ("show", "set", "migrate", "unit", "reconcile", "ready", "backfill", "close", "check", "title", "thread")}
 ROLE_COMMANDS = {
     "project": {"launch", "merge", "status", "andon", "incidents", "issues", "loop", "news", "session", "item", "pickup", "host", "packet", "gateway"},
@@ -1558,93 +1551,25 @@ class Kit:
             rows = (self.home / "briefs" / bot.name / "units.tsv").read_text().splitlines()
         except OSError:
             rows = []
-        chief: dict[str, int | None] = {}
+        numbers: dict[int, str] = {}
         for row in rows:
             cells = [cell.strip() for cell in row.split("\t")]
-            if len(cells) > 9 and cells[9] == "chief" and UNIT_ID.match(cells[0]):
-                pr = cells[3].lstrip("#")
-                chief[cells[0]] = int(pr) if pr.isdecimal() else None
+            if len(cells) > 9 and cells[9] == "chief" and UNIT_ID.match(cells[0]) and cells[3].lstrip("#").isdecimal():
+                numbers[int(cells[3].lstrip("#"))] = cells[0]
         gh = Gh(self.home, bot.name, str(bot.repo), self.run)
-        numbers = {number: unit for unit, number in chief.items() if number}
-        if chief:
-            for pull in gh.open_pulls():
-                named = UNIT_LINE.match(str(pull.get("body") or ""))
-                if named and named.group(1) in chief and not from_fork(pull):
-                    numbers.setdefault(int(pull["number"]), named.group(1))
         tracked = []
-        cards = self.review_cards(bot) if numbers else []
         for number, unit in sorted(numbers.items()):
             detail = gh.pull(number)
-            head = str((detail.get("head") or {}).get("sha") or "")
             state = "merged" if detail.get("merged_at") else "closed" if detail.get("state") == "closed" else "open"
-            tracked.append({"unit": unit, "number": number, "url": f"https://github.com/{gh.repo}/pull/{number}", "state": state,
-                            "draft": bool(detail.get("draft")), "head": head if SHA.match(head) else "",
-                            "items": self.review_news(bot, unit, cards, f"https://github.com/{gh.repo}/pull/{number}"),
-                            **({"problems": self.pr_problems(gh, detail, number, head)} if state == "open" and SHA.match(head) else {})})
-        return {"tracked": tracked, "requests": self.requests_needing_owner(bot, gh.repo), "notices": self.session_notices(bot, self.review_cards(bot))}
-
-    def pr_problems(self, gh: Gh, detail: dict, number: int, head: str) -> dict:
-        problems: dict = {"changes_requested": [], "ci": None, "conflict": None, "unreadable": []}
-        try:
-            author = str((detail.get("user") or {}).get("login") or "").lower()
-            problems["changes_requested"] = [{"reviewer": re.sub(r"[^A-Za-z0-9_\[\]-]", "?", item.reviewer)[:40], "automated": item.automated, "at": item.opened}
-                                             for item in changes_requested(number, author, gh.reviews(number), self.now())]
-        except Refused:
-            problems["unreadable"].append("reviews")
-        try:
-            runs, statuses = gh.check_runs(head), gh.statuses(head)
-            state = self.ci_state(gh, head, runs, statuses)
-            if state.kind == "failed" or state.stuck:
-                failed = [r.get("completed_at") for r in runs if r.get("status") == "completed" and str(r.get("conclusion") or "").lower() not in PASSING_CONCLUSIONS]
-                failed += [s.get("updated_at") for s in statuses if str(s.get("state") or "").lower() not in ("success", "pending")]
-                times = [at for at in map(review_instant, failed) if at is not None]
-                problems["ci"] = {"kind": state.kind, "detail": "" if state.kind == "billing_blocked" else state.detail,
-                                  "at": max(times) if times and state.kind in ("failed", "billing_blocked") else None}
-        except Refused:
-            problems["unreadable"].append("checks")
-        if conflicting(detail.get("mergeable") if isinstance(detail.get("mergeable"), bool) else None, str(detail["mergeable_state"]) if isinstance(detail.get("mergeable_state"), str) else None):
-            problems["conflict"] = True
-        return problems
-
-    def requests_needing_owner(self, bot: Bot, repo: str) -> list[dict]:
-        if not cutover(self.home):
-            return []
-        try:
-            cards = self.kanban(bot).cards(False)
-        except (Refused, KanbanError):
-            return []
-        found = []
-        for card in cards:
-            request = request_of(card.header)
-            fields = card.header.fields if card.header is not None else {}
-            if request is not None and request.state == NEEDS_OWNER and fields.get("Project") == bot.project and card.assignee == bot.name:
-                found.append({"number": request.pr, "url": f"https://github.com/{repo}/pull/{request.pr}", "head": request.head, "at": request.at})
-        return sorted(found, key=lambda row: row["number"])
+            tracked.append({"unit": unit, "number": number, "state": state})
+        chief = next((b.name for b in self.policy().bots.values() if b.role == "chief"), None)
+        return {"chief": chief, "tracked": tracked, "asks": owner_asks(self.review_cards(bot), {str(bot.project): str(bot.repo)}, bot.name)}
 
     def review_cards(self, bot: Bot) -> list[Card]:
         try:
             return self.kanban(bot).cards(False) if cutover(self.home) else []
         except KanbanError:
             return []
-
-    @staticmethod
-    def unit_session(cards: list[Card], unit: str) -> str:
-        found = next((c for c in cards if c.header is not None and c.header.fields.get("Kind") == "unit" and c.slug == unit), None)
-        return session_label(found.header) if found is not None and found.header is not None and (found.header.fields.get("Run") or found.header.lines("Session")) else ""
-
-    def review_news(self, bot: Bot, unit: str, cards: list[Card], url: str = "") -> list[dict]:
-        found: list[dict] = []
-        for card in cards:
-            if not (is_item(card, str(bot.project)) and open_item(card) and card.header and card.header.fields.get("Unit") == unit):
-                continue
-            fields = card.header.fields
-            if fields.get("Source") == SOURCE_SUMMARY:
-                if fields.get("Item") == OWNER_QUESTION:
-                    line = owner_question_line(unit, fields.get("PRs", ""), url, card, self.unit_session(cards, unit))
-                    found.append({"key": str(card.key), "class": OWNER_QUESTION, "reviewer": "closing summary", "why": "", "line": line})
-            elif why := chief_reason(card, self.now()):
-                found.append({"key": str(card.key), "class": fields.get("Item"), "reviewer": fields.get("Reviewer"), "why": why})
-        return found
 
     def project_line(self, bot: Bot) -> str:
         cord = self.andon.read(bot.name)
@@ -1780,6 +1705,8 @@ class Kit:
             return self.loop_thread(caller, part_id, state, thread)
         if action == "ci":
             return self.ci_causes(caller)
+        if action == "asks":
+            return {"asks": owner_asks(self.review_cards(caller), self.role_repos(caller))}
         if (reason is not None or close_as is not None) and action != "close":
             raise Refused("--reason and --as belong to loop close")
         if title is not None and action != "unit":
@@ -1859,8 +1786,8 @@ class Kit:
             raise Refused(f"loop {action} takes no part id or changes; use loop set <id>")
         if action == "digest":
             checked = self.loop_check(caller, budget=budget)
-            return {**cards.digest(self.now()), **reconciled, "check": checked["lines"], "partial": bool(reconciled["reconcile"]["partial"] or checked["partial"]),
-                    "check_unreached": checked["unreached"]}
+            return {**cards.digest(self.now()), **reconciled, "check": checked["lines"], "finished": finished_units(self.review_cards(caller)),
+                    "partial": bool(reconciled["reconcile"]["partial"] or checked["partial"]), "check_unreached": checked["unreached"]}
         return cards.show(everything)
 
     def unit_evidence(self, caller: Bot, target: int | str, state: str | None, prs: list[int], waits_on: str | None, reported: bool, evidence: list[str] | None) -> dict:
@@ -2036,28 +1963,6 @@ class Kit:
     def prune_reports(self, caller: Bot, cards: list[Card]) -> list[str]:
         keep = {c.slug for c in cards if c.header is not None and c.header.fields.get("Kind") == "unit" and c.header.fields.get("Project") == caller.project and open_card(c)}
         return SessionReports(self.home, caller.name, self.now).prune(keep)
-
-    def session_notices(self, bot: Bot, cards: list[Card]) -> list[dict]:
-        found: list[dict] = []
-        for card in cards:
-            fields = card.header.fields if card.header else {}
-            if card.header is None or fields.get("Kind") != "unit" or fields.get("Project") != bot.project or card.assignee != bot.name or card.archived:
-                continue
-            session = session_label(card.header)
-            if fields.get("Finished"):
-                found.append({"key": f"finished|{card.slug}|{session}", "line": f"faker-kit notice: {card.slug}: finished, {compact_output(fields)}"})
-                continue
-            flag = flag_of(fields, stamp_time(steered_at(card.header)), self.now()) if open_card(card) else None
-            if flag is not None and flag.cls == REPLACE:
-                found.append({"key": f"replace|{card.slug}|{session}", "line": f"faker-kit notice: {card.slug}: session unresponsive; replace with a fresh brief (session {session})"})
-            if flag is not None and flag.long:
-                last = "none" if flag.pushed is None else liveness_stamp(flag.pushed)
-                found.append({"key": f"stuck24|{card.slug}|{session}", "line": f"faker-kit notice: {card.slug}: stuck for over 24 hours, last push {last} (session {session})"})
-        for card in cards:
-            fields = card.header.fields if card.header else {}
-            if card.header is not None and is_item(card, str(bot.project)) and open_item(card) and fields.get("Where") == "session probe" and fields.get("Item") == OWNER_QUESTION:
-                found.append({"key": f"probe-question|{card.key}", "line": owner_question_line(fields.get("Unit", ""), "", "", card, self.unit_session(cards, fields.get("Unit", "")))})
-        return found
 
     def unit_pulls(self, caller: Bot, cards: list[Card]) -> dict[tuple[str, str], dict[str, set[int]]]:
         found: dict[tuple[str, str], dict[str, set[int]]] = {}
@@ -2741,8 +2646,6 @@ class Kit:
             out["jobs_created"], out["jobs_removed"] = changes.created, changes.removed
             if changes.duplicates:
                 out["jobs_duplicates_removed"] = changes.duplicates
-            if chief is None:
-                out["chief_news"] = "no chief bot on this machine, so faker-kit-chief-news is not set up"
             out["jobs_active"] = active
         if bot.role == "chief":
             active = self.profiles.github_login(home, self.machine_login())
@@ -3742,7 +3645,8 @@ def parser() -> argparse.ArgumentParser:
     cmd.add_argument("--form-id")
     cmd.add_argument("--who")
     cmd = sub.add_parser("loop")
-    cmd.add_argument("action", nargs="?", choices=["show", "set", "digest", "migrate", "unit", "reconcile", "ready", "backfill", "close", "check", "align", "title", "ci", "thread"], default="show")
+    cmd.add_argument("action", nargs="?", default="show",
+                     choices=["show", "set", "digest", "migrate", "unit", "reconcile", "ready", "backfill", "close", "check", "align", "title", "ci", "asks", "thread"])
     cmd.add_argument("id", nargs="?", type=part_or_unit)
     cmd.add_argument("--thread", help="loop thread: the T3 Code threadId, recorded on the unit card")
     cmd.add_argument("--dry-run", action="store_true", help="loop migrate, backfill, close: print what would change; writes nothing")

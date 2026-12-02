@@ -25,9 +25,12 @@ def main() -> None:
     if failure is None:
         if output.strip():
             sys.stdout.write(output)
+        else:
+            gate.quiet()
         return
     day = time.strftime("%Y-%m-%d", time.gmtime())
     if day in gate.read_told(JOB, FAILURE):
+        gate.quiet()
         return
     gate.write_told(JOB, {day}, FAILURE)
     sys.stdout.write(f"The webhook check could not run: faker-kit webhooks heal {failure}. The owner runs faker-kit webhooks heal to see why.\n")

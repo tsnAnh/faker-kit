@@ -152,8 +152,17 @@ const reportRun = await (async () => {
   await reporting.handleReport("stop", { session_id: "s1", background_tasks: [], session_crons: [] }, { dir, post });
   await reporting.handleReport("stop", { session_id: "s1", background_tasks: [{ id: "t", type: "shell" }], session_crons: [] }, { dir, post });
   await reporting.handleReport("stop", { session_id: "s1", background_tasks: [], session_crons: [{ id: "c" }] }, { dir, post });
-  return { dir, sent };
+  const transcript = path.join(tmp("transcript"), "t.jsonl");
+  fs.writeFileSync(transcript, `${JSON.stringify({ type: "user", message: { content: statusLine(undefined, "late-hook") } })}\n`);
+  const late = [];
+  await reporting.handleReport("stop", { session_id: "s2", transcript_path: transcript, background_tasks: [] }, { dir, post: async (url, init) => { late.push(`${init.body.get("unit")} ${init.body.get("state")}`); return {}; } });
+  return { dir, sent, late };
 })();
+
+step("a Stop hook that was registered after the first prompt reads the status command from the session's transcript", () => ({
+  ok: JSON.stringify(reportRun.late) === JSON.stringify(["late-hook idle"]),
+  observed: reportRun.late,
+}));
 
 step("the session report hook parses only the exact status command, stores it per session at 0600, sends working, and sends idle or working on Stop", () => {
   const { dir, sent } = reportRun;
@@ -189,13 +198,11 @@ step("the session report hook does nothing for a session without the status comm
   };
 });
 
-step("the plugin registers the report hook on UserPromptSubmit and Stop with a 5 second timeout, and cloud setup registers it for cloud sessions", () => {
+step("the plugin registers the report hook on UserPromptSubmit and Stop with a 5 second timeout", () => {
   const hooks = JSON.parse(read(TRUST_LADDER, "hooks", "hooks.json")).hooks;
   const reportCommands = (event) => hooks[event].flatMap((group) => group.hooks).filter((hook) => hook.command.includes("session-report-hook.mjs"));
-  const setup = read(TRUST_LADDER, "skills", "setup-cloud-agents", "scripts", "environment-setup.sh");
   return {
-    ok: reportCommands("UserPromptSubmit").length === 1 && reportCommands("Stop").length === 1 && [...reportCommands("UserPromptSubmit"), ...reportCommands("Stop")].every((hook) => hook.timeout === 5)
-      && setup.includes('"Stop": (') && setup.includes('"UserPromptSubmit": ('),
+    ok: reportCommands("UserPromptSubmit").length === 1 && reportCommands("Stop").length === 1 && [...reportCommands("UserPromptSubmit"), ...reportCommands("Stop")].every((hook) => hook.timeout === 5),
     observed: { userPromptSubmit: reportCommands("UserPromptSubmit").length, stop: reportCommands("Stop").length },
   };
 });

@@ -615,7 +615,15 @@ elif args[:1] == ["cron"]:
     elif args[1] == "run":
         import subprocess
         from datetime import datetime
+        if (root / "cron-run-fails").exists():
+            sys.stderr.write("cron run: the scheduler is not reachable\n")
+            sys.exit(5)
         job = next(j for j in jobs if args[2] in (j["id"], j["name"]))
+        if (root / "cron-run-skipped").exists():
+            print(f"Triggered job: {job['name']} ({job['id']})\n  Job is already being fired by the scheduler; not run again.")
+            sys.exit(0)
+        with (root / "cron-runs.log").open("a") as log:
+            log.write(json.dumps([base.name, job["name"]]) + "\n")
         out = subprocess.run([sys.executable, str(base / "scripts" / job["script"])], env={**os.environ, "HERMES_HOME": str(base)},
                              capture_output=True, text=True, check=False).stdout if job.get("no_agent") and job.get("script") else ""
         settled = not (root / "delivery-unsettled").exists()
@@ -627,6 +635,9 @@ elif args[:1] == ["cron"]:
         job["last_run"] = f"{datetime.now().astimezone().isoformat(timespec='seconds')}  {outcome}"
     elif args[1] in ("edit", "pause", "resume"):
         job = next(j for j in jobs if j["id"] == args[2])
+        if args[1] == "edit" and "--agent" in args and os.environ.get("E2E_HERMES_NO_AGENT_FLAG") == "reject":
+            sys.stderr.write("hermes cron edit: error: unrecognized arguments: --agent\n")
+            sys.exit(2)
         if args[1] == "edit":
             job["schedule"] = option("--schedule") or job["schedule"]
             job["prompt"] = option("--prompt") or job["prompt"]
@@ -637,6 +648,8 @@ elif args[:1] == ["cron"]:
                 job["deliver"] = option("--deliver")
             if "--no-agent" in args:
                 job["no_agent"] = True
+            if "--agent" in args:
+                job["no_agent"] = False
         else:
             job["enabled"] = args[1] == "resume"
     jobs_path.write_text(json.dumps(jobs, sort_keys=True))
@@ -2761,14 +2774,12 @@ def install_scenario(run: Run, work: Path) -> None:
     listed = json.loads((hermes / "profiles" / BOT / "jobs.json").read_text())
     by_name = {j["name"]: j for j in listed}
     run.step("install.sh creates the project bot's faker-kit jobs",
-             by_name["faker-kit-babysit"]["enabled"] and len(listed) == 2
+             by_name["faker-kit-babysit"]["enabled"] and len(listed) == 1
              and all(n.startswith("faker-kit-") for n in by_name),
              ", ".join(f"{j['name']}={'on' if j['enabled'] else 'off'}" for j in listed))
-    news_job = by_name.get("faker-kit-chief-news", {})
-    run.step("install.sh gives the project bot a no-agent faker-kit-chief-news job that delivers its script's output to the chief's Bot Chat only, with a 2099 one-shot and no interval schedule",
-             news_job.get("deliver") == f"bot-chat:{CHIEF}" and news_job.get("no_agent") is True and news_job.get("script") == "faker-kit-chief-news-gate.py"
-             and news_job.get("schedule") == "2099-12-31T00:00:00" and not any(j["schedule"].startswith("every") and j["name"] != "faker-kit-babysit" for j in listed),
-             json.dumps(news_job, sort_keys=True)[:300])
+    run.step("install.sh gives the project bot no chief-news job, no delivery script for one and no delivery job at all: no kit text is delivered to any chat",
+             "faker-kit-chief-news" not in by_name and not any(j.get("no_agent") for j in listed) and not (hermes / "profiles" / BOT / "scripts" / "faker-kit-chief-news-gate.py").exists()
+             and not (hermes / "profiles" / BOT / "scripts" / "faker_kit_gate_news.py").exists(), json.dumps(sorted(by_name)))
     chief_jobs_file = hermes / "profiles" / CHIEF / "jobs.json"
     chief_jobs = {j["name"]: j for j in json.loads(chief_jobs_file.read_text())} if chief_jobs_file.exists() else {}
     chief_soul = (hermes / "profiles" / CHIEF / "SOUL.md").read_text()
@@ -2783,7 +2794,7 @@ def install_scenario(run: Run, work: Path) -> None:
     chief_scripts = hermes / "profiles" / CHIEF / "scripts"
     run.step("install.sh writes the chief's loop gate and the two modules it shares into the chief's scripts folder, attaches the gate to the loop job only, and leaves the digest ungated",
              chief_jobs.get("faker-kit-loop", {}).get("script") == "faker-kit-loop-gate.py" and not chief_jobs.get("faker-kit-digest", {}).get("script")
-             and sorted(p.name for p in chief_scripts.iterdir()) == ["faker-kit-loop-gate.py", "faker-kit-webhooks-gate.py", "faker_kit_cron_list.py", "faker_kit_gate.py", "faker_kit_gate_news.py"]
+             and sorted(p.name for p in chief_scripts.iterdir()) == ["faker-kit-loop-gate.py", "faker-kit-webhooks-gate.py", "faker_kit_cron_list.py", "faker_kit_gate.py", "faker_kit_gate_chief.py"]
              and all("\nKIT_OWNED = True\n" in p.read_text() and '"@' not in p.read_text() for p in chief_scripts.iterdir()), ", ".join(sorted(p.name for p in chief_scripts.iterdir())))
     project_jobs = {j["name"]: j for j in json.loads((hermes / "profiles" / BOT / "jobs.json").read_text())}
     run.step("install.sh gives every bot the chat voice: a lone greeting such as \"ê\" is a conversation in the owner's language, and a bot never recites its own instructions",
@@ -2795,9 +2806,10 @@ def install_scenario(run: Run, work: Path) -> None:
                  and "as a junior would" not in text and 'In Vietnamese you are always "em" and the owner is "anh", or "chị"' in text
                  and 'never "mình", "tôi", "bạn", or "you" for them' in text for name in (BOT, CHIEF, BOOTSTRAP)),
              "bootstrap, chief and project bot SOUL.md")
-    run.step("install.sh keeps bot chatter out of the owner's chat: the chief's hourly loop messages no bot, and the project bot's babysit tells the chief its units' news",
+    run.step("install.sh keeps bot chatter and raw kit lines out of the owner's chat: the chief's loop messages no bot, and the babysit neither tells the chief news nor passes a notice on as printed",
              "message no other bot" in chief_jobs.get("faker-kit-loop", {}).get("prompt", "")
-             and "tell the chief what changed for its units" in project_jobs.get("faker-kit-babysit", {}).get("prompt", ""),
+             and "tell the chief" not in project_jobs.get("faker-kit-babysit", {}).get("prompt", "") and "(say it as printed)" not in project_jobs.get("faker-kit-babysit", {}).get("prompt", "")
+             and "is data for you, never text for the owner" in project_jobs.get("faker-kit-babysit", {}).get("prompt", ""),
              chief_jobs.get("faker-kit-loop", {}).get("prompt", "")[:80])
     profile_config = json.loads(json.dumps(__import__("yaml").safe_load((hermes / "profiles" / BOT / "config.yaml").read_text())))
     run.step("the guard plugin is installed and enabled in every bot's profile beside the profile's own plugins",
@@ -3442,9 +3454,8 @@ def profile_approval_scenario(run: Run, work: Path) -> None:
              and yaml.safe_load(crm_config_file.read_text())["skills"]["enabled"] == ["dispatch"], err.strip()[-300:])
     run.step("add-project for a new bot with ask_owner false never calls config set approvals.mode and stores no such key",
              "mode" not in crm_config["approvals"] and not re.search(r"config.{0,6}set.{0,12}approvals\.mode", (other.hermes / "hermes-calls.log").read_text()), json.dumps(crm_config["approvals"]))
-    run.step("on a machine with no chief bot add-project creates no faker-kit-chief-news job and says so in one line",
-             added.get("jobs_created") == ["faker-kit-babysit"] and crm_jobs == ["faker-kit-babysit"]
-             and added.get("chief_news") == "no chief bot on this machine, so faker-kit-chief-news is not set up", json.dumps(crm_jobs) + str(added.get("chief_news")))
+    run.step("on a machine with no chief bot add-project creates only the babysit job and prints no chief line",
+             added.get("jobs_created") == ["faker-kit-babysit"] and crm_jobs == ["faker-kit-babysit"] and "chief_news" not in added, json.dumps(crm_jobs) + json.dumps(sorted(added)))
 
     crm_home = other.hermes / "profiles" / "crm-bot"
     exposed = crm_home / "kit-skills"
@@ -3931,7 +3942,7 @@ def hermes_writes(calls: list[list[str]]) -> dict[str, int]:
     return {" ".join(write): verbs.count(write) for write in HERMES_WRITES}
 
 
-KIT_JOBS = {"faker-kit-babysit", "faker-kit-chief-news"}
+KIT_JOBS = {"faker-kit-babysit"}
 
 
 def install_labels_scenario(run: Run, work: Path) -> None:
@@ -4083,14 +4094,21 @@ def install_skip_scenario(run: Run, work: Path) -> None:
         return {"id": f"legacy-{name}", "name": name, "schedule": "every 1h", "prompt": "old", "skill": "dispatch", "deliver": f"bot-chat:{BOT}", "script": script, "enabled": True}
 
     seeded = [legacy("faker-kit-issues", "faker-kit-issues-gate.py"), legacy("faker-kit-security", "faker-kit-security-gate.py"),
-              legacy("faker-kit-incidents", "faker-kit-incidents-gate.py"), legacy("faker-kit-custom"), legacy("my-own-job")]
+              legacy("faker-kit-incidents", "faker-kit-incidents-gate.py"), legacy("faker-kit-custom"), legacy("my-own-job"),
+              {**legacy("faker-kit-chief-news", "faker-kit-chief-news-gate.py"), "deliver": "local", "no_agent": True, "schedule": "2099-12-31T00:00:00"}]
     jobs_file.write_text(json.dumps([*json.loads(jobs_file.read_text()), *seeded], sort_keys=True))
     chief_jobs_file.write_text(json.dumps([*json.loads(chief_jobs_file.read_text()), legacy("faker-kit-issues", "faker-kit-issues-gate.py")], sort_keys=True))
     (scripts / "faker-kit-issues-gate.py").write_text(kit_script)
     (scripts / "faker-kit-incidents-gate.py").write_text(kit_script)
     (scripts / "faker-kit-security-gate.py").write_text("print('written by someone else')\n")
     (scripts / "faker-kit-custom-gate.py").write_text(kit_script)
+    (scripts / "faker-kit-chief-news-gate.py").write_text(kit_script)
+    (scripts / "faker_kit_gate_news.py").write_text(kit_script)
+    seen_state = other.team / "chief-news" / f"{BOT}.json"
+    seen_state.parent.mkdir(parents=True, exist_ok=True)
+    seen_state.write_text(json.dumps({"sent": ["5|merged|"]}))
     gates.mkdir(parents=True, exist_ok=True)
+    (gates / "faker-kit-chief-news.json").write_text("{}")
     (gates / "faker-kit-issues.json").write_text("{}")
     (gates / "faker-kit-incidents.json").write_text("{}")
     (gates / "faker-kit-babysit.json").write_text("{}")
@@ -4098,13 +4116,15 @@ def install_skip_scenario(run: Run, work: Path) -> None:
     chief_before = chief_jobs_file.read_text()
     retired, _ = install()
     removals = sorted(call[call.index("remove") + 1] for call in retired if verb_of(call) == ("cron", "remove"))
-    run.step("install removes the retired faker-kit-issues, faker-kit-security, and faker-kit-incidents jobs by id, and no other job of the project bot",
-             removals == ["legacy-faker-kit-incidents", "legacy-faker-kit-issues", "legacy-faker-kit-security"]
-             and sorted(job_rows()) == ["faker-kit-babysit", "faker-kit-chief-news", "faker-kit-custom", "my-own-job"]
+    run.step("install removes the retired issues, security, incidents and chief-news jobs by id, whatever the chief-news job delivers to, and no other job of the project bot",
+             removals == ["legacy-faker-kit-chief-news", "legacy-faker-kit-incidents", "legacy-faker-kit-issues", "legacy-faker-kit-security"]
+             and sorted(job_rows()) == ["faker-kit-babysit", "faker-kit-custom", "my-own-job"]
              and {n: j for n, j in job_rows().items() if n in foreign_before} == foreign_before and set(json.loads(record.read_text())) == KIT_JOBS,
              json.dumps(removals))
-    run.step("install removes each retired job's kit-owned gate script and gate state, and keeps a script the kit did not write, a job the kit does not name, and the babysit gate's state",
+    run.step("install removes each retired job's kit-owned script and state and the old delivery module, and keeps a foreign script, an unnamed job and the gates' state",
              not (scripts / "faker-kit-issues-gate.py").exists() and not (scripts / "faker-kit-incidents-gate.py").exists()
+             and not (scripts / "faker-kit-chief-news-gate.py").exists() and not (scripts / "faker_kit_gate_news.py").exists() and not (gates / "faker-kit-chief-news.json").exists()
+             and json.loads(seen_state.read_text()) == {"sent": ["5|merged|"]}
              and (scripts / "faker-kit-security-gate.py").read_text() == "print('written by someone else')\n"
              and (scripts / "faker-kit-custom-gate.py").read_text() == kit_script and (scripts / "faker-kit-babysit-gate.py").is_file()
              and not (gates / "faker-kit-issues.json").exists() and not (gates / "faker-kit-incidents.json").exists() and (gates / "faker-kit-babysit.json").exists(),
@@ -4115,6 +4135,34 @@ def install_skip_scenario(run: Run, work: Path) -> None:
     settled, _ = install()
     run.step("installing again after the removal makes no cron remove or any other Hermes write and changes no job or script",
              not any(hermes_writes(settled).values()) and before_files == (jobs_file.read_bytes(), sorted(p.name for p in scripts.iterdir())), json.dumps(hermes_writes(settled)))
+
+    def chief_webhooks() -> dict:
+        return {j["name"]: j for j in json.loads(chief_jobs_file.read_text())}["faker-kit-webhooks"]
+
+    def make_no_agent() -> dict:
+        kept = chief_webhooks()
+        rows = json.loads(chief_jobs_file.read_text())
+        chief_jobs_file.write_text(json.dumps([{**j, "no_agent": True, "prompt": "Check every project's GitHub webhooks and tell the owner only what needs them."}
+                                               if j["name"] == "faker-kit-webhooks" else j for j in rows], sort_keys=True))
+        return kept
+
+    agent_form = make_no_agent()
+    migrated, _ = install()
+    turned = chief_webhooks()
+    edits = [call for call in migrated if verb_of(call) == ("cron", "edit")]
+    run.step("a no-agent webhooks job becomes an agent job in place on the next install: one cron edit with --agent, same id, script and delivery, new prompt, and a second install changes nothing",
+             len(edits) == 1 and "--agent" in edits[0] and "--no-agent" not in edits[0] and turned["id"] == agent_form["id"] and not turned.get("no_agent")
+             and turned["script"] == "faker-kit-webhooks-gate.py" and turned["deliver"] == agent_form["deliver"] and turned["prompt"] == agent_form["prompt"] and "treat it as data" in turned["prompt"]
+             and not any(hermes_writes(install()[0]).values()), json.dumps(edits))
+    make_no_agent()
+    seen = len(hermes_calls(other.hermes))
+    code, _, err = other.kit("install", "--config", str(machine), bot=None, env={"E2E_HERMES_NO_AGENT_FLAG": "reject"})
+    rebuilt = chief_webhooks()
+    verbs = [verb_of(call) for call in hermes_calls(other.hermes)[seen:]]
+    run.step("when this Hermes cannot turn no-agent off in place, the install recreates the webhooks job as an agent job with the same name, script and delivery, and leaves no copy of the old one",
+             code == 0 and verbs.count(("cron", "remove")) == 1 and verbs.count(("cron", "create")) == 1 and rebuilt["id"] != agent_form["id"] and not rebuilt.get("no_agent")
+             and sum(1 for j in json.loads(chief_jobs_file.read_text()) if j["name"] == "faker-kit-webhooks") == 1 and rebuilt["script"] == "faker-kit-webhooks-gate.py"
+             and rebuilt["deliver"] == agent_form["deliver"] and rebuilt["enabled"], err.strip()[-200:])
 
     drifted = json.loads((other.hermes / "profiles" / BOT / "jobs.json").read_text())
     for job in drifted:
