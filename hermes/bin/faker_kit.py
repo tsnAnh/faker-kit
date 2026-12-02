@@ -106,7 +106,7 @@ from faker_kit_guard.policy import (
     parse_policy,
 )
 from faker_kit_guard.t3code import SECRET_SHAPES
-from faker_kit_hooks import EVENT_LAYERS, Answered, repair_step, stale_events, verdict
+from faker_kit_hooks import EVENT_LAYERS, Answered, identity_verdict, repair_step, stale_events, verdict
 from faker_kit_host import GITHUB_CODES, Tool, clean, envelope, reconcile_tunnel, run_tool
 from faker_kit_import import GITHUB_REPO, ImportRefused
 from faker_kit_import import prepare as prepare_import
@@ -144,6 +144,8 @@ from faker_kit_machine import (
     Project,
     check_model_choice,
     edit_guard,
+    github_events,
+    identity_event,
     load_machine,
     route_url,
     routes,
@@ -3095,7 +3097,7 @@ class Kit:
     def project_names(self) -> list[str]:
         return sorted(self.policy().projects())
 
-    def install(self, config: Path | None, bootstrap: str | None, model: str | None, subscription: bool, provider: str | None = None) -> dict:
+    def install(self, config: Path | None, bootstrap: str | None, model: str | None, subscription: bool, provider: str | None = None, reload_gateway: bool = False) -> dict:
         self.mint_host_secret()
         machine = load_machine(config) if config else None
         if machine:
@@ -3155,10 +3157,11 @@ class Kit:
         up = bool(machine and base) and self.gateway_answers()
         for item in (machine.projects if machine and base and up else ()):
             mine = [h for h in hooks if h["url"].startswith(route_url(base, item.bot, ""))]
-            loaded, _, _ = self.load_routes(item.bot, mine, False)
+            loaded, _, _ = self.load_routes(item.bot, mine, reload_gateway)
             repairs[item.project] = loaded
             secret = parse_env_file(self.root / ".env").get(secret_env(item.bot), "")
-            _, layers[item.project], _ = self.verify_hooks(item.bot, item.repo, mine, base, secret, False, self.profiles.github_login(self.profiles.home(item.bot), self.machine_login()))
+            _, layers[item.project], _ = self.verify_hooks(item.bot, item.repo, mine, base, secret, reload_gateway,
+                                                           self.profiles.github_login(self.profiles.home(item.bot), self.machine_login()))
         if config:
             self.keep_machine(config)
         self.profiles.register_update_step()
@@ -3185,7 +3188,7 @@ class Kit:
                 for field, value in route.items():
                     config_set(self.root, "default", (*listener, "extra", "routes", name, field), value)
                 url = route_url(base_url, bot, name)
-                done.append({"repo": repo, "url": url, "hook": self.github_hook(repo, url, route["events"], secret) if github else None})
+                done.append({"repo": repo, "url": url, "hook": self.github_hook(repo, url, github_events(route), secret) if github else None})
             self.prune_routes(bot, listener)
             self.hot_load(bot, secret)
             stale = json.loads(self.run(["api", f"repos/{repo}/hooks?per_page=100"]) or "[]") if github else []
@@ -3239,15 +3242,21 @@ class Kit:
 
     def probe_event_layers(self, bot: str, repo: str, base_url: str | None, secret: str, gateway_up: bool) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
         made = routes(bot)
-        sent = {event: name for name, route in made.items() for event in route["events"]}
+        sent = {event: name for name, route in made.items() for event in github_events(route)}
         if not secret or not gateway_up:
             return dict.fromkeys(sent, "unverifiable"), {event: dict.fromkeys(EVENT_LAYERS, "unverifiable") for event in sent}
         registered = self.hook_events(repo)
         body = json.dumps({"zen": "faker-kit event probe", PROBE_FIELD: True}).encode()
+        held = {name: self.probe_post(f"{self.listener_base()}/p/{bot}/webhooks/{name}", identity_event(route), secret, body) for name, route in made.items()}
         public: dict[str, tuple[str, int | str]] = {}
         verdicts: dict[str, str] = {}
         layered: dict[str, dict[str, str]] = {}
         for event, name in sent.items():
+            withheld = self.probe_withheld(held[name], identity_event(made[name]))
+            if withheld:
+                verdicts[event] = withheld
+                layered[event] = {"github": self.github_layer(registered, name, event), "gateway": "unverifiable" if withheld == "unverifiable" else "not delivered", "public": "unverifiable"}
+                continue
             answers = [(event, self.probe_post(f"{self.listener_base()}/p/{bot}/webhooks/{name}", event, secret, body))]
             if base_url:
                 if name not in public:
@@ -3255,7 +3264,7 @@ class Kit:
                 answers.append(public[name])
             judged = [verdict(a, event) for sent_event, a in answers if sent_event == event and isinstance(a, int) and 200 <= a < 300]
             refused = next((v for v in judged if not v.accepted), None)
-            layered[event] = {"github": "unverifiable" if registered is None else ("delivered" if event in registered.get(name, set()) else "not delivered"),
+            layered[event] = {"github": self.github_layer(registered, name, event),
                               "gateway": self.layer_state(answers[0][1], event),
                               "public": self.layer_state(answers[1][1], answers[1][0]) if base_url else "unverifiable"}
             if any(isinstance(a, int) and not 200 <= a < 300 for _, a in answers):
@@ -3269,6 +3278,19 @@ class Kit:
             else:
                 verdicts[event] = "delivered"
         return verdicts, layered
+
+    @staticmethod
+    def github_layer(registered: dict[str, set[str]] | None, name: str, event: str) -> str:
+        return "unverifiable" if registered is None else ("delivered" if event in registered.get(name, set()) else "not delivered")
+
+    @staticmethod
+    def probe_withheld(answer: int | str, event: str) -> str | None:
+        if not isinstance(answer, int):
+            return "unverifiable"
+        if not 200 <= answer < 300:
+            return "not delivered"
+        judged = identity_verdict(answer, event)
+        return None if judged.accepted else f"ignored: {judged.why}"
 
     @staticmethod
     def layer_state(answer: int | str, event: str) -> str:
@@ -3524,7 +3546,7 @@ def run_command(args: argparse.Namespace, kit: Kit, who: str, stdin: IO[bytes]) 
     if args.command == "status":
         return kit.status(caller, args.all)
     if args.command == "install":
-        return kit.install(args.config, args.bootstrap_bot, args.model, args.claude_subscription, args.provider)
+        return kit.install(args.config, args.bootstrap_bot, args.model, args.claude_subscription, args.provider, reload_gateway=caller is None)
     if args.command == "refresh":
         line = refresh(kit.home)
         return [line, *(kit.reapply_profiles() if line.startswith(CURRENT_PREFIX) else [])]
