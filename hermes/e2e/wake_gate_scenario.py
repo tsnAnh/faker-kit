@@ -98,6 +98,7 @@ class Gates:
         self.env = env
         self.wrapper = hermes / "bin" / "faker-kit"
         self.gates = Path(env["FAKER_KIT_HOME"]) / "gates"
+        (self.gates.parent / "andon" / "_machine.json").unlink(missing_ok=True)
         self.scripts = {BABYSIT: self.profile / "scripts" / "faker-kit-babysit-gate.py", LOOP: self.chief_profile / "scripts" / "faker-kit-loop-gate.py"}
         self.states = {BABYSIT: self.gates / bot / f"{BABYSIT}.json"}
         self.jobs_file = self.profile / "jobs.json"
@@ -335,8 +336,8 @@ class Gates:
 
         self.serve([*changed, NOTICE])
         notice_first, notice_again = self.tick(BABYSIT), self.tick(BABYSIT)
-        step("a faker-kit notice line wakes the agent and is printed verbatim, and the same notice wakes it again on the next tick",
-             self.woke(notice_first, NOTICE_REASON) and self.woke(notice_again, NOTICE_REASON) and NOTICE in notice_again.stdout.splitlines(), self.say(notice_again))
+        step("a faker-kit notice line wakes the agent and is printed verbatim, and the same notice on the next tick wakes nobody",
+             self.woke(notice_first, NOTICE_REASON) and NOTICE in notice_first.stdout.splitlines() and self.silent(notice_again), self.say(notice_again))
 
         self.serve(changed)
         self.tick(BABYSIT)
@@ -488,6 +489,19 @@ class Gates:
         fresh_lines = [row for row in joined.stdout.splitlines() if row.startswith("faker-kit loop check:")]
         step("card check gate: a second card that needs action wakes the gate with that card only, not the one already told",
              wakes(joined.stdout) and len(fresh_lines) == 1 and "1 new card(s)" in fresh_lines[0] and other in fresh_lines[0] and line not in fresh_lines[0], self.say(joined))
+        cord = self.gates.parent / "andon" / "_machine.json"
+        cord.parent.mkdir(parents=True, exist_ok=True)
+        cord.write_text(json.dumps({"reason": "the owner is auditing", "by": "owner", "at": 1.0, "issues": {}}))
+        third = line.replace("t_1abb3883", "t_3cdd5105")
+        self.serve([NO_PULLS, NOTICE])
+        self.program("loop-check", json.dumps({"findings": [{"line": third, "needs_action": True}], "lines": [third], "needs_action": True}))
+        stopped, loop_stopped = self.tick(BABYSIT), self.tick(LOOP)
+        cord.unlink()
+        resumed = self.tick(BABYSIT)
+        step("while the owner's andon cord is pulled no gate wakes a bot, whatever is new; once it is cleared the next tick tells what is new",
+             self.silent(stopped) and self.silent(loop_stopped) and wakes(resumed.stdout) and third in resumed.stdout and NOTICE in resumed.stdout,
+             json.dumps([stopped.stdout[:200], loop_stopped.stdout[:200], loop_stopped.stderr[:200], third in resumed.stdout, NOTICE in resumed.stdout]))
+        self.serve([NO_PULLS])
         self.program("loop-check", json.dumps({"findings": [], "lines": [], "ok": True, "needs_action": False}))
         self.tick(BABYSIT)
         partial = {"ok": False, "partial": True, "candidates": 40, "reached": 12, "unreached": ["t_9", "t_10"]}
@@ -1327,7 +1341,7 @@ class Gates:
         self.program("news", json.dumps({"tracked": [third]}))
         failed = self.tick(BABYSIT)
         again = self.tick(BABYSIT)
-        step("an unsettled delivery receipt keeps the note pending, the babysit wake still completes and says so in one line once, and the next event retries it",
+        step("a delivery Hermes refused keeps the note pending, the babysit wake still completes and says so in one line once, and the next event retries it",
              failed.returncode == 0 and "1 chief news note(s) not delivered yet: the delivery receipt has not settled; the next event wake retries them" in failed.stdout.splitlines()
              and "faker-kit notice:" not in failed.stdout and again.returncode == 0 and "not delivered yet" not in again.stdout
              and len(self.news_state()["pending"]) == 1 and self.news_runs() == runs + 2, self.say(failed))
@@ -1337,6 +1351,15 @@ class Gates:
         step("a settled receipt on the next event wake marks the note sent and nothing stays pending",
              settled[-1]["settled"] is True and settled[-1]["output"] == "Chief news: unit csv-two pull request #3 https://github.com/acme/shop/pull/3 opened.\n"
              and self.news_state()["pending"] == [] and "3|opened|" in self.news_state()["sent"], json.dumps(self.news_state()))
+        (self.hermes / "delivery-queued").write_text("")
+        fourth = {**row, "number": 44, "url": "https://github.com/acme/shop/pull/44", "unit": "csv-four"}
+        self.program("news", json.dumps({"tracked": [fourth]}))
+        queued_runs = self.news_runs()
+        self.tick(BABYSIT)
+        self.tick(BABYSIT)
+        (self.hermes / "delivery-queued").unlink()
+        step("a note Hermes queued for the chief is sent once: the next event does not send it again",
+             self.news_runs() == queued_runs + 1 and self.news_state()["pending"] == [] and "44|opened|" in self.news_state()["sent"], json.dumps(self.news_state()))
         notice = {"key": "finished|csv|session_01Gate", "line": "faker-kit notice: csv: finished, PR #1 open, 3 commit(s)"}
         before = len(self.deliveries())
         self.program("news", json.dumps({"tracked": [], "notices": [notice]}))

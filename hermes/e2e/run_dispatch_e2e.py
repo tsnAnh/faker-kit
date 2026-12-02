@@ -584,10 +584,12 @@ elif args[:1] == ["cron"]:
         out = subprocess.run([sys.executable, str(base / "scripts" / job["script"])], env={**os.environ, "HERMES_HOME": str(base)},
                              capture_output=True, text=True, check=False).stdout if job.get("no_agent") and job.get("script") else ""
         settled = not (root / "delivery-unsettled").exists()
+        outcome = ("ran, but the result was not delivered (bot-chat: admission_conflict)" if not settled
+                   else "finished; delivery is still in progress" if (root / "delivery-queued").exists() else "ok")
         if out.strip():
             with (root / "deliveries.log").open("a") as log:
                 log.write(json.dumps({"profile": base.name, "job": job["name"], "deliver": job["deliver"], "output": out, "settled": settled}) + "\n")
-        job["last_run"] = f"{datetime.now().astimezone().isoformat(timespec='seconds')}  {'ok' if settled else 'finished; delivery is still in progress'}"
+        job["last_run"] = f"{datetime.now().astimezone().isoformat(timespec='seconds')}  {outcome}"
     elif args[1] in ("edit", "pause", "resume"):
         job = next(j for j in jobs if j["id"] == args[2])
         if args[1] == "edit":
@@ -2733,7 +2735,7 @@ def install_scenario(run: Run, work: Path) -> None:
     chief_soul = (hermes / "profiles" / CHIEF / "SOUL.md").read_text()
     run.step("install.sh makes the chief an engineering lead that owns the loop: weekday loop and digest jobs, a briefs folder, and its role prompt",
              sorted(chief_jobs) == ["faker-kit-digest", "faker-kit-loop"] and all(j["enabled"] and j["skill"] == "chief" for j in chief_jobs.values())
-             and chief_jobs["faker-kit-loop"]["schedule"] == "0 10-18 * * 1-5" and chief_jobs["faker-kit-digest"]["schedule"] == "0 9 * * 1-5"
+             and chief_jobs["faker-kit-loop"]["schedule"] == "0 13,18 * * 1-5" and chief_jobs["faker-kit-digest"]["schedule"] == "0 9 * * 1-5"
              and all(j["deliver"] == f"bot-chat:{CHIEF}" and "[SILENT]" in j["prompt"] for j in chief_jobs.values())
              and (new / "briefs" / CHIEF).is_dir() and chief_soul.startswith((HERMES / "profiles" / "chief" / "SOUL.md").read_text().rstrip())
              and (hermes / "profiles" / CHIEF / "skills" / "chief").is_symlink(),
@@ -4012,6 +4014,12 @@ def install_skip_scenario(run: Run, work: Path) -> None:
              and {n: j for n, j in rows.items() if n != "faker-kit-babysit"} == {n: j for n, j in jobs_before.items() if n != "faker-kit-babysit"}
              and hermes_writes(reworded)["config set"] == 0,
              json.dumps(hermes_writes(reworded)))
+    rows = json.loads((other.hermes / "profiles" / BOT / "jobs.json").read_text())
+    (other.hermes / "profiles" / BOT / "jobs.json").write_text(json.dumps([{**job, "enabled": False} if job["name"] == "faker-kit-babysit" else job for job in rows], sort_keys=True))
+    paused, _ = install()
+    run.step("a job the owner paused stays paused through a refresh", not any(verb_of(call) == ("cron", "resume") for call in paused) and job_rows()["faker-kit-babysit"]["enabled"] is False,
+             json.dumps(hermes_writes(paused)))
+    (other.hermes / "profiles" / BOT / "jobs.json").write_text(json.dumps(rows, sort_keys=True))
     steady, _ = install()
     run.step("the install after that edit writes nothing again", not any(hermes_writes(steady).values()), json.dumps(hermes_writes(steady)))
 

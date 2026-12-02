@@ -290,11 +290,13 @@ class Profiles:
                 hermes("-p", bot, "cron", "edit", current["id"], "--schedule", schedule, "--prompt", job["prompt"], *script_args,
                        *(["--deliver", deliver] if job["chief"] else []))
                 edited = True
-            if enabled and not current["enabled"]:
+            if enabled and not current["enabled"] and (records.get(job["name"]) or {}).get("awaiting_login") is True:
                 hermes("-p", bot, "cron", "resume", current["id"])
+                edited = True
         removed = self.retire_jobs(bot, spec, existing, {target.name for target, _ in scripts.values()})
         if created or edited or removed or duplicates:
-            self.record_jobs(bot, digests)
+            waiting = set() if enabled else {*created, *(name for name, record in records.items() if record.get("awaiting_login") is True)}
+            self.record_jobs(bot, digests, waiting)
         return JobChanges(created, removed, duplicates)
 
     def retire_jobs(self, bot: str, spec: str, existing: dict[str, dict], kept_scripts: set[str]) -> list[str]:
@@ -322,9 +324,10 @@ class Profiles:
             return {}
         return {name: record for name, record in records.items() if isinstance(record, dict)} if isinstance(records, dict) else {}
 
-    def record_jobs(self, bot: str, digests: dict[str, str]) -> None:
+    def record_jobs(self, bot: str, digests: dict[str, str], awaiting_login: set[str]) -> None:
         listed = cron_jobs(hermes("-p", bot, "cron", "list", "--all"))
-        records = {name: {"id": listed[name]["id"], "digest": digest, "schedule": listed[name].get("schedule"), "script": listed[name].get("script")}
+        records = {name: {"id": listed[name]["id"], "digest": digest, "schedule": listed[name].get("schedule"), "script": listed[name].get("script"),
+                          **({"awaiting_login": True} if name in awaiting_login else {})}
                    for name, digest in digests.items() if name in listed}
         target = self.state / "jobs" / f"{bot}.json"
         target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)

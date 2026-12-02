@@ -45,7 +45,7 @@ projects:
   - bot: my-project
     project: my-project
     repo: CHANGE-ME/repo
-    heartbeat_every: 1h    # the fallback wake; GitHub webhooks wake the bot as events happen
+    heartbeat_every: 6h    # the fallback wake; GitHub webhooks wake the bot as events happen
     # Optional: the bot's model. model alone sets only the model; provider needs model with it.
     # provider: CHANGE-ME
     # model: CHANGE-ME

@@ -3372,7 +3372,7 @@ class Kit:
                 return "failed", (f"{len(found)} copies of {job} ({', '.join(c['id'] for c in found)}); the gateway cannot resolve an ambiguous name, so an event fires none; "
                                   "faker-kit refresh keeps one")
             if expect_enabled and not found[0]["enabled"]:
-                return "failed", f"the route's job {job} is paused"
+                return "paused", f"the route's job {job} is paused; `hermes -p {bot} cron resume {found[0]['id']}` starts it again"
         return "ok", None
 
     def verify_hooks(self, bot: str, repo: str, hooks: list[dict], base_url: str, secret: str, restart_allowed: bool, expect_enabled: bool) -> Verified:

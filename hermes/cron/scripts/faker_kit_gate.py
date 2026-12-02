@@ -28,6 +28,7 @@ LIVENESS_CLASSES = ("no_push", "silent_session", "replace", "finished_no_output"
 MAX_ASKED = 200
 MAX_RUN_RETRIES = 3
 NOTICE = "faker-kit notice:"
+MACHINE_CORD = "_machine"
 NO_PULLS = "no open pull requests"
 BLOCKED = "blocked:"
 SHA_LENGTH = 40
@@ -199,6 +200,27 @@ def changes_since(stored: GateState | None, lines: list[str]) -> Changes:
 def profile_name() -> str:
     home = Path(os.environ.get("HERMES_HOME") or HERMES_HOME)
     return home.name if home.parent.name == "profiles" else "default"
+
+
+def cord_pulled() -> bool:
+    folder = Path(KIT_HOME) / "andon"
+    for name in (MACHINE_CORD, profile_name()):
+        try:
+            cord = json.loads((folder / f"{name}.json").read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(cord, dict) and cord.get("reason"):
+            return True
+    return False
+
+
+def untold_notices(job: str, lines: list[str], now: float) -> list[str]:
+    day = datetime.fromtimestamp(now, UTC).strftime("%Y-%m-%d")
+    keys = {line: f"{digest_of(line)}|{day}" for line in lines if NOTICE in line}
+    told = read_told(job, "notices")
+    if told != set(keys.values()):
+        write_told(job, set(keys.values()), "notices")
+    return [line for line in lines if line not in keys or keys[line] not in told]
 
 
 def state_path(job: str) -> Path:

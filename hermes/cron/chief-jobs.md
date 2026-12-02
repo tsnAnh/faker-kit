@@ -6,7 +6,7 @@ Both are agent jobs: a model turn in the chief's profile with the `chief` skill 
 
 ## faker-kit-loop
 
-Schedule: `0 10-18 * * 1-5`
+Schedule: `0 13,18 * * 1-5`
 Deliver: `bot-chat:{bot}`
 Skill: `chief`
 Script: `faker-kit-loop-gate.py`

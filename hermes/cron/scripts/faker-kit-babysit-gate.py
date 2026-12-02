@@ -205,6 +205,9 @@ def pickup_lines() -> dict[str, str]:
 
 
 def main() -> None:
+    if gate.cord_pulled():
+        gate.quiet()
+        return
     issues = listed_issues()
     requests = request_notices()
     told_requests = read_told("requests")
@@ -249,7 +252,7 @@ def main() -> None:
     fresh_picks = [line for key, line in picked.items() if key not in told_picks]
     if told_picks != set(picked):
         write_told(set(picked), "pickup")
-    lines = gate.labeled_lines(gate.collapse(gate.status_lines()))
+    lines = gate.untold_notices(JOB, gate.labeled_lines(gate.collapse(gate.status_lines())), time.time())
     news = f"faker-kit issues lists {len(issues)} issue(s) to handle" if issues else None
     undelivered = chief_news.deliver(lines, time.time())
     probe_flagged()
