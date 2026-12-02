@@ -3,10 +3,12 @@ from __future__ import annotations
 import copy
 import importlib
 import json
+import re
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from kanban_scenario import CHIEF, PROJECT, Board, json_of, readable
+from kanban_scenario import CHIEF, FOOTER, PROJECT, Board, json_of, readable
+from kanban_text_scenario import para
 
 if TYPE_CHECKING:
     from run_dispatch_e2e import Run
@@ -144,9 +146,11 @@ def requirements_packet_scenario(run: Run) -> None:
     made = card_part(("handoff", "--project", PROJECT, "--part", "Let admins export the catalog as CSV", "--packet", packet_file(CHANGE), "--title", "Admins can export the catalog as CSV"))
     card = board.by_key()[f"faker-kit:chief:{made.get('id')}"] if made else {}
     text = readable(card) if card else ""
-    run.step("requirements packet: after the cutover the part card holds the packet in its text, the summary as the Owner decisions paragraph and the Decisions field",
-             made.get("packet") == CHANGE and "Requirements packet:\n" + json.dumps(CHANGE, ensure_ascii=False, separators=(",", ":")) + "\nEnd of requirements packet." in text
-             and f"**Owner decisions:** {CHANGE['summary']}" in text and f"Decisions: {CHANGE['summary']}" in card.get("body", "") and made["owner_decisions"].startswith("d1:"), text[:400])
+    hidden = "<!-- faker-kit:packet " + json.dumps(CHANGE, ensure_ascii=False, separators=(",", ":")) + " -->"
+    run.step("requirements packet: after the cutover the part card holds the packet in a hidden footer line, shows the decisions as bullets in its text, and keeps the Decisions field",
+             made.get("packet") == CHANGE and hidden in card.get("body", "") and card["body"].index(hidden) > card["body"].index(FOOTER) and "Requirements packet:" not in card["body"]
+             and "**Owner decisions:**\n- Only admins see the Export button (owner, 2027-01-01)\nGoal: Admins can export the catalog as CSV" in text
+             and f"Decisions: {CHANGE['summary']}" in card.get("body", "") and made["owner_decisions"].startswith("d1:"), text[:400])
 
     refused = run.kit("handoff", "--project", PROJECT, "--part", "Card refusal", "--packet", packet_file(variant(CHANGE, open_questions=[QUESTION])), bot=CHIEF)
     creates = len(board.state()["creates"])
@@ -155,7 +159,7 @@ def requirements_packet_scenario(run: Run) -> None:
     refreshed = board.by_key()[f"faker-kit:chief:{made['id']}"]
     run.step("requirements packet: a refused packet creates no card, and a later state change keeps the packet on the card",
              refused[0] == 1 and "open_questions[0]" in refused[2] and creates == len(board.state()["creates"]) and after_set["packet"] == CHANGE and board.mutations() > before
-             and "Requirements packet:" in refreshed["body"] and json.dumps(CHANGE, ensure_ascii=False, separators=(",", ":")) in refreshed["body"], refused[2])
+             and hidden in refreshed["body"], refused[2])
 
     bot_card = json_of(run.kit("packet", "--part", str(made["id"])))
     card_answer = json_of(run.kit("packet", "--part", str(made["id"]), "--id", "q1", "--question", QUESTION["text"], "--answer", "No", *ANSWER_SOURCE, bot=CHIEF))
@@ -163,7 +167,9 @@ def requirements_packet_scenario(run: Run) -> None:
     again = json_of(run.kit("packet", "--part", str(made["id"]), "--question", QUESTION["text"]))
     run.step("requirements packet: after the cutover the project bot reads the packet from the card, the chief's answer is written into the card's packet section, and the bot finds it answered",
              bot_card["packet"] == CHANGE and card_answer["packet"]["decisions"][1]["id"] == "q1" and '"id":"q1"' in stored_card and again["answered"] is True
-             and stored_card.count("Requirements packet:") == 1, json.dumps(again))
+             and stored_card.count("<!-- faker-kit:packet ") == 1 and "Requirements packet:" not in stored_card, json.dumps(again))
+
+    readable_cards_steps(run, board, made)
 
 
 def requirements_packet_rules_scenario(run: Run) -> None:
@@ -191,3 +197,67 @@ def requirements_packet_rules_scenario(run: Run) -> None:
              "the packet's decisions become the brief's OWNER DECISIONS line) and the chief skill names the handoff refusals", not missing, "; ".join(missing))
     uncovered = [key for key in faker_kit_packet.TOP_KEYS if f"`{key}`" not in page] + ([] if json.dumps(faker_kit_packet.EXAMPLE, indent=2, ensure_ascii=False) in page else ["the example"])
     run.step("requirements packet: the published page holds the example packet and names every field of the schema", not uncovered, ", ".join(uncovered))
+
+
+HEX_ID = re.compile(r"\bt_[0-9a-f]{6,}\b")
+CARD_FIELDS = {"Kind": "part", "Project": PROJECT, "Bot": "meo-beo", "Outcome": "merged-pr", "Added": "1799995000.0", "Updated": "1799996000.0"}
+
+
+def card_body(fields: dict[str, str], text: str = "") -> str:
+    return "\n".join([*([text, ""] if text else []), FOOTER, *(f"{k}: {v}" for k, v in fields.items())])
+
+
+def readable_cards_steps(run: Run, board: Board, made: dict) -> None:
+    key = f"faker-kit:chief:{made['id']}"
+    visible = readable(board.by_key()[key])
+    run.step("readable cards: a part card made with a packet shows no brace, no version key and no card id in its text, and faker-kit packet --part reads the hidden field back",
+             "{" not in visible and '"version"' not in visible and not HEX_ID.search(visible)
+             and json_of(run.kit("packet", "--part", str(made["id"])))["packet"]["decisions"][1]["id"] == "q1", visible[:300])
+
+    old_text = "\n\n".join(["**Goal:** Chat stops merging", "**Done means:** One pull request is merged after every CI check passes on its head.",
+                           "**Current status:** Blocked; in progress: unit chat-no-merge running (card t_3ee5105a); unit reply-mode-gateway running (card t_5d1a0f99)",
+                           "**Owner decisions:** " + CHANGE["summary"], "Requirements packet:\n" + json.dumps(CHANGE, ensure_ascii=False, separators=(",", ":")) + "\nEnd of requirements packet."])
+    old_work = "in progress: unit chat-no-merge running (card t_3ee5105a); unit reply-mode-gateway running (card t_5d1a0f99)"
+
+    def part(ident: int, state: str, text: str = "", **extra: str) -> str:
+        return board.add_card(f"faker-kit:chief:{ident}", f"part {ident}", card_body({"Key": f"faker-kit:chief:{ident}", **CARD_FIELDS, "State": state, **extra}, text), assignee=CHIEF)
+
+    def unit(name: str, title: str, status: str, **extra: str) -> str:
+        return board.add_card(f"faker-kit:{PROJECT}:{name}", title, card_body({"Key": f"faker-kit:{PROJECT}:{name}", "Kind": "unit", "Project": PROJECT, "Bot": "meo-beo",
+                              "Outcome": "merged-pr", "State": "in-progress", "Added": "1799995000.0", "Updated": "1799996000.0", **extra}), status=status)
+
+    old = part(60, "blocked", old_text, Work=old_work, Decisions=CHANGE["summary"])
+    cases = {61: ([("merged-a", "chat no-merge", "done"), ("merged-b", "reply mode gateway", "done")], "Done: chat no-merge, reply mode gateway"),
+             62: ([("run-a", "chat no-merge", "running"), ("run-b", "reply mode gateway", "running")], "In progress: chat no-merge, reply mode gateway"),
+             63: ([("block-a", "chat no-merge", "blocked"), ("block-b", "reply mode gateway", "running")], "Blocked: chat no-merge waits for the owner's answer; reply mode gateway running"),
+             64: ([], "Handed out")}
+    links: list[list[str]] = [[unit("chat-no-merge", "chat no-merge", "running"), old], [unit("reply-mode-gateway", "reply mode gateway", "running"), old]]
+    for ident, (units, _) in cases.items():
+        card = part(ident, "handed-out" if not units else "in-progress", Work=old_work)
+        links += [[unit(name, title, status, **({"Waits-on": "the owner's answer"} if status == "blocked" else {})), card] for name, title, status in units]
+    data = board.state()
+    data["links"].extend(links)
+    board.path.write_text(json.dumps(data))
+
+    def snapshot() -> tuple:
+        state = board.state()
+        return [[t["id"], t["status"], t["assignee"]] for t in state["tasks"]], state["links"], state["evidence"]
+
+    held = snapshot()
+    before = board.mutations()
+    dry = json_of(run.kit("loop", "backfill", "--dry-run", bot=CHIEF))
+    written = board.mutations()
+    applied = json_of(run.kit("loop", "backfill", "--apply", bot=CHIEF))
+    after = board.mutations()
+    again = json_of(run.kit("loop", "backfill", "--apply", bot=CHIEF))
+    texts = {ident: readable(board.by_key()[f"faker-kit:chief:{ident}"]) for ident in (60, *cases)}
+    sentences = {ident: para(text, "Current status") for ident, text in texts.items()}
+    run.step("readable cards: loop backfill moves an old visible packet block into the hidden field, keeps what faker-kit packet reads, and leaves no brace or card id in any card text",
+             dry["to_rewrite"] == 5 and written == before and applied["changed"] == dry["to_rewrite"] and json_of(run.kit("packet", "--part", "60"))["packet"] == CHANGE
+             and "Requirements packet:" not in board.body("faker-kit:chief:60") and board.body("faker-kit:chief:60").count("<!-- faker-kit:packet ") == 1
+             and all("{" not in t and not HEX_ID.search(t) for t in texts.values()) and "**Owner decisions:**\n- Only admins see the Export button (owner, 2027-01-01)" in texts[60],
+             texts[60][:500])
+    run.step("readable cards: the status is one plain sentence from the units (all merged, running only, blocked plus running, none), never blocked and in progress together",
+             sentences[60] == "In progress: chat no-merge, reply mode gateway" and all(sentences[i] == want for i, (_, want) in cases.items()), json.dumps(sentences))
+    run.step("readable cards: the rewrite is edit calls only, changes no status, link or evidence, and a second run changes nothing",
+             snapshot() == held and again["to_rewrite"] == 0 and again["changed"] == 0 and board.mutations() == after, json.dumps(again)[:300])
