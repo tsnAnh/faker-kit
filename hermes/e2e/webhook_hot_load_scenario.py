@@ -400,3 +400,63 @@ def layers_scenario(run: Run, machine_yaml: str, agent_turn: dict[str, str], boo
     run.step("a refresh (install of the kept machine file) also leaves exactly one babysit job for the bot with the copy, removes one job and no more, and leaves the other bot's jobs byte for byte",
              code == 0 and [j["name"] for j in json.loads(jobs_file.read_text())].count("faker-kit-babysit") == 1 and sum("remove" in call for call in calls_of(run)) == removed_before + 1
              and (bystander / "jobs.json").read_bytes() == others_before and "hook_failures" not in installed, f"{code} {err.strip()[:200]}")
+
+
+def sent(event: str, payload: dict) -> tuple[str, dict]:
+    return event, {"repository": {"full_name": "acme/crm"}, **payload}
+
+
+EVENT_TABLE = (
+    ("pull_request merged", *sent("pull_request", {"action": "closed", "pull_request": {"number": 7, "merged": True}})),
+    ("pull_request closed unmerged", *sent("pull_request", {"action": "closed", "pull_request": {"number": 8, "merged": False}})),
+    ("pull_request_review", *sent("pull_request_review", {"action": "submitted", "review": {"state": "changes_requested"}, "pull_request": {"number": 7}})),
+    ("check_suite failure", *sent("check_suite", {"action": "completed", "check_suite": {"conclusion": "failure", "pull_requests": [{"number": 7}]}})),
+    ("check_run failure", *sent("check_run", {"action": "completed", "check_run": {"conclusion": "failure", "pull_requests": [{"number": 7}]}})),
+    ("workflow_run", *sent("workflow_run", {"action": "completed", "workflow_run": {"conclusion": "failure", "event": "pull_request"}})),
+    ("push", *sent("push", {"ref": "refs/heads/claude/unit", "after": "abc123"})),
+    ("conflict on another PR (default branch moved)", *sent("push", {"ref": "refs/heads/main", "after": "def456"})),
+)
+
+
+def events_scenario(run: Run, machine_yaml: str) -> None:
+    own = re.sub(r"- bot: \S+\n    project: shop\n    repo: \S+", "- bot: crm-bot\n    project: crm\n    repo: acme/crm", machine_yaml)
+    (run.team / "machine.yaml").write_text(own)
+    run.update_gh(lambda state: state.update({"repo": "acme/crm"}))
+    reader = PalReader(run.hermes)
+    code, _, err = run.kit("add-project", "acme/crm", "--bot", "crm-bot", "--project", "crm", bot=None, post=reader)
+    secret = read_env(run.hermes)[secret_env("crm-bot")]
+    run.step("events: a project added after the gateway started is served by the hot-loaded route with no restart", code == 0 and reader.restarts() == 0, err.strip()[:200])
+    for index, (label, event, payload) in enumerate(EVENT_TABLE):
+        fired = len(reader.fired)
+        answer = delivery_of(reader, secret, event, payload, f"table-{index}")
+        run.step(f"events: a signed {label} delivery answers 202 and wakes crm-bot's babysit job once",
+                 answer == 202 and len(reader.fired) == fired + 1 and reader.fired[-1][0] == "crm-bot" and reader.fired[-1][2] == event, json.dumps([answer, len(reader.fired) - fired]))
+    run.kit("install", "--config", str(run.team / "machine.yaml"), bot=None, post=reader)
+    status = host_status(run, reader)
+    row = next(r for r in status["data"]["projects"] if r["project"] == "crm")
+    run.step("events: host status reports every event of every route per layer (github, gateway, public) and none is not delivered",
+             set(row["event_layers"]) == {*PR_EVENTS, "issues"} and all(set(v) == {"github", "gateway", "public"} for v in row["event_layers"].values())
+             and all(v["github"] == v["gateway"] == "delivered" for k, v in row["event_layers"].items() if k in PR_EVENTS), json.dumps(row["event_layers"])[:300])
+    config_path = run.hermes / "config.yaml"
+    config = yaml.safe_load(config_path.read_text())
+    route = config["platforms"]["webhook"]["extra"]["routes"]["crm-bot-pr"]
+    route["events"] = [e for e in route["events"] if e != "check_run"]
+    config_path.write_text(yaml.safe_dump(config, sort_keys=True))
+    stale = PalReader(run.hermes)
+    status = host_status(run, stale)
+    row = next(r for r in status["data"]["projects"] if r["project"] == "crm")
+    code, _, err = run.kit("install", "--config", str(run.team / "machine.yaml"), bot=None, post=stale)
+    run.step("events: with a gateway whose route lost check_run, host status says not delivered at the gateway layer and refresh prints one line naming the project, the layer and the one step left",
+             row["event_layers"]["check_run"]["gateway"] == "not delivered" and row["event_layers"]["push"]["gateway"] == "delivered"
+             and code == 6 and err.count("faker-kit: webhook crm ") == 1 and "step left: the owner runs `hermes -p default gateway restart`" in err, err.strip()[:300])
+
+
+def delivery_of(reader: PalReader, secret: str, event: str, payload: dict, delivery_id: str) -> int | str:
+    body = json.dumps(payload).encode()
+    headers = {"X-GitHub-Event": event, "X-GitHub-Delivery": delivery_id, "X-Hub-Signature-256": "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()}
+    return reader("http://127.0.0.1:8644/p/crm-bot/webhooks/crm-bot-pr", headers, body)
+
+
+def host_status(run: Run, reader: PalReader) -> dict:
+    _code, out, _err = run.kit("host", "status", bot=None, post=reader)
+    return json.loads(out)
