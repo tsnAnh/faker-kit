@@ -178,6 +178,8 @@ def pull_row(pull):
         "user": {"login": pull["author"]}, "mergeable": pull["mergeable"], "body": pull.get("body"),
         "mergeable_state": pull.get("mergeable_state", {None: "unknown", False: "dirty"}.get(pull["mergeable"], "clean")),
         "created_at": pull.get("created_at", "2026-10-01T00:00:00Z"), "updated_at": pull.get("updated_at", "2026-10-01T00:00:00Z"),
+        "additions": pull.get("additions", 10), "deletions": pull.get("deletions", 5),
+        "changed_files": pull.get("changed_files", len(state["pull_files"].get(str(pull["number"]), [0]))),
         "head": {"sha": pull["head"], "ref": pull["branch"], "repo": {"full_name": pull.get("head_repo", state["repo"]), "owner": {"login": pull.get("head_repo", state["repo"]).split("/")[0]}}},
         "base": {"ref": pull.get("base", "main"), "repo": {"full_name": state["repo"]}},
         **({} if pull.get("omit_labels") else {"labels": pull.get("labels", [{"name": "faker-kit"}])}),
@@ -368,6 +370,11 @@ if args[0] == "api":
             pull["head"] = pull.pop("race_head")
             save()
         answer(row)
+    elif route.startswith(prefix + "/compare/"):
+        rows = state.get("compare", {}).get(route.rsplit("...", 1)[-1])
+        if rows is None:
+            fail("gh: Not Found (HTTP 404)")
+        answer({"files": rows})
     elif route.startswith(prefix + "/commits/") and route.endswith("/check-runs"):
         answer({"check_runs": state["check_runs"].get(route.split("/")[-2], [])})
     elif route.startswith(prefix + "/commits/") and route.endswith("/pulls"):
@@ -1557,8 +1564,8 @@ def merge_scenario(run: Run) -> None:
     run.step("status shows ready to merge for green CI with no review, no Risk line, and no security status at all", line.endswith(" | ready to merge"), line)
     run.step("status shows each pull request's full head commit before its gate and reads no verdict", f" | head {head} | ready to merge" in line, line)
     skill_text = (HERMES / "skills" / "dispatch" / "SKILL.md").read_text()
-    run.step("the dispatch skill lands a ready pull request with faker-kit merge --pr <n> and names no verdict step",
-             "run `faker-kit merge --pr <n>` at once for each line that shows `ready to merge`" in skill_text
+    run.step("the dispatch skill leaves landing a ready pull request to the kit's loop land pass and names no verdict step",
+             "The kit lands a `ready to merge` line itself (step 5); run no merge for it." in skill_text and "faker-kit loop land" in skill_text
              and not re.search(r"verifi[e]r|ledger|PASS|verdict row", skill_text), "")
     removed = [
         ("no claude[bot] review at all", lambda state: state["reviews"].__setitem__("1", [])),
@@ -1742,9 +1749,10 @@ def merge_scenario(run: Run) -> None:
                  "infra/main.tf", "billing/charge.py", "deps/yarn.lock"):
         run.update_gh(lambda state, path=path: state["pull_files"].__setitem__("1", [{"filename": "README.md"}, {"filename": path}]))
         open_gates(run, 1, head)
+        run.update_gh(lambda state: state["reviews"].__setitem__("1", [review("second-pair-of-eyes", "APPROVED", head, "Looks right.", kind="User")]))
         result = run.merge(1)
         landed = json.loads(result[1]) if result[0] == 0 else {}
-        run.step(f"merge lands a pull request that touches {path} when the other gates pass, on its exact head",
+        run.step(f"merge lands a pull request that touches {path} when the other gates pass and another person approved its head, on its exact head",
                  landed.get("merged") is True and landed.get("head") == head and run.merged() == [{"pr": 1, "sha": head, "method": "squash"}], result[1].strip() or result[2].strip())
         run.update_gh(lambda state: (state["merges"].clear(), next(p for p in state["pulls"] if p["number"] == 1).update(state="open", merged_at=None)))
     for name, files in (("adds .agents/dispatch.json", [{"filename": "README.md"}, {"filename": ".agents/dispatch.json", "status": "added"}]),
@@ -5119,6 +5127,7 @@ SCENARIOS: dict[str, Callable[[Ctx], None]] = {
     "part-follows-units": lambda c: part_follows_units_scenario.part_follows_units_scenario(c.run()),
     "finished-units": lambda c: importlib.import_module("finished_units_scenario").finished_units_scenario(c.run()),
     "session-reports": lambda c: importlib.import_module("session_reports_scenario").reports_scenario(c.run(), MACHINE_YAML),
+    "landing": lambda c: importlib.import_module("landing_scenario").landing_scenario(c.run(), MACHINE_YAML, check_run, workflow_run, CI_PATH),
     "kanban-text": lambda c: kanban_text_scenario.kanban_text_scenario(c.run()),
     "kanban-backfill": lambda c: kanban_text_scenario.kanban_backfill_scenario(c.run()),
     "kanban-close": lambda c: kanban_text_scenario.kanban_close_scenario(c.run()),

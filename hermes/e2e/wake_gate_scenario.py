@@ -49,6 +49,7 @@ READY_QUIET = {"dry_run": False, "result": "unchanged", "marked": [], "failed": 
 CONFLICTS_QUIET = {"dry_run": False, "open": [], "conflicts": []}
 CI_QUIET = {"dry_run": False, "open": [], "ci": []}
 ITEMS_QUIET = {"dry_run": False, "items": [], "skipped": [], "lines": []}
+LAND_QUIET = {"dry_run": False, "merged": [], "lines": [], "open": [], "landed": [], "failed": []}
 SUMMARIES_QUIET = {"dry_run": False, "units": [], "lines": []}
 RECONCILE_QUIET = {"mode": "apply", "read": 0, "entries": {"merged": [], "closed": [], "unchanged": [], "published": [], "unreadable": [], "refused": [],
                                                            "completion_pending": [], "stale_blocked": []}}
@@ -171,6 +172,7 @@ class Gates:
         self.program("session-ci", json.dumps(CI_QUIET))
         self.program("merge---pending", json.dumps({"requests": [], "notices": []}))
         self.program("item-scan", json.dumps(ITEMS_QUIET))
+        self.program("loop-land", json.dumps(LAND_QUIET))
         self.program("item-summaries", json.dumps(SUMMARIES_QUIET))
 
     def calls(self) -> list[str]:
@@ -300,7 +302,7 @@ class Gates:
              self.woke(first, NOT_RECORDED) and first.stdout.splitlines()[1:6] == ["faker-kit issues:", issues_json([]), "faker-kit status:", *STATUS]
              and first.stdout.splitlines()[6].startswith("Closing summaries to read: unit csv (#1, head aaaaaaa, ready)") and len(first.stdout.splitlines()) == 7
              and self.calls() == ["issues", "merge --pending", "item summaries", "loop reconcile", "loop ready", "session conflicts", "session ci", "item scan",
-                                  "pickup status --no-job", "status", "news",
+                                  "loop land", "pickup status --no-job", "status", "news",
                                   "loop check"], self.say(first))
         step("it stores the status fingerprint and the wake time as an owner-only file, with no temp file left beside it",
              set(stored) == {"fingerprint", "woke_at", "retries", "pulls", "asked", "units", "stuck"} and stored["asked"] == [f"csv|{'a' * 40}|ready"]
@@ -583,6 +585,53 @@ class Gates:
         self.program("loop-ready", json.dumps(READY_QUIET))
         self.reset()
 
+    def land_gate(self) -> None:
+        step = self.run.step
+        self.reset()
+        self.serve(STATUS)
+        self.tick(BABYSIT)
+        pull = f"#5 | unit csv-two | by alice | ready | labeled | mergeable | updated 2026-11-09T04:00:00Z | head {'e' * 40} | ready to merge"
+        self.serve([pull])
+        self.tick(BABYSIT)
+        self.serve([NO_PULLS])
+        self.program("loop-land", json.dumps({**LAND_QUIET, "merged": [{"pr": 5, "unit": "csv-two", "head": "e" * 12}], "landed": ["#5"]}))
+        merged = self.tick(BABYSIT)
+        merged_again = self.tick(BABYSIT)
+        step("land gate: a pull request that loop land merged itself leaves the status with no wake, and the last-open-pull-request-gone wake does not fire for it", self.silent(merged)
+        and self.silent(merged_again), self.say(merged))
+        self.reset()
+        self.serve([pull])
+        self.tick(BABYSIT)
+        self.serve([NO_PULLS])
+        self.program("loop-land", json.dumps(LAND_QUIET))
+        gone = self.tick(BABYSIT)
+        step("land gate: the same pull request leaving the status without loop land having merged it still wakes the agent", self.woke(gone, LAST_GONE), self.say(gone))
+        self.reset()
+        self.serve([pull])
+        self.tick(BABYSIT)
+        key = f"5:{'e' * 40}:owner"
+        line = "faker-kit loop land: #5 (unit csv-two) cannot merge by itself: two verifications were used; ask the owner whether to merge it with --owner-approved: https://github.com/acme/shop/pull/5"
+        self.program("loop-land", json.dumps({**LAND_QUIET, "open": [f"5:{'e' * 40}"], "lines": [{"key": key, "line": line}]}))
+        loud = self.tick(BABYSIT)
+        again = self.tick(BABYSIT)
+        step("land gate: an owner line from loop land wakes the agent with exactly that line, once for the pull request and head, and the next tick is quiet",
+             wakes(loud.stdout) and loud.stdout.splitlines().count(line) == 1 and self.silent(again), self.say(loud))
+        self.program("loop-land", json.dumps({**LAND_QUIET, "open": [f"5:{'f' * 40}"], "lines": [{"key": f"5:{'f' * 40}:owner", "line": line.replace("#5", "#5 again")}]}))
+        newer = self.tick(BABYSIT)
+        step("land gate: a new head of the same pull request is a new line and wakes the agent again", wakes(newer.stdout) and "#5 again" in newer.stdout, self.say(newer))
+        self.program("loop-land", "", 1, "boom")
+        broken = self.tick(BABYSIT)
+        broken_again = self.tick(BABYSIT)
+        step("land gate: a loop land that cannot run prints one line once, the rest of the tick still runs, and the next tick is quiet",
+             wakes(broken.stdout) and "faker-kit loop land could not decide the ready pull requests this tick" in broken.stdout and "loop check" in self.calls() and self.silent(broken_again),
+             self.say(broken))
+        self.program("loop-land", json.dumps({**LAND_QUIET, "failed": [{"pr": 6, "unit": "csv-three", "head": "f" * 12, "reason": "GitHub refused"}]}))
+        refused = self.tick(BABYSIT)
+        step("land gate: a pull request loop land could not decide is named once with its reason", wakes(refused.stdout)
+        and "could not decide #6 (GitHub refused)" in refused.stdout, self.say(refused))
+        self.program("loop-land", json.dumps(LAND_QUIET))
+        self.reset()
+
     def pickup(self) -> None:
         step = self.run.step
 
@@ -668,7 +717,8 @@ class Gates:
         step("conflict gate: the action runs after loop reconcile and before the pickup and status reads on every tick",
              calls.index("loop reconcile") < calls.index("session conflicts") < calls.index("pickup status --no-job") < calls.index("status"), " ".join(calls[:6]))
         step("red CI gate: session ci runs on every tick after loop ready and the conflict follow-ups and before the item scan, so a webhook wake and the tick take the same path with no model turn",
-             calls.index("loop ready") < calls.index("session conflicts") < calls.index("session ci") < calls.index("item scan") < calls.index("pickup status --no-job"), " ".join(calls[:8]))
+             calls.index("loop ready") < calls.index("session conflicts") < calls.index("session ci") < calls.index("item scan") < calls.index("loop land")
+             < calls.index("pickup status --no-job"), " ".join(calls[:9]))
         step("review gate: item scan runs on every tick after the conflict follow-ups and before the pickup and status reads, so a webhook wake and the tick take the same path",
              calls.index("session conflicts") < calls.index("item scan") < calls.index("pickup status --no-job"), " ".join(calls[:8]))
         red_head = "d" * 40
@@ -1412,6 +1462,7 @@ def fake_wake_scenario(run: Run, hermes: Path, bot: str, chief: str, env: dict[s
         gates.card_check()
         gates.asked_questions()
         gates.ready_gate()
+        gates.land_gate()
         gates.conflicts()
         gates.merge_requests()
         gates.pickup()

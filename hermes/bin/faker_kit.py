@@ -117,6 +117,9 @@ from faker_kit_issues import LABELS, IssueStore, Reports
 from faker_kit_item_scan import Scan, find_item, item_listing, run_scan
 from faker_kit_items import OWNER_QUESTION, SOURCE_SUMMARY, blocking, quoted, with_close
 from faker_kit_kanban import CLAIM_TTL, EXTERNAL, Card, Kanban, KanbanError, KanbanRunner, cutover, hermes_runner
+from faker_kit_landing import APPROVED, REJECTED, VERIFICATION_LIMIT, Land, ReviewFact, Verification, Verify, landing_verdict, refusal_text, standing_approvals
+from faker_kit_landing import Facts as LandingFacts
+from faker_kit_landing import Hold as LandingHold
 from faker_kit_launch import (
     DISPATCH_FILE,
     IGNORED_LIMIT_NOTICE,
@@ -209,12 +212,12 @@ from faker_kit_metrics import Options as MetricsOptions
 from faker_kit_metrics import metrics_summary, parse_moment, run_metrics
 from faker_kit_migrate import chief_parts, migrate_chief, migrate_project, read_units
 from faker_kit_packet import PacketError, answered, owner_decisions_line, parse_packet, with_answer
-from faker_kit_passes import CLAIMS_SHARE, WATCH_SHARE, Budget, Checkpoint
+from faker_kit_passes import CLAIMS_SHARE, WATCH_SHARE, Budget, Checkpoint, out_of_time
 from faker_kit_pickup import BACKEND_FIELD, DEFAULT_T3CODE, T3CODE_BACKEND, Slots, abandoned_after_steer, pickup_candidates, read_pickup, running_units, slots, t3code_slots, write_pickup
 from faker_kit_profiles import Profiles
 from faker_kit_prompt import brief_notice, describe, placeholder_status, prompt_of, status_footer
 from faker_kit_public_path import Redirected, diagnose
-from faker_kit_ready import BULK_DRAFT_HOLD, DRAFT_HOLD, mark_ready, ready_pass
+from faker_kit_ready import BULK_DRAFT_HOLD, DRAFT_HOLD, mark_ready, ready_pass, unit_hold
 from faker_kit_reconcile import CardPass, CardSettler, LoopSettler, Tracked, Unreadable, card_item, counts, ledger_items, mark_unit, reconcile, render, seen_pull, tsv_items
 from faker_kit_refresh import CURRENT_PREFIX, clean_source, exclusive, installed_commit, latest_main, recorded_source, refresh
 from faker_kit_refs import belongs_elsewhere, ensure_prefix, find_ref, foreign, known_ref
@@ -230,13 +233,14 @@ from faker_kit_reports import (
     new_nonce,
     parse_report,
     reporting_for,
+    reserved_refusal,
 )
 from faker_kit_reports import (
     MAX_PAYLOAD_BYTES as REPORT_STDIN_BYTES,
 )
 from faker_kit_routing import route_brief
 from faker_kit_runner import RunnerError, Services, Slot, build_image, check_slot, up
-from faker_kit_session_card import ci_followups, conflict_followups, steered, with_ci_followup, with_conflict_followup, with_steer, with_summary
+from faker_kit_session_card import ci_followups, conflict_followups, steered, verify_followups, with_ci_followup, with_conflict_followup, with_steer, with_summary, with_verify_followup
 from faker_kit_session_summary import STEER_MESSAGE, closing_comments, read_summary
 from faker_kit_session_watch import Pass, session_id, watch_sessions
 from faker_kit_subscriptions import SUBSCRIPTIONS_FILE, SubscriptionsError, read_store, sync_subscriptions
@@ -247,6 +251,7 @@ from faker_kit_text import refresh as refresh_text
 from faker_kit_thread import NEEDS_DECISION, NEEDS_VERDICT, THREAD_ID, THREAD_STATES, USAGE, park, record
 from faker_kit_touches import TOUCHES_FIELD, overlap_refusal, parse_touches
 from faker_kit_units import SESSION_URL
+from faker_kit_verify import Verifier, busy_session, comment_link, confirmed, read_verification, settled, steer_call, steer_message, verify_unit
 from faker_kit_webhook_heal import heal as heal_webhooks
 from install_config import InstallError, config_set, hermes, mapping, value_at
 
@@ -286,10 +291,13 @@ DIGEST_RECONCILE_SHARE = 0.6
 EXIT_PARTIAL = 5
 EXIT_HOOKS = 6
 MATCH_MAX_CHARS = 100
+LAND_VERIFICATIONS_PER_PASS = 2
+COMPARE_FILE_LIMIT = 300
+REVIEW_COMMITS_READ = 3
 SHA = re.compile(r"\A[0-9a-f]{40}\Z")
 UPDATED_AT = re.compile(r"\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z")
 LOOP_ACTIONS = {"chief": ("show", "set", "digest", "migrate", "reconcile", "backfill", "close", "check", "align", "title", "ci", "asks"),
-                "project": ("show", "set", "migrate", "unit", "reconcile", "ready", "backfill", "close", "check", "title", "thread")}
+                "project": ("show", "set", "migrate", "unit", "reconcile", "ready", "land", "backfill", "close", "check", "title", "thread")}
 ROLE_COMMANDS = {
     "project": {"launch", "merge", "status", "andon", "incidents", "issues", "loop", "news", "session", "item", "pickup", "host", "packet", "gateway"},
     "bootstrap": {"add-project", "launch", "status", "andon", "refresh", "import", "gateway", "webhooks"},
@@ -398,6 +406,23 @@ class Hold(Refused):
 
 
 class WaitExpired(Hold):
+    pass
+
+
+class Decision(NamedTuple):
+    verdict: Land | Verify | LandingHold
+    card: Card | None
+    patch: str
+    held: Verification | None
+
+
+class LandingStop(Refused):
+    def __init__(self, message: str, decision: Decision, pr: int, head: str) -> None:
+        super().__init__(message)
+        self.decision, self.pr, self.head = decision, pr, head
+
+
+class WouldMerge(Refused):
     pass
 
 
@@ -541,6 +566,8 @@ class Kit:
         if dispatch is not None and dispatch.ignored_limits:
             checks.note(IGNORED_LIMIT_NOTICE.format(keys=" and ".join(dispatch.ignored_limits)))
         session_unit = self.prompt_unit(brief_file)
+        if session_unit is not None:
+            checks.run(partial(self.refuse_reserved, session_unit))
         history = self.previous_attempts(caller, target, session_unit, text, checks)
         held = self.held_t3_launch(caller, target, session_unit, dispatch)
         unit_card_found = held or self.launch_card(caller, target, brief_file, dispatch, checks, touches)
@@ -670,6 +697,12 @@ class Kit:
     @staticmethod
     def refuse(problem: str) -> None:
         raise Refused(problem)
+
+    @staticmethod
+    def refuse_reserved(unit: str) -> None:
+        problem = reserved_refusal(unit)
+        if problem:
+            raise Refused(problem)
 
     @staticmethod
     def launch_options(model: str | None, effort: str | None, checks: Checks) -> tuple[str | None, str | None]:
@@ -1121,10 +1154,11 @@ class Kit:
             landed.update(author=author, named_by_owner=True)
         return landed
 
-    def merge(self, bot: Bot, pr: int, owner_approved: bool = False, wait: int = 0, ready: bool = False, asker: Bot | None = None, override: Override | None = None) -> dict:
+    def merge(self, bot: Bot, pr: int, owner_approved: bool = False, wait: int = 0, ready: bool = False, asker: Bot | None = None, override: Override | None = None,
+              expect: str = "", dry_run: bool = False) -> dict:
         waited: dict[str, int] = {}
         try:
-            head, bypassed, marked = self.land(bot, pr, owner_approved, wait, waited, ready, override)
+            head, bypassed, marked = self.land(bot, pr, owner_approved, wait, waited, ready, override, expect, dry_run)
         except Hold as hold:
             if owner_approved and asker is not None:
                 hold.args = (f"{hold}; {self.keep_request(bot, pr, asker)}",)
@@ -1148,7 +1182,7 @@ class Kit:
         return landed
 
     def land(self, bot: Bot, pr: int, owner_approved: bool, wait: int = 0, waited: dict[str, int] | None = None,
-             ready: bool = False, override: Override | None = None) -> tuple[str, tuple[str, ...], bool]:
+             ready: bool = False, override: Override | None = None, expect: str = "", dry_run: bool = False) -> tuple[str, tuple[str, ...], bool]:
         repo = str(bot.repo)
         gh = Gh(self.home, bot.name, repo, self.run)
         started, polls, checked, marked = self.now(), 0, "", False
@@ -1157,6 +1191,8 @@ class Kit:
                 data, head, default = self.mergeable_pull(gh, pr, owner_approved, ready)
                 if checked and head != checked:
                     raise Hold(f"the head of #{pr} moved from {checked[:12]} to {head[:12]} during the wait; nothing was merged, run merge again")
+                if expect and head != expect:
+                    raise Hold(f"the head of #{pr} moved from {expect[:12]} to {head[:12]}; nothing was merged, the kit decides again on the new head")
                 checked, polls = head, polls + 1
                 cord = self.cord(bot.name)
                 if cord:
@@ -1188,6 +1224,10 @@ class Kit:
                     verdict = merge_verdict(snapshot)
                     if not isinstance(verdict, Merge):
                         raise Refused(verdict.reason)
+                    if not owner_approved:
+                        self.landing_gate(bot, gh, pr, head, default, data)
+                    if dry_run:
+                        raise WouldMerge(f"#{pr} would merge")
                     if override is not None:
                         self.intend_override(bot, pr, head, override, verdict.bypassed)
                     try:
@@ -1200,6 +1240,71 @@ class Kit:
                         self.finish_override(bot, pr, head, override, verdict.bypassed, "merged")
                     return landed, verdict.bypassed, marked
             self.sleep(min(MERGE_WAIT_POLL_SECONDS, wait - elapsed))
+
+    @staticmethod
+    def compare_patch(gh: Gh, default: str, commit: str) -> str | None:
+        try:
+            rows = gh.json(f"repos/{gh.repo}/compare/{default}...{commit}").get("files")
+        except (Refused, ValueError):
+            return None
+        if not isinstance(rows, list) or not 0 < len(rows) < COMPARE_FILE_LIMIT or not all(isinstance(row, dict) for row in rows):
+            return None
+        return patch_digest(rows)
+
+    def landing_facts(self, bot: Bot, gh: Gh, pr: int, head: str, default: str, pull: dict) -> tuple[LandingFacts, Card | None]:
+        problems: list[str] = []
+        files: tuple[str, ...] | None = None
+        patch: str | None = None
+        try:
+            rows = gh.pull_file_rows(pr)
+            changed = pull.get("changed_files")
+            names = tuple(str(row[key]) for row in rows for key in ("filename", "previous_filename") if row.get(key))
+            files = names if isinstance(changed, int) and len(rows) == changed else None
+            patch = patch_digest(rows)
+        except (Refused, ValueError) as err:
+            problems.append(f"the files of #{pr}: {scrub(str(err))[:80]}")
+        author = str((pull.get("user") or {}).get("login") or "").lower()
+        machine = ""
+        reviews: tuple[ReviewFact, ...] = ()
+        patches: dict[str, str | None] = {}
+        try:
+            machine = self.acting_login(bot).lower()
+            reviews = tuple(ReviewFact(str((row.get("user") or {}).get("login") or "ghost").lower(), str(row.get("state") or ""), str(row.get("commit_id") or ""))
+                            for row in gh.reviews(pr))
+            others = sorted(set(standing_approvals(reviews, frozenset({author, machine})).values()) - {head})[:REVIEW_COMMITS_READ]
+            patches = {commit: self.compare_patch(gh, default, commit) for commit in others}
+        except (Refused, ValueError) as err:
+            problems.append(f"the reviews of #{pr}: {scrub(str(err))[:80]}")
+        if not author:
+            problems.append("the author of the pull request")
+        card: Card | None = None
+        held: Verification | None = None
+        items, busy = 0, ""
+        if cutover(self.home):
+            try:
+                kanban = self.kanban(bot)
+                card = self.request_card(kanban, bot, pull)
+                if card is None or card.header is None:
+                    problems.append(f"the unit card that owns #{pr}")
+                else:
+                    items = len(blocking(kanban.cards(False), str(bot.project), card.slug))
+                    reports = SessionReports(self.home, bot.name, self.now)
+                    busy = busy_session(reports.read(card.slug), card.header.fields.get(NONCE_FIELD, ""), self.now())
+                    held = read_verification(card.header)
+                    seen = settled(held, reports.read(verify_unit(card.slug)), self.now())
+                    held = held if seen is not None and seen.state == APPROVED else seen
+            except (KanbanError, ValueError) as err:
+                problems.append(f"the unit card of #{pr}: {scrub(str(err))[:80]}")
+        facts = LandingFacts(head, author, machine, pull.get("additions") if isinstance(pull.get("additions"), int) else None,
+                      pull.get("deletions") if isinstance(pull.get("deletions"), int) else None, pull.get("changed_files") if isinstance(pull.get("changed_files"), int) else None,
+                      files, patch, reviews, patches, items, held, card is not None and self.reporting(bot) is not None, "; ".join(problems), busy)
+        return facts, card
+
+    def landing_gate(self, bot: Bot, gh: Gh, pr: int, head: str, default: str, pull: dict) -> None:
+        facts, card = self.landing_facts(bot, gh, pr, head, default, pull)
+        verdict = landing_verdict(facts)
+        if not isinstance(verdict, Land):
+            raise LandingStop(refusal_text(verdict, pr), Decision(verdict, card, facts.patch or "", facts.verification), pr, head)
 
     def request_command(self, caller: Bot, pr: int | None, project: str | None, owner_approved: bool, wait: str | None, everything: bool, all_projects: bool, match: str | None,
                         cancel: int | None, pending: bool) -> dict:
@@ -1746,6 +1851,10 @@ class Kit:
             if part_id is not None or state or prs or waits_on or reported or evidence or part is not None or apply:
                 raise Refused("loop ready takes no arguments except --dry-run, which prints what it would mark and changes nothing")
             return self.loop_ready(caller, dry_run)
+        if action == "land":
+            if part_id is not None or state or prs or waits_on or reported or evidence or part is not None or apply:
+                raise Refused("loop land takes no arguments except --dry-run, which prints what it would merge, verify or send and changes nothing")
+            return self.loop_land(caller, dry_run)
         if dry_run or apply:
             raise Refused("--dry-run and --apply belong to loop migrate, backfill, close and align")
         if action == "reconcile":
@@ -1869,6 +1978,167 @@ class Kit:
         cord = self.cord(caller.name)
         return ready_pass(gh, kanban, caller.name, str(caller.project), repo, lambda: self.acting_login(caller), checks, write, cord.describe() if cord else None, dry_run)
 
+    def verifier(self, caller: Bot, kanban: Kanban) -> Verifier:
+        repo = str(caller.repo)
+        owner, name = repo.split("/")
+
+        def workdir(digest: str) -> Path:
+            return self.home / "checkouts" / f"{owner}__{name}" / f"verify-{int(self.now())}-{digest}"
+
+        def start(target: str, prompt: str, folder: Path, model: str, effort: str) -> str:
+            return str(ClaudeLauncher(self.cloud, self.run).start(target, prompt, folder, model, effort).fields["session"])
+
+        return Verifier(kanban, SessionReports(self.home, caller.name, self.now), self.reporting(caller), str(caller.project), repo, workdir, start, self.now,
+                        lambda: Loop(self.home, caller.name).locked())
+
+    def verification_refusal(self, caller: Bot, kanban: Kanban, repo: str, memo: dict[str, str | None]) -> str | None:
+        if "preflight" not in memo:
+            try:
+                check_claude_backend(self.claude_state)(self.dispatch(caller.name, repo, "claude"))
+                memo["preflight"] = None
+            except Refused as err:
+                memo["preflight"] = scrub(str(err))
+        if memo["preflight"]:
+            return memo["preflight"]
+        if not read_pickup(self.home).enabled:
+            return None
+        cards = kanban.cards(False)
+        verifying = sum(1 for c in cards if c.header is not None and c.header.fields.get("Project") == caller.project and str(c.header.fields.get("Verify", "")).startswith("running "))
+        return None if self.slots_for(cards, str(caller.project)).free - verifying > 0 else "the machine has no free session slot under the pickup limits; the kit tries again on a later tick"
+
+    def verify_steer(self, caller: Bot, kanban: Kanban, gh: Gh, pull: dict, card: Card, held: Verification, dry_run: bool, out: dict) -> None:
+        header = card.header
+        if header is None or any(head == held.head for head, _ in verify_followups(header)):
+            return
+        number = int(pull["number"])
+        row = {"pr": number, "unit": card.slug, "head": held.head[:12]}
+        link = comment_link(gh.pages(f"repos/{gh.repo}/issues/{number}/comments"), held.at) or str(pull.get("html_url") or "")
+        message = steer_message(number, link)
+        t3 = header.fields.get(BACKEND_FIELD) == T3CODE_BACKEND
+        session = next((s for s in (session_of(header), *header.lines("Session")) if s and SESSION_ID.fullmatch(s)), None)
+        thread = header.fields.get("Thread") if t3 else None
+        if (t3 and not thread) or (not t3 and session is None):
+            out["lines"].append({"key": f"{number}:{held.head}:rejected", "line": (
+                f"faker-kit loop land: #{number} failed its independent verification and unit {card.slug} has no session the kit can ask; start a fresh session on the same branch "
+                f"with a brief that points to the comment {link} (never copy its text into the brief), or tell the owner")})
+            return
+        if dry_run:
+            out["steered"].append({**row, "would": True})
+            return
+        with Loop(self.home, caller.name).locked():
+            kanban.require_external()
+            fresh = kanban.find_card(card.key or "")
+            if fresh is None or fresh.header is None or any(head == held.head for head, _ in verify_followups(fresh.header)):
+                return
+            kanban.edit_body(fresh.id, with_verify_followup(fresh.header, held.head, self.stamp()))
+            if t3:
+                call = steer_call(str(thread), message)
+                out["steered"].append({**row, "thread": thread})
+                out["lines"].append({"key": f"{number}:{held.head}:steer-t3", "line": (
+                    f"faker-kit loop land: #{number} failed its independent verification and unit {card.slug} runs in T3 Code: send this once with the tool named, "
+                    f"then nothing else: {json.dumps(call)}")})
+                return
+            try:
+                self.cloud.steer(str(session), message)
+            except CloudError:
+                out["lines"].append({"key": f"{number}:{held.head}:steer-failed", "line": (
+                    f"faker-kit loop land: #{number} failed its independent verification and the kit could not reach the session of unit {card.slug}; "
+                    f"start a fresh session on the same branch with a brief that points to the comment {link} (never copy its text into the brief), or tell the owner")})
+                return
+        out["steered"].append({**row, "session": session})
+
+    def land_stopped(self, caller: Bot, kanban: Kanban, pull: dict, card: Card, stop: LandingStop, dry_run: bool, started: int, memo: dict[str, str | None], out: dict) -> int:
+        number, verdict = stop.pr, stop.decision.verdict
+        row = {"pr": number, "unit": card.slug, "head": stop.head[:12]}
+        if isinstance(verdict, LandingHold):
+            out["holds"].append({**row, "reason": verdict.reason, "owner": verdict.owner})
+            if verdict.owner:
+                out["lines"].append({"key": f"{number}:{stop.head}:owner", "line": (
+                    f"faker-kit loop land: #{number} (unit {card.slug}) cannot merge by itself: {verdict.reason}; ask the owner whether to merge it with --owner-approved "
+                    f"or what the session must change: {pull.get('html_url')}")})
+            return 0
+        if not isinstance(verdict, Verify):
+            return 0
+        if dry_run:
+            out["verifying"].append({**row, "would": True, "reason": verdict.reason})
+            return 0
+        if started >= LAND_VERIFICATIONS_PER_PASS:
+            out["waiting"].append({**row, "reason": f"{LAND_VERIFICATIONS_PER_PASS} verifications started in this pass; the next tick continues"})
+            return 0
+        problem = self.verification_refusal(caller, kanban, str(caller.repo), memo)
+        if problem:
+            out["waiting"].append({**row, "reason": problem})
+            if not problem.startswith("the machine has no free"):
+                out["lines"].append({"key": f"{number}:{stop.head}:unavailable", "line": (
+                    f"faker-kit loop land: #{number} (unit {card.slug}) needs an independent verification and none can start: {problem}; the kit tries again on the next tick")})
+            return 0
+        result = self.verifier(caller, kanban).begin(card, number, stop.head, stop.decision.patch, stop.decision.held)
+        out["verifying"].append({**row, **result})
+        return 0 if result.get("action") == "skipped" else 1
+
+    def land_one(self, caller: Bot, kanban: Kanban, gh: Gh, pull: dict, card: Card, dry_run: bool, started: int, memo: dict[str, str | None], out: dict) -> int:
+        number, head = int(pull["number"]), str((pull.get("head") or {}).get("sha") or "")
+        row = {"pr": number, "unit": card.slug, "head": head[:12]}
+        held = read_verification(card.header)
+        now_state = settled(held, SessionReports(self.home, caller.name, self.now).read(verify_unit(card.slug)), self.now())
+        if now_state is not None and now_state != held and now_state.state == APPROVED:
+            now_state = confirmed(now_state, gh.pages(f"repos/{gh.repo}/issues/{number}/comments"), self.acting_login(caller))
+        if not dry_run and now_state != held:
+            self.verifier(caller, kanban).settle(card, held, now_state)
+        if now_state is not None and now_state.state == REJECTED and now_state.count < VERIFICATION_LIMIT:
+            self.verify_steer(caller, kanban, gh, pull, card, now_state, dry_run, out)
+        try:
+            landed = self.merge(caller, number, False, 0, expect=head, dry_run=dry_run)
+        except WouldMerge:
+            out["would_merge"].append(row)
+            return 0
+        except LandingStop as stop:
+            return self.land_stopped(caller, kanban, pull, card, stop, dry_run, started, memo, out)
+        except Refused as err:
+            out["waiting"].append({**row, "reason": scrub(str(err))[:200]})
+            return 0
+        out["merged"].append({**row, **({"card": landed["card"]} if "card" in landed else {})})
+        out["landed"].append(f"#{number}")
+        return 0
+
+    def loop_land(self, caller: Bot, dry_run: bool) -> dict:
+        out: dict = {"dry_run": dry_run, "merged": [], "would_merge": [], "verifying": [], "steered": [], "holds": [], "waiting": [], "failed": [], "lines": [], "open": [],
+                     "landed": [], "partial": False, "unreached": []}
+        if not cutover(self.home):
+            return {**out, "cutover": False}
+        kanban = self.kanban(caller)
+        kanban.require_external()
+        repo, project = str(caller.repo), str(caller.project)
+        gh = Gh(self.home, caller.name, repo, self.run)
+        cards = {c.key: c for c in kanban.cards(True) if c.key}
+        found: dict[str, tuple[dict, Card]] = {}
+        for pull in self.open_pulls_of_repo(caller, repo):
+            reason, card = unit_hold(pull, repo, project, caller.name, cards, kanban) if not pull.get("draft") else ("a draft", None)
+            if reason is None and card is not None:
+                found[card.id] = (pull, card)
+                out["open"].append(f"{pull['number']}:{(pull.get('head') or {}).get('sha')}")
+        cord = self.cord(caller.name)
+        if cord:
+            return {**out, "stopped": cord.describe()}
+        checkpoint = Checkpoint(self.home, caller.name, "land")
+        order = checkpoint.order([card for _, card in found.values()])
+        checkpoint.keep_only(order)
+        budget = Budget.start(self.monotonic)
+        started = 0
+        memo: dict[str, str | None] = {}
+        for index, card in enumerate(order):
+            if out_of_time(budget, index):
+                out.update(partial=True, unreached=[c.slug for c in order[index:]])
+                break
+            pull = found[card.id][0]
+            try:
+                started += self.land_one(caller, kanban, gh, pull, card, dry_run, started, memo, out)
+            except (Refused, KanbanError, ValueError) as err:
+                out["failed"].append({"pr": int(pull["number"]), "unit": card.slug, "reason": scrub(str(err))[:160]})
+            if not dry_run:
+                checkpoint.mark(card)
+        return out
+
     def reconcile_sources(self, caller: Bot) -> tuple[dict[str, str], list[dict], list[list[str]] | None]:
         repos = {name: str(bot.repo) for name, bot in self.policy().projects().items()} if caller.role == "chief" else {str(caller.project): str(caller.repo)}
         parts = Loop(self.home, caller.name).read()["parts"] if caller.role == "chief" else chief_parts(self.home)
@@ -1962,7 +2232,7 @@ class Kit:
 
     def prune_reports(self, caller: Bot, cards: list[Card]) -> list[str]:
         keep = {c.slug for c in cards if c.header is not None and c.header.fields.get("Kind") == "unit" and c.header.fields.get("Project") == caller.project and open_card(c)}
-        return SessionReports(self.home, caller.name, self.now).prune(keep)
+        return SessionReports(self.home, caller.name, self.now).prune({*keep, *(verify_unit(unit) for unit in keep)})
 
     def unit_pulls(self, caller: Bot, cards: list[Card]) -> dict[tuple[str, str], dict[str, set[int]]]:
         found: dict[tuple[str, str], dict[str, set[int]]] = {}
@@ -3646,7 +3916,7 @@ def parser() -> argparse.ArgumentParser:
     cmd.add_argument("--who")
     cmd = sub.add_parser("loop")
     cmd.add_argument("action", nargs="?", default="show",
-                     choices=["show", "set", "digest", "migrate", "unit", "reconcile", "ready", "backfill", "close", "check", "align", "title", "ci", "asks", "thread"])
+                     choices=["show", "set", "digest", "migrate", "unit", "reconcile", "ready", "land", "backfill", "close", "check", "align", "title", "ci", "asks", "thread"])
     cmd.add_argument("id", nargs="?", type=part_or_unit)
     cmd.add_argument("--thread", help="loop thread: the T3 Code threadId, recorded on the unit card")
     cmd.add_argument("--dry-run", action="store_true", help="loop migrate, backfill, close: print what would change; writes nothing")

@@ -34,6 +34,7 @@ from faker_kit_loop import (
 from faker_kit_merge import unit_of
 from faker_kit_packet import packet_of, with_packet
 from faker_kit_refs import belongs_elsewhere, clean_phrase, ensure_prefix, find_ref, foreign, known_ref, next_ref, numbered, owner_of, with_ref
+from faker_kit_reports import reserved_refusal
 from faker_kit_session_card import steered
 from faker_kit_text import WAITING_FOR_ACCEPTANCE, WAITING_NOTE, one_line, pull_numbers, refresh, summary_of, work_sentence
 from faker_kit_units import brief_source, read_units, unit_index
@@ -438,6 +439,9 @@ def unit_source(home: Path, bot: str, project: str, unit_id: str) -> tuple[str, 
 def create_unit(kanban: Kanban, bot: str, project: str, repo: str, unit_id: str, part: int | None, prs: list[int], now: float, home: Path, title: str | None = None) -> dict:
     if not UNIT_ID.match(unit_id):
         raise LoopError("a unit id is lowercase letters, digits, and hyphens, at most 64 characters")
+    reserved = reserved_refusal(unit_id)
+    if reserved:
+        raise LoopError(reserved)
     if any(not 0 < pr < 10**9 for pr in prs):
         raise LoopError("a pull request number must be a positive integer")
     kanban.require_external()

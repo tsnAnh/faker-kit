@@ -157,6 +157,24 @@ def ci_lines() -> tuple[dict[str, str], set[str] | None]:
     return found, {key for key in open_keys if isinstance(key, str)}
 
 
+def land_lines() -> tuple[dict[str, str], set[str] | None, tuple[str, ...]]:
+    try:
+        done = subprocess.run([gate.WRAPPER, "loop", "land"], env=gate.child_env(), capture_output=True, text=True, timeout=gate.TIMEOUT_SECONDS, check=False)
+        report = json.loads(done.stdout) if done.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        report = None
+    rows = report.get("lines") if isinstance(report, dict) else None
+    open_keys = report.get("open") if isinstance(report, dict) else None
+    landed = report.get("landed") if isinstance(report, dict) else None
+    if not isinstance(rows, list) or not isinstance(open_keys, list) or not isinstance(landed, list):
+        return {"could-not-run": "faker-kit loop land could not decide the ready pull requests this tick; run faker-kit loop land --dry-run"}, None, ()
+    found = {str(row["key"]): str(row["line"]) for row in rows if isinstance(row, dict) and isinstance(row.get("key"), str) and isinstance(row.get("line"), str)}
+    for row in report.get("failed") or []:
+        if isinstance(row, dict):
+            found[f"failed:{row.get('pr')}:{row.get('reason', '')}"] = f"faker-kit loop land: could not decide #{row.get('pr')} ({row.get('reason', '')}); the next tick retries"
+    return found, {key for key in open_keys if isinstance(key, str)}, tuple(str(number) for number in landed if isinstance(number, str))
+
+
 def item_lines() -> dict[str, str]:
     try:
         done = subprocess.run([gate.WRAPPER, "item", "scan"], env=gate.child_env(), capture_output=True, text=True, timeout=gate.TIMEOUT_SECONDS, check=False)
@@ -253,6 +271,12 @@ def main() -> None:
     fresh_items = [line for key, line in reviewed.items() if key not in told_items]
     if told_items != set(reviewed):
         write_told(set(reviewed), "items")
+    landing, land_open, landed = land_lines()
+    told_land = read_told("land")
+    land = [line for key, line in landing.items() if key not in told_land]
+    kept_land = {key for key in told_land if land_open is None or key.rsplit(":", 1)[0] in land_open} | set(landing)
+    if kept_land != told_land:
+        write_told(kept_land, "land")
     picked = pickup_lines()
     told_picks = read_told("pickup")
     fresh_picks = [line for key, line in picked.items() if key not in told_picks]
@@ -268,10 +292,11 @@ def main() -> None:
     ready = f"faker-kit pickup: {len(fresh_picks)} ready unit card(s) to pick up" if fresh_picks else None
     news = (news or (min(held) if held else None) or cards
             or (fresh_requests[0] if fresh_requests else None) or (refusals[0] if refusals else None) or (fresh_ready[0] if fresh_ready else None)
-            or (conflicts[0] if conflicts else None) or (ci[0] if ci else None) or (fresh_items[0] if fresh_items else None) or (fresh_summaries[0] if fresh_summaries else None) or ready)
+            or (conflicts[0] if conflicts else None) or (ci[0] if ci else None) or (land[0] if land else None) or (fresh_items[0] if fresh_items else None)
+            or (fresh_summaries[0] if fresh_summaries else None) or ready)
     told_pending = read_told("pending")
     notices = [line for key, line in pending.items() if key not in told_pending]
-    wake = gate.tick(JOB, lines, time.time(), news, summaries=True, stuck=gate.stuck_units(time.time(), findings))
+    wake = gate.tick(JOB, lines, time.time(), news, summaries=True, stuck=gate.stuck_units(time.time(), findings), landed=landed)
     kept_pending = {key for key in told_pending if partial or key in pending} | (set(pending) if wake is not None else set())
     if kept_pending != told_pending:
         write_told(kept_pending, "pending")
@@ -293,6 +318,7 @@ def main() -> None:
         *fresh_ready,
         *conflicts,
         *ci,
+        *land,
         *fresh_items,
         *fresh_summaries,
         *fresh_picks,
