@@ -251,7 +251,7 @@ from faker_kit_text import refresh as refresh_text
 from faker_kit_thread import NEEDS_DECISION, NEEDS_VERDICT, THREAD_ID, THREAD_STATES, USAGE, park, record
 from faker_kit_touches import TOUCHES_FIELD, overlap_refusal, parse_touches
 from faker_kit_units import SESSION_URL
-from faker_kit_verify import Verifier, comment_link, read_verification, settled, steer_call, steer_message, verify_unit
+from faker_kit_verify import Verifier, busy_session, comment_link, read_verification, settled, steer_call, steer_message, verify_unit
 from faker_kit_webhook_heal import heal as heal_webhooks
 from install_config import InstallError, config_set, hermes, mapping, value_at
 
@@ -1279,7 +1279,7 @@ class Kit:
             problems.append("the author of the pull request")
         card: Card | None = None
         held: Verification | None = None
-        items = 0
+        items, busy = 0, ""
         if cutover(self.home):
             try:
                 kanban = self.kanban(bot)
@@ -1288,12 +1288,14 @@ class Kit:
                     problems.append(f"the unit card that owns #{pr}")
                 else:
                     items = len(blocking(kanban.cards(False), str(bot.project), card.slug))
-                    held = settled(read_verification(card.header), SessionReports(self.home, bot.name, self.now).read(verify_unit(card.slug)), self.now())
+                    reports = SessionReports(self.home, bot.name, self.now)
+                    busy = busy_session(reports.read(card.slug), card.header.fields.get(NONCE_FIELD, ""), self.now())
+                    held = settled(read_verification(card.header), reports.read(verify_unit(card.slug)), self.now())
             except (KanbanError, ValueError) as err:
                 problems.append(f"the unit card of #{pr}: {scrub(str(err))[:80]}")
         facts = LandingFacts(head, author, machine, pull.get("additions") if isinstance(pull.get("additions"), int) else None,
                       pull.get("deletions") if isinstance(pull.get("deletions"), int) else None, pull.get("changed_files") if isinstance(pull.get("changed_files"), int) else None,
-                      files, patch, reviews, patches, items, held, card is not None and self.reporting(bot) is not None, "; ".join(problems))
+                      files, patch, reviews, patches, items, held, card is not None and self.reporting(bot) is not None, "; ".join(problems), busy)
         return facts, card
 
     def landing_gate(self, bot: Bot, gh: Gh, pr: int, head: str, default: str, pull: dict) -> None:

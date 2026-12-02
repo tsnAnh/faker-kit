@@ -23,6 +23,7 @@ from faker_kit_reports import (
     NEVER_STARTED_SECONDS,
     VERIFY_SUFFIX,
     VERIFY_TOTAL_SECONDS,
+    WORKING,
     Report,
     Reporting,
     SessionReports,
@@ -38,7 +39,10 @@ MODEL = "sonnet"
 EFFORT = "low"
 UNIT_ROOM = 64 - len(VERIFY_SUFFIX)
 HASH_CHARS = 8
-CLIP_CHARS = 300
+TITLE_CHARS = 200
+GOAL_CHARS = 1200
+ACCEPTANCE_CHARS = 1800
+WORKING_SECONDS = 2 * 3600
 COMMENT_FIRST_LINE = re.compile(r"\AVerification: (?:approved|changes needed)[ \t]*(?:\r?\n|\Z)")
 PROMPT = (
     "You are the independent verifier of one pull request. Judge it and change nothing.\n\n"
@@ -100,8 +104,15 @@ def settled(held: Verification | None, report: Report | None, now: float) -> Ver
     return held
 
 
-def clip(text: str) -> str:
-    return fence(redact(redact(text, (), SECRET_SHAPES), (), TOKEN_SHAPES), CLIP_CHARS).replace('"', "'")
+def busy_session(report: Report | None, nonce: str, now: float) -> str:
+    effective = report.effective if report is not None and nonce and report.nonce == nonce else None
+    if effective is not None and effective[0] == WORKING and now - effective[2] < WORKING_SECONDS:
+        return "its session says it is still working, so it may push more"
+    return "its session is blocked on a question" if effective is not None and effective[0] == BLOCKED else ""
+
+
+def clip(text: str, limit: int) -> str:
+    return fence(redact(redact(text, (), SECRET_SHAPES), (), TOKEN_SHAPES), limit).replace('"', "'")
 
 
 def prompt_of(repo: str, pr: int, head: str, card: Card) -> str:
@@ -110,7 +121,7 @@ def prompt_of(repo: str, pr: int, head: str, card: Card) -> str:
     title = card.title
     goal = str((packet or {}).get("goal") or (summary_of(header, title) if header is not None else title))
     acceptance = str((packet or {}).get("done_means") or "none recorded; judge it against the goal")
-    return PROMPT.format(repo=repo, pr=pr, head=head, title=clip(title), goal=clip(goal), acceptance=clip(acceptance))
+    return PROMPT.format(repo=repo, pr=pr, head=head, title=clip(title, TITLE_CHARS), goal=clip(goal, GOAL_CHARS), acceptance=clip(acceptance, ACCEPTANCE_CHARS))
 
 
 def footer_of(url: str, unit: str, token: str, nonce: str, key: str) -> str:

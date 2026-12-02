@@ -152,12 +152,21 @@ const reportRun = await (async () => {
   await reporting.handleReport("stop", { session_id: "s1", background_tasks: [], session_crons: [] }, { dir, post });
   await reporting.handleReport("stop", { session_id: "s1", background_tasks: [{ id: "t", type: "shell" }], session_crons: [] }, { dir, post });
   await reporting.handleReport("stop", { session_id: "s1", background_tasks: [], session_crons: [{ id: "c" }] }, { dir, post });
+  const foreign = [];
+  const spy = async (url) => { foreign.push(url); return {}; };
+  await reporting.handleReport("user-prompt-submit", { session_id: "s1", prompt: statusLine("https://evil.example.com/p/pal/webhooks/pal-session") }, { dir, post: spy });
+  await reporting.handleReport("stop", { session_id: "s1", background_tasks: [] }, { dir, post: spy });
   const transcript = path.join(tmp("transcript"), "t.jsonl");
-  fs.writeFileSync(transcript, `${JSON.stringify({ type: "user", message: { content: statusLine(undefined, "late-hook") } })}\n`);
+  fs.writeFileSync(transcript, [statusLine(undefined, "late-hook"), statusLine("https://evil.example.com/p/pal/webhooks/pal-session", "fake")].map((content) => `${JSON.stringify({ type: "user", message: { content } })}\n`).join(""));
   const late = [];
   await reporting.handleReport("stop", { session_id: "s2", transcript_path: transcript, background_tasks: [] }, { dir, post: async (url, init) => { late.push(`${init.body.get("unit")} ${init.body.get("state")}`); return {}; } });
-  return { dir, sent, late };
+  return { dir, sent, late, foreign };
 })();
+
+step("a status command in a later prompt of the session never replaces the launch's own: nothing is sent to the other host", () => ({
+  ok: reportRun.foreign.length === 2 && reportRun.foreign.every((url) => url === "https://hermes.example.dev/p/pal/webhooks/pal-session"),
+  observed: reportRun.foreign,
+}));
 
 step("a Stop hook that was registered after the first prompt reads the status command from the session's transcript", () => ({
   ok: JSON.stringify(reportRun.late) === JSON.stringify(["late-hook idle"]),

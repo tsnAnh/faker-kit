@@ -70,6 +70,7 @@ class Facts:
     verification: Verification | None
     reporting: bool
     problem: str = ""
+    busy: str = ""
 
 
 @dataclass(frozen=True)
@@ -175,6 +176,8 @@ def pending_verdict(facts: Facts, why: str) -> Landing:
 def landing_verdict(facts: Facts) -> Landing:
     if facts.problem:
         return Hold(f"the kit could not read everything it needs ({facts.problem}); it reads again on the next tick")
+    if facts.busy:
+        return Hold(facts.busy)
     if facts.open_items:
         return Hold(f"{facts.open_items} item(s) of the closing summary are still open on its unit card")
     why = simple_problem(facts)

@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 from faker_kit_env import set_env
 from faker_kit_machine import secret_env, session_secret
+from faker_kit_reports import SessionReports
 from kanban_scenario import BOT, CHIEF, FOOTER, PROJECT, Board, json_of, ledger
 from pickup_scenario import cron
 
@@ -352,6 +353,28 @@ def landing_scenario(run: Run, machine_yaml: str, check_run: Callable[..., dict]
     run.step("landing: a simple pull request with a blocking item open on its unit card is held, not merged, and no session starts", 26 not in merged() and any(row["pr"] == 26
     and "item(s)" in row["reason"] for row in [*held_item["holds"], *held_item["waiting"]]) and len(starts()) == count,
              json.dumps(held_item)[:500])
+
+    busy_nonce = "b" * 16
+    pr(56, "busy-simple", extra={"Launch-nonce": busy_nonce})
+    pr(57, "busy-big", additions=500, extra={"Launch-nonce": busy_nonce})
+    reports = SessionReports(run.team, BOT, lambda: run.clock)
+    for unit in ("busy-simple", "busy-big"):
+        reports.launch(unit, busy_nonce)
+        reports.record(unit, busy_nonce, "working", "")
+    working = land()
+    reports.record("busy-simple", busy_nonce, "blocked", "Which shortcut?")
+    asking = land()
+    run.step("landing: while the session that made it says it is working or blocked, a green pull request is neither merged nor verified",
+             56 not in merged() and len(starts()) == count and {row["pr"] for row in working["holds"]} >= {56, 57}
+             and any(row["pr"] == 56 and "blocked on a question" in row["reason"] for row in asking["holds"]), json.dumps([working["holds"], asking["holds"]])[:600])
+    for unit in ("busy-simple", "busy-big"):
+        reports.record(unit, busy_nonce, "done", "")
+        reports.record(unit, busy_nonce, "idle", "")
+    finished = land()
+    run.step("landing: once that session reports done the simple pull request merges and the big one gets its verification",
+             56 in merged() and any(row["pr"] == 57 and row.get("action") == "started" for row in finished["verifying"]), json.dumps(finished)[:500])
+    assert report(57, "done")[0] == 0
+    assert 57 in {row["pr"] for row in land()["merged"]}
 
     pr(27, "cord-simple")
     pr(28, "cord-big", additions=500)
