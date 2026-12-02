@@ -1039,14 +1039,15 @@ def stage_deadlock_scenario(run: Run, board: Board, chief: Callable[..., tuple[i
     folded = project("loop", "close", "bump-lint", "--as", "folded", "--reason", "merged, but its check run never finishes; the change shipped")
     after = board.by_key()[card_key("bump-lint")]
     state = board.state()
-    run.step("folded close: a unit whose pull request merged and whose check can never finish closes with loop close --as folded: the live claim is released, the card is archived, "
-             "its header says abandoned with the reason, and nothing is completed",
-             before["status"] == "running" and live_before and folded[0] == 0 and json_of(folded)["closed"] is True and after["status"] == "archived" and board.open_claims(card_key("bump-lint")) == []
-             and "State: abandoned" in lines(after) and "History: closed folded: merged, but its check run never finishes; the change shipped" in lines(after)
-             and all(c["task"] != after["id"] for c in state["completions"]), folded[1][:300] or folded[2].strip())
+    run.step("folded close: loop close of a unit whose pull request merged, in any kind, settles the card as merged and answers that it is already merged and must not be relaunched: the live "
+             "claim is released, the card is done and never archived as abandoned",
+             before["status"] == "running" and live_before and folded[0] == 0 and json_of(folded)["closed"] is False and json_of(folded)["settled"] is True
+             and json_of(folded)["answer"] == "bump-lint is already merged as #71; the card is settled, do not relaunch it" and after["status"] == "done"
+             and board.open_claims(card_key("bump-lint")) == [] and "State: abandoned" not in lines(after) and "State: merged" in lines(after)
+             and any(c["task"] == after["id"] for c in state["completions"]), folded[1][:300] or folded[2].strip())
     again = json_of(project("loop", "reconcile"))
-    run.step("folded close: a later reconcile leaves the folded card alone",
-             after["id"] not in json.dumps(again["entries"]) and board.by_key()[card_key("bump-lint")]["status"] == "archived", json.dumps(again["entries"])[:200])
+    run.step("folded close: a later reconcile leaves the settled card alone",
+             after["id"] not in json.dumps(again["entries"]) and board.by_key()[card_key("bump-lint")]["status"] == "done", json.dumps(again["entries"])[:200])
 
 
 def events_scenario(run: Run, board: Board, project: Callable[..., tuple[int, str, str]], add_pr: Callable[..., None], card_key: Callable[[str], str]) -> None:

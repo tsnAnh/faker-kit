@@ -34,6 +34,7 @@ if (HERE.parent / "vendor").is_dir() and str(HERE.parent / "vendor") not in sys.
 import faker_kit_ci_red as red
 import yaml
 from faker_kit_andon import LABEL, MACHINE, Andon, AndonError, Cord, clean_reason, issue_body
+from faker_kit_attempts import MergedCheck, Verdict, earlier_attempts, judge, merged_answer, merged_of, named_elsewhere, replacement_of, unit_pulls_of
 from faker_kit_backfill import backfill, backfill_refs
 from faker_kit_card_watch import (
     LAUNCH_RUN,
@@ -230,7 +231,7 @@ from faker_kit_session_summary import STEER_MESSAGE, closing_comments, read_summ
 from faker_kit_session_watch import Pass, make_items, session_id, watch_sessions
 from faker_kit_subscriptions import SUBSCRIPTIONS_FILE, SubscriptionsError, read_store, sync_subscriptions
 from faker_kit_summary_scan import Tally, settle_summary, summary_lines, summary_of
-from faker_kit_t3code import READ_BACK_BYTES, T3CodeLauncher, check_t3code_backend, held_t3code, parse_settings, unit_id, verify_thread
+from faker_kit_t3code import READ_BACK_BYTES, T3CodeLauncher, check_t3code_backend, held_t3code, parse_settings, unit_id, unused_launch, verify_thread
 from faker_kit_text import pull_numbers
 from faker_kit_text import refresh as refresh_text
 from faker_kit_thread import NEEDS_DECISION, NEEDS_VERDICT, THREAD_ID, THREAD_STATES, USAGE, park, record
@@ -521,23 +522,28 @@ class Kit:
             checks.run(lambda: pick_factory(dispatch, self.backends(caller.name if caller else "default", brief_file)))
         if dispatch is not None and dispatch.ignored_limits:
             checks.note(IGNORED_LIMIT_NOTICE.format(keys=" and ".join(dispatch.ignored_limits)))
-        unit_card_found = self.launch_card(caller, target, brief_file, dispatch, checks, touches)
+        session_unit = self.prompt_unit(brief_file)
+        history = self.previous_attempts(caller, target, session_unit, text, checks)
+        held = self.held_t3_launch(caller, target, session_unit, dispatch)
+        unit_card_found = held or self.launch_card(caller, target, brief_file, dispatch, checks, touches)
         if check or show_prompt or text is None or dispatch is None or route is None:
             report = checks.report()
             if route is not None:
                 report.update(backend=route.backend, routing=route.line)
             if show_prompt and text is not None:
                 report.setdefault("backend", None)
-                report.update(describe(text, repo))
+                report.update(describe(text, repo, session_unit, history.paragraph if history else None))
+            if history is not None and history.previous:
+                report["previous"] = list(history.previous)
             return report
         launcher = pick_factory(dispatch, self.backends(caller.name if caller else "default", brief_file))(dispatch)
-        prompt = prompt_of(text, repo)
+        prompt = prompt_of(text, repo, session_unit, history.paragraph if history else None)
         digest = hashlib.sha256(prompt.encode()).hexdigest()[:8]
         owner, name = repo.split("/")
         workdir = self.home / "checkouts" / f"{owner}__{name}" / f"launch-{int(self.now())}-{digest}"
         unit = Path(brief_file).name.removesuffix(".md")
         extra = {BACKEND_FIELD: dispatch.backend if dispatch.backend == T3CODE_BACKEND else None, TOUCHES_FIELD: ", ".join(touches or ()) or None}
-        claim = self.claim_for_launch(target, unit_card_found[0], unit_card_found[1], f"{dispatch.backend} launch {digest}", extra) if unit_card_found is not None else None
+        claim = self.claim_for_launch(target, unit_card_found[0], unit_card_found[1], f"{dispatch.backend} launch {digest}", extra) if unit_card_found is not None and held is None else None
         try:
             result = launcher.start(repo, prompt, workdir, model, effort)
         except BaseException as err:
@@ -549,8 +555,12 @@ class Kit:
             checks.note(str(result.fields["notice"]))
         self.record_session(target, unit, result.fields.get("session"))
         out = {"repo": repo, "backend": dispatch.backend, "routing": route.line, "brief": digest, **result.fields}
+        if history is not None and history.previous:
+            out["previous"] = list(history.previous)
         if checks.notice:
             out["notice"] = checks.notice
+        if held is not None:
+            out["card"] = {"card": held[1].id, "claim": "held", "run": held[1].header.fields.get("Run", "").split(" ", 1)[0] if held[1].header else ""}
         if unit_card_found is not None and claim is not None:
             out["card"] = self.launch_record(target, unit_card_found[0], claim, str(result.fields.get("session") or f"{dispatch.backend} launch {digest}"))
             running = len(running_units(unit_card_found[0].cards(False), str(target.project)))
@@ -558,6 +568,57 @@ class Kit:
                 out["notice"] = self.joined(out.get("notice"), f"{running} unit cards of {target.project} are running; each babysit tick reads GitHub about ten times per open pull request, "
                                             f"so above {BUSY_NOTICE_UNITS} running units the hourly GitHub request limit can run out")
         return out
+
+    @staticmethod
+    def prompt_unit(brief_file: str) -> str | None:
+        try:
+            return unit_id(Path(brief_file).name)
+        except Refused:
+            return None
+
+    def repo_pulls(self, bot: Bot, repo: str) -> list[dict]:
+        gh = Gh(self.home, bot.name, repo, self.run)
+        return [*gh.pages(f"repos/{repo}/pulls", {"state": "closed", "sort": "updated", "direction": "desc"}, newest=RECENT_CLOSED_PAGES), *self.open_pulls_of_repo(bot, repo)]
+
+    def unit_headers(self, caller: Bot | None, target: Bot) -> dict:
+        if caller is None or caller.role != "project" or not cutover(self.home):
+            return {}
+        found: dict = {}
+        for card in self.kanban(target).cards(True):
+            fields = card.header.fields if card.header else {}
+            if card.header is not None and fields.get("Kind") == "unit" and fields.get("Project") == target.project and (card.slug not in found or not card.archived):
+                found[card.slug] = card.header
+        return found
+
+    def previous_attempts(self, caller: Bot | None, target: Bot, unit: str | None, text: str | None, checks: Checks) -> Verdict | None:
+        if unit is None or text is None:
+            return None
+        named = named_elsewhere(text, unit)
+        if named:
+            checks.note(named)
+        if replacement_of(unit) is None:
+            return None
+        repo = str(target.repo)
+        try:
+            earlier = earlier_attempts(unit, unit_pulls_of(self.repo_pulls(target, repo), repo), self.unit_headers(caller, target))
+        except (Refused, ValueError, KanbanError) as err:
+            checks.note(f"earlier attempts of {unit} were not looked for: {scrub(str(err))[:120]}")
+            return None
+        found = judge(unit, text, earlier)
+        if found.refusal:
+            checks.run(partial(self.refuse, found.refusal))
+        return found
+
+    def held_t3_launch(self, caller: Bot | None, target: Bot, unit: str | None, dispatch: Dispatch | None) -> tuple[Kanban, Card] | None:
+        if unit is None or dispatch is None or dispatch.backend != T3CODE_BACKEND or caller is None or caller.role != "project" or not cutover(self.home):
+            return None
+        kanban = self.kanban(target)
+        card = kanban.find_card(unit_key(str(target.project), unit))
+        fields = card.header.fields if card and card.header else {}
+        if (card is None or card.archived or card.status != "running" or fields.get("Kind") != "unit" or fields.get("Project") != target.project or fields.get(BACKEND_FIELD) != T3CODE_BACKEND
+                or fields.get("Thread") or launching(card) or not unused_launch(self.home, caller.name, unit, self.now())):
+            return None
+        return kanban, card
 
     @staticmethod
     def joined(first: object, second: str) -> str:
@@ -1923,9 +1984,8 @@ class Kit:
     def unit_pulls(self, caller: Bot) -> dict[tuple[str, str], dict[str, set[int]]]:
         found: dict[tuple[str, str], dict[str, set[int]]] = {}
         for project, repo in sorted(self.role_repos(caller).items()):
-            gh = Gh(self.home, caller.name, repo, self.run)
             try:
-                pulls = [*gh.pages(f"repos/{repo}/pulls", {"state": "closed", "sort": "updated", "direction": "desc"}, newest=RECENT_CLOSED_PAGES), *self.open_pulls_of_repo(caller, repo)]
+                pulls = self.repo_pulls(caller, repo)
             except (Refused, ValueError):
                 continue
             for pull in pulls:
@@ -2108,7 +2168,36 @@ class Kit:
             raise Refused("loop close takes what to close: faker-kit loop close <unit id | card id | key> --reason <why>")
         if not cutover(self.home):
             raise Refused("the Kanban cutover is not done: there are no cards to close, so nothing was changed; the chief of staff runs faker-kit loop migrate --dry-run, then --apply")
-        return close_card(self.kanban(caller), self.home, caller.role, caller.name, caller.project, self.role_repos(caller), target, reason, close_as or "abandoned", self.now(), dry_run)
+        return close_card(self.kanban(caller), self.home, caller.role, caller.name, caller.project, self.role_repos(caller), target, reason, close_as or "abandoned", self.now(), dry_run,
+                          partial(self.merged_before_close, caller, dry_run))
+
+    def merged_before_close(self, caller: Bot, dry_run: bool, card: Card) -> MergedCheck:
+        fields = card.header.fields if card.header else {}
+        project, unit = fields.get("Project", ""), card.slug
+        repos = self.role_repos(caller)
+        repo = repos.get(project)
+        if repo is None:
+            return MergedCheck()
+        try:
+            pulls = unit_pulls_of(self.repo_pulls(caller, repo), repo)
+        except (Refused, ValueError) as err:
+            return MergedCheck(notice=f"GitHub could not be read ({scrub(str(err))[:120]}), so no merged pull request of {unit} was looked for; this close did not check")
+        merged = merged_of(pulls, unit)
+        if not merged:
+            return MergedCheck()
+        base: dict = {"unit": unit, "card": card.id, "merged": [p.number for p in merged], "closed": False}
+        said = merged_answer(unit, merged)
+        if dry_run:
+            return MergedCheck({**base, "dry_run": True, "settled": False, "answer": said.replace("the card is settled", "closing it would settle the card as merged, not abandon it")})
+        kanban = self.kanban(caller)
+        cards = kanban.cards(True)
+        owned = {(project, unit): {p.number for p in pulls if p.unit == unit}}
+        item = card_item(kanban, cards, {c.key: c for c in cards if c.key}, card, "unit", repos, lambda: owned)
+        found = reconcile([item], self.pull_reader(caller), CardSettler(kanban, CardLoop(kanban, self.home, caller.name, repos), cards, self.now())) if item is not None else None
+        settled = found is not None and bool(found.merged)
+        entries = {k: v for k, v in render(found, "apply")["entries"].items() if v} if found is not None else {}
+        answer = said if settled else said.replace("the card is settled", "the card could not be settled yet, loop reconcile retries it")
+        return MergedCheck({**base, "settled": settled, "answer": answer, "entries": entries})
 
     def loop_unit(self, caller: Bot, unit: int | str | None, state: str | None, waits_on: str | None, reported: bool, evidence: list[str] | None,
                   prs: list[int], part: int | None, title: str | None = None) -> dict:

@@ -313,6 +313,7 @@ if args[0] == "api":
             own = [] if state.get("branch_query_misses") else [pull_row(p) for p in state["pulls"] if p["branch"] == branch and pull_row(p)["head"]["repo"]["owner"]["login"] == owner]
             answer(own + [p for p in state.get("branch_pulls", []) if p["head"]["ref"] == branch and p["head"].get("owner", state["repo"].split("/")[0]) == owner])
         else:
+            read_fails("pull_list")
             wanted = query.get("state", ["open"])[0]
             answer([pull_row(p) for p in state["pulls"] if p["state"] == wanted])
             moved = [p for p in state["pulls"] if p.get("race_after_list")]
