@@ -619,6 +619,9 @@ elif args[:1] == ["cron"]:
             sys.stderr.write("cron run: the scheduler is not reachable\n")
             sys.exit(5)
         job = next(j for j in jobs if args[2] in (j["id"], j["name"]))
+        if (root / "cron-run-skipped").exists():
+            print(f"Triggered job: {job['name']} ({job['id']})\n  Job is already being fired by the scheduler; not run again.")
+            sys.exit(0)
         with (root / "cron-runs.log").open("a") as log:
             log.write(json.dumps([base.name, job["name"]]) + "\n")
         out = subprocess.run([sys.executable, str(base / "scripts" / job["script"])], env={**os.environ, "HERMES_HOME": str(base)},

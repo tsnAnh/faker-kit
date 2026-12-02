@@ -1,6 +1,7 @@
 import json
 import os
 import subprocess
+import tempfile
 from contextlib import suppress
 from pathlib import Path
 
@@ -12,6 +13,7 @@ LOOP_JOB = "faker-kit-loop"
 SETTLED = ("merged", "closed")
 ASK_PREFIX = "ask|"
 START_SECONDS = 10
+SKIPPED_TEXT = "already"
 
 
 def state_path() -> Path:
@@ -23,13 +25,14 @@ def wanted(key: str) -> bool:
     return key.startswith(ASK_PREFIX) or (len(parts) == 3 and parts[1] in SETTLED)
 
 
-def read_sent() -> set[str] | None:
+def read_sent() -> tuple[set[str] | None, bool]:
     try:
         data = json.loads(state_path().read_text())
     except (OSError, ValueError):
-        return None
+        return None, False
     sent = data.get("sent") if isinstance(data, dict) else None
-    return {key for key in sent if isinstance(key, str)} if isinstance(sent, list) else set()
+    told_by_old_job = isinstance(data, dict) and bool(data.keys() - {"sent"})
+    return ({key for key in sent if isinstance(key, str)} if isinstance(sent, list) else set()), told_by_old_job
 
 
 def write_sent(sent: set[str]) -> None:
@@ -73,14 +76,18 @@ def start_loop(chief: str) -> bool:
         job = cron_list.cron_jobs(listed.stdout).get(LOOP_JOB) if listed.returncode == 0 else None
         if job is None or not job["enabled"]:
             return False
-        run = subprocess.Popen(["hermes", "-p", chief, "cron", "run", job["id"]], env=gate.child_env(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL, start_new_session=True)
+        with tempfile.TemporaryFile("w+", errors="replace") as said:
+            run = subprocess.Popen(["hermes", "-p", chief, "cron", "run", job["id"]], env=gate.child_env(), stdin=subprocess.DEVNULL, stdout=said,
+                                   stderr=subprocess.DEVNULL, start_new_session=True)
+            try:
+                if run.wait(timeout=START_SECONDS) != 0:
+                    return False
+            except subprocess.TimeoutExpired:
+                return True
+            said.seek(0)
+            return SKIPPED_TEXT not in said.read().lower()
     except (OSError, subprocess.SubprocessError):
         return False
-    try:
-        return run.wait(timeout=START_SECONDS) == 0
-    except subprocess.TimeoutExpired:
-        return True
 
 
 def wake_chief() -> None:
@@ -89,8 +96,10 @@ def wake_chief() -> None:
     if report is None or not isinstance(chief, str) or not chief:
         return
     current = current_events(report)
-    stored = read_sent()
+    stored, told_by_old_job = read_sent()
     sent = {key for key, settled in current.items() if settled} if stored is None else {key for key in stored if wanted(key)}
+    if told_by_old_job:
+        sent |= {key for key, settled in current.items() if not settled}
     fresh = [key for key in current if key not in sent]
     kept = {key for key in sent if key in current or not key.startswith(ASK_PREFIX)}
     if fresh and start_loop(chief):

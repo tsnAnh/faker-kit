@@ -1191,7 +1191,7 @@ class Gates:
 
     def reset_wake(self) -> None:
         shutil.rmtree(self.gates.parent / "chief-news", ignore_errors=True)
-        for name in ("cron-runs.log", "cron-run-fails", "cron-list-fails", "deliveries.log"):
+        for name in ("cron-runs.log", "cron-run-fails", "cron-run-skipped", "cron-list-fails", "deliveries.log"):
             (self.hermes / name).unlink(missing_ok=True)
         self.set_loop_enabled(True)
 
@@ -1299,14 +1299,14 @@ class Gates:
              clean(unreadable) and self.loop_runs() == runs and "8|merged|" not in self.wake_state()["sent"], self.say(unreadable))
         self.tick(BABYSIT)
         runs = self.loop_runs()
-        merge_request = ask("merge_request", f"ask|shop|71|merge request needs the owner|{'d' * 40}|1.0")
-        self.say_news([old, pull(1), pull(2, "csv-two", "closed"), pull(3, "csv-three"), pull(4, "csv-four"), pull(8, "csv-eight")], [merge_request])
+        first_ask = ask("owner_question", "ask|shop|question|faker-kit:shop:item-summary-0")
+        self.say_news([old, pull(1), pull(2, "csv-two", "closed"), pull(3, "csv-three"), pull(4, "csv-four"), pull(8, "csv-eight")], [first_ask])
         needs = self.tick(BABYSIT)
         self.tick(BABYSIT)
-        step("chief wake: a merge request that needs the owner starts the loop once, and its key is recorded so the next tick starts nothing",
-             clean(needs) and self.loop_runs() == runs + 1 and merge_request["key"] in self.wake_state()["sent"], json.dumps(self.wake_state())[:300])
+        step("chief wake: an owner question starts the loop once, and its key is recorded so the next tick starts nothing",
+             clean(needs) and self.loop_runs() == runs + 1 and first_ask["key"] in self.wake_state()["sent"], json.dumps(self.wake_state())[:300])
         question = ask("owner_question", "ask|shop|question|faker-kit:shop:item-summary-1")
-        self.say_news([old, pull(1), pull(2, "csv-two", "closed"), pull(3, "csv-three"), pull(4, "csv-four"), pull(8, "csv-eight")], [merge_request, question])
+        self.say_news([old, pull(1), pull(2, "csv-two", "closed"), pull(3, "csv-three"), pull(4, "csv-four"), pull(8, "csv-eight")], [first_ask, question])
         asked = self.tick(BABYSIT)
         step("chief wake: a new owner question starts the loop once more, for the new key only", clean(asked) and self.loop_runs() == runs + 2 and question["key"] in self.wake_state()["sent"],
              json.dumps(self.wake_state())[:300])
@@ -1316,7 +1316,7 @@ class Gates:
              and not [key for key in self.wake_state()["sent"] if key.startswith("ask|")] and "1|merged|" in self.wake_state()["sent"], json.dumps(self.wake_state())[:300])
         runs, kept = self.loop_runs(), (self.gates.parent / "chief-news" / f"{self.bot}.json").read_bytes()
         self.say_news([old, pull(1), pull(9, "csv-nine")], chief="")
-        self.program("news", json.dumps({"chief": None, "tracked": [old, pull(1), pull(9, "csv-nine")], "asks": [merge_request]}))
+        self.program("news", json.dumps({"chief": None, "tracked": [old, pull(1), pull(9, "csv-nine")], "asks": [first_ask]}))
         alone = self.tick(BABYSIT)
         step("chief wake: on a machine with no chief bot nothing is started and the seen-state is not touched",
              clean(alone) and self.loop_runs() == runs and (self.gates.parent / "chief-news" / f"{self.bot}.json").read_bytes() == kept, self.say(alone))
@@ -1324,10 +1324,20 @@ class Gates:
                   "pending": [{"key": "9|opened|", "line": "Chief news: x"}], "open": ["8|ci red|aaaa"], "cleared": ["8|conflict|bbbb"], "failure": "the delivery receipt has not settled"}
         (self.gates.parent / "chief-news" / f"{self.bot}.json").write_text(json.dumps(legacy))
         self.say_news([old])
+        self.say_news([old], [question])
         before = self.loop_runs()
         migrated = self.tick(BABYSIT)
-        step("chief wake: a seen-state the old delivery job wrote keeps only the merged and closed keys, drops the rest, and starts nothing",
-             clean(migrated) and self.loop_runs() == before and self.wake_state() == {"sent": ["5|merged|"]}, json.dumps(self.wake_state()))
+        step("chief wake: a seen-state the old delivery job wrote keeps the merged and closed keys, takes the questions already open as told, drops the rest, and starts nothing",
+             clean(migrated) and self.loop_runs() == before and self.wake_state() == {"sent": ["5|merged|", question["key"]]}, json.dumps(self.wake_state()))
+        (self.hermes / "cron-run-skipped").write_text("")
+        self.say_news([old], [question, first_ask])
+        busy = self.tick(BABYSIT)
+        (self.hermes / "cron-run-skipped").unlink()
+        step("chief wake: a loop job that is already running is not a start, so the event stays unrecorded",
+             clean(busy) and self.loop_runs() == before and first_ask["key"] not in self.wake_state()["sent"], json.dumps(self.wake_state()))
+        self.tick(BABYSIT)
+        step("chief wake: the next tick starts the loop for the event the running job left", self.loop_runs() == before + 1 and first_ask["key"] in self.wake_state()["sent"],
+             json.dumps(self.wake_state()))
         self.reset_wake()
         self.reset()
 
@@ -1335,15 +1345,15 @@ class Gates:
         step = self.run.step
         self.reset()
         shutil.rmtree(self.gates, ignore_errors=True)
-        merge_request = {"kind": "merge_request", "key": f"ask|shop|71|merge request needs the owner|{'d' * 40}|1.0", "project": "shop", "unit": "csv", "card": "c-1", "url": "https://github.com/acme/shop/pull/71"}
+        first_ask = {"kind": "owner_question", "key": "ask|shop|question|faker-kit:shop:item-summary-0", "project": "shop", "unit": "csv", "card": "c-1", "url": "https://github.com/acme/shop/pull/71"}
         question = {"kind": "owner_question", "key": "ask|shop|question|faker-kit:shop:item-summary-1", "project": "shop", "unit": "csv", "card": "c-2", "url": ""}
         self.program("loop", loop_json([]))
-        self.program("loop-asks", json.dumps({"asks": [merge_request]}))
+        self.program("loop-asks", json.dumps({"asks": [first_ask]}))
         woke = self.tick(LOOP)
         again = self.tick(LOOP)
-        step("owner asks: a merge request that needs the owner wakes the chief once with the ask as data, and the next tick is quiet",
-             self.woke(woke, LOOP_REASON) and json.loads(woke.stdout.splitlines()[2]) == {"due_waiting": [], "to_report": [], "owner_asks": [merge_request]} and self.silent(again), self.say(woke))
-        self.program("loop-asks", json.dumps({"asks": [merge_request, question]}))
+        step("owner asks: an owner question wakes the chief once with the ask as data, and the next tick is quiet",
+             self.woke(woke, LOOP_REASON) and json.loads(woke.stdout.splitlines()[2]) == {"due_waiting": [], "to_report": [], "owner_asks": [first_ask]} and self.silent(again), self.say(woke))
+        self.program("loop-asks", json.dumps({"asks": [first_ask, question]}))
         second = self.tick(LOOP)
         step("owner asks: a second ask wakes the chief with only the new one",
              self.woke(second, LOOP_REASON) and json.loads(second.stdout.splitlines()[2])["owner_asks"] == [question], self.say(second))
@@ -1355,7 +1365,7 @@ class Gates:
         self.program("loop-asks", "not json", code=1)
         broken = self.tick(LOOP)
         step("owner asks: a loop asks that cannot be read leaves the tick quiet, never a failed one", self.silent(broken), self.say(broken))
-        self.program("loop-asks", json.dumps({"asks": [merge_request]}))
+        self.program("loop-asks", json.dumps({"asks": [first_ask]}))
         self.program("loop", loop_json([part(3, "blocked")], [part(3, "blocked")]))
         both = self.tick(LOOP)
         step("owner asks: a part for the owner and an ask wake the chief once with both", self.woke(both, LOOP_REASON)
