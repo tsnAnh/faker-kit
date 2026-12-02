@@ -189,6 +189,7 @@ def webhook_heal_scenario(c: Ctx) -> None:
     jobs_scenario(c.run("heal-jobs"))
     outage_scenario(c.run("heal-outage"))
     state_scenario(c.run("heal-state"))
+    slow_machine_scenario(c.run("heal-slow"))
     rename_scenario(c.run("heal-rename"))
     rate_limit_scenario(c.run("heal-rate"))
 
@@ -618,7 +619,7 @@ def state_scenario(run: Run) -> None:
     tick = {"now": 0.0}
 
     def monotonic() -> float:
-        tick["now"] += 25.0
+        tick["now"] += 75.0
         return tick["now"]
 
     report = bed.report(wiring={"monotonic": monotonic})
@@ -627,6 +628,27 @@ def state_scenario(run: Run) -> None:
         "a run that outlasts its budget stops after the calls it can still make, exits 0 and says nothing; the next run completes",
         report["partial"] is True and report["told"] == [] and full["partial"] is False and full["bots"][0]["repo"] == "acme/aa",
         json.dumps([report["partial"], full["partial"]]),
+    )
+
+
+def slow_machine_scenario(run: Run) -> None:
+    bed = Bed(run)
+    assert bed.heal() == (0, "", "")
+    checked: list[list[str]] = []
+    for _ in PEOPLE:
+        tick = {"now": 0.0}
+
+        def monotonic(tick: dict[str, float] = tick) -> float:
+            tick["now"] += 30.0
+            return tick["now"]
+
+        report = bed.report(wiring={"monotonic": monotonic})
+        assert report["partial"] is True, report
+        checked.append(sorted(bot for bot, at in bed.state()["checked"].items() if at == run.clock))
+    run.step(
+        "on a machine too slow to check every bot in one run, each run starts with the bots checked longest ago, so every bot is reached",
+        all(len(bots) < len(PEOPLE) for bots in checked) and {bot for bots in checked for bot in bots} == set(PEOPLE),
+        json.dumps(checked),
     )
 
 

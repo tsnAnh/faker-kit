@@ -23,7 +23,7 @@ from faker_kit_subscriptions import SUBSCRIPTIONS_FILE, SubscriptionsError, sync
 STATE_DIR = "webhooks"
 STATE_FILE = "heal.json"
 LOCK_FILE = "heal.lock"
-BUDGET_SECONDS = 60.0
+BUDGET_SECONDS = 180.0
 CALL_SECONDS = 20.0
 MIN_CALL_SECONDS = 2.0
 DAY_SECONDS = 86400.0
@@ -105,6 +105,7 @@ class State:
     redelivered: dict[str, Tries] = field(default_factory=dict)
     retried: dict[str, Retried] = field(default_factory=dict)
     public: dict[str, PublicSeen] = field(default_factory=dict)
+    checked: dict[str, float] = field(default_factory=dict)
 
     @classmethod
     def read(cls, path: Path) -> State:
@@ -117,6 +118,7 @@ class State:
                 redelivered={str(k): Tries(int(v["count"]), float(v["at"])) for k, v in data["redelivered"].items()},
                 retried={str(k): Retried(str(v["at"]), int(v["count"])) for k, v in data["retried"].items()},
                 public={str(k): PublicSeen(bool(v["ok"]), float(v["at"]), None if v["ok_at"] is None else float(v["ok_at"])) for k, v in data["public"].items()},
+                checked={str(k): float(v) for k, v in data.get("checked", {}).items()},
             )
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return cls()
@@ -334,7 +336,7 @@ class WebhookHeal:
                 found.append(Problem(f"rename:{row['bot']}", f"Project {row['project']}: {self.text(str(row['reason']))}. The owner checks which repository the project follows."))
 
     def projects(self) -> list[Bot]:
-        return sorted((b for b in self.kit.policy().bots.values() if b.role == "project" and b.repo), key=lambda b: b.name)
+        return sorted((b for b in self.kit.policy().bots.values() if b.role == "project" and b.repo), key=lambda b: (self.state.checked.get(b.name, 0.0), b.name))
 
     def check_all(self, report: Report) -> None:
         env = parse_env_file(self.kit.root / ".env")
@@ -343,6 +345,7 @@ class WebhookHeal:
             report.bots.append(mine)
             self.check_bot(mine, bot, env.get(secret_env(bot.name), ""))
             mine.finished = True
+            self.state.checked[bot.name] = self.now
 
     def check_bot(self, mine: BotReport, bot: Bot, secret: str) -> None:
         if not secret:
