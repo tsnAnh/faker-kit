@@ -59,6 +59,7 @@ import repo_rename_scenario
 import requirements_packet_scenario
 import review_items_scenario
 import routing_scenario
+import session_ci_scenario
 import session_conflicts_scenario
 import session_summary_scenario
 import summary_items_scenario
@@ -4960,6 +4961,7 @@ SCENARIOS: dict[str, Callable[[Ctx], None]] = {
     "review-items": lambda c: review_items_scenario.reviews_scenario(c.run()),
     "summary-items": lambda c: summary_items_scenario.summary_scenario(c.run()),
     "session-conflicts": lambda c: session_conflicts_scenario.conflicts_scenario(c.run()),
+    "session-ci": lambda c: session_ci_scenario.ci_scenario(c.run(), check_run, workflow_run, CI_PATH),
     "pending-merge": lambda c: pending_merge_scenario.pending_merge_scenario(c.run(), open_gates, OwnerBed),
     "merge-gate": lambda c: merge_verdict_scenario.merge_verdict_scenario(c.run(), open_gates, OwnerBed, add_review_noise),
     "merged-gates": lambda c: merged_gates_scenario.merged_gates_scenario(c.run(), open_gates),

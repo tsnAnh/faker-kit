@@ -30,6 +30,7 @@ for candidate in (HERE, HERE.parent / "lib", HERE.parent / "plugin"):
 if (HERE.parent / "vendor").is_dir() and str(HERE.parent / "vendor") not in sys.path:
     sys.path.append(str(HERE.parent / "vendor"))
 
+import faker_kit_ci_red as red
 import yaml
 from faker_kit_andon import LABEL, MACHINE, Andon, AndonError, Cord, clean_reason, issue_body
 from faker_kit_backfill import backfill, backfill_refs
@@ -220,7 +221,7 @@ from faker_kit_reviews import changes_requested
 from faker_kit_reviews import instant as review_instant
 from faker_kit_routing import route_brief
 from faker_kit_runner import RunnerError, Services, Slot, build_image, check_slot, up
-from faker_kit_session_card import conflict_followups, steered, steered_at, with_conflict_followup, with_steer, with_summary
+from faker_kit_session_card import ci_followups, conflict_followups, steered, steered_at, with_ci_followup, with_conflict_followup, with_steer, with_summary
 from faker_kit_session_summary import STEER_MESSAGE, closing_comments, read_summary
 from faker_kit_session_watch import Pass, make_items, session_id, watch_sessions
 from faker_kit_subscriptions import SubscriptionsError, sync_subscriptions
@@ -2321,6 +2322,76 @@ class Kit:
                 return {**row, "action": TELL_OWNER, "line": owner_line(fact, base, "delivery")}
         return {**row, "action": "steered", "session": session}
 
+    def session_ci(self, caller: Bot, dry_run: bool) -> dict:
+        if not cutover(self.home):
+            return {"dry_run": dry_run, "skipped": "the Kanban cutover is not done, so no unit card owns a pull request and nothing is sent", "open": [], "ci": []}
+        gh = Gh(self.home, caller.name, str(caller.repo), self.run)
+        kanban = self.kanban(caller)
+        cards = {c.key: c for c in kanban.cards(False) if c.key}
+        rows: dict[int, dict] = {}
+        opened: list[str] = []
+        for pull in gh.open_pulls():
+            number, unit = int(pull["number"]), unit_of(pull)
+            head = str((pull.get("head") or {}).get("sha") or "")
+            tries = (unit, f"{unit}{red.REPLACEMENT_SUFFIX}") if unit else ()
+            card = next((found for name in tries if (found := cards.get(unit_key(str(caller.project), name))) is not None and self.conflict_card(kanban, found, caller, pull)), None)
+            fact = Facts(number, head, bool(pull.get("draft")), "open", from_fork(pull, gh.repo), unit, label_state(pull) == "labeled", card is not None, None, None,
+                         followup_times(ci_followups(card.header)) if card is not None and card.header else (), self.now())
+            if not_ours(fact) is None:
+                opened.append(told_key(number, head))
+            replacement = card is not None and card.slug.endswith(red.REPLACEMENT_SUFFIX)
+            if card is None or red.decide(fact, replacement) == red.NO_ACTION:
+                rows[number] = {"pr": number, "head": head, "decision": red.NO_ACTION, "action": "none", "reason": not_ours(fact) or "no failing checks are waiting on a follow-up"}
+                continue
+            try:
+                runs, statuses = gh.check_runs(head), gh.statuses(head)
+                state = self.ci_state(gh, head, runs, statuses)
+            except Refused as err:
+                rows[number] = {"pr": number, "head": head, "decision": red.NO_ACTION, "action": "unreadable", "reason": str(err)[:160]}
+                continue
+            if state.kind != "failed":
+                rows[number] = {"pr": number, "head": head, "decision": red.NO_ACTION, "action": "none", "reason": f"checks are {state.kind}, which starts nothing"}
+                continue
+            rows[number] = self.ci_action(caller, kanban, card, fact, replacement, red.failed_checks(runs, statuses), str((pull.get("head") or {}).get("ref") or ""), dry_run)
+        return {"dry_run": dry_run, "open": opened, "ci": [rows[n] for n in sorted(rows)]}
+
+    def ci_action(self, caller: Bot, kanban: Kanban, card: Card, fact: Facts, replacement: bool, names: list[str], branch: str, dry_run: bool) -> dict:
+        decision = red.decide(fact, replacement)
+        row: dict[str, object] = {"pr": fact.number, "head": fact.head, "decision": decision, "action": "none", "draft": fact.draft, "failing": names}
+        header = card.header
+        assert header is not None
+        if decision == red.TELL_OWNER:
+            return {**row, "action": red.TELL_OWNER, "line": red.owner_line(fact, "replaced" if any(h == fact.head for h, _ in fact.followups) else "cap")}
+        t3 = header.fields.get(BACKEND_FIELD) == T3CODE_BACKEND
+        session = next((s for s in (session_of(header), *header.lines("Session")) if s and SESSION_ID.fullmatch(s)), None)
+        thread = header.fields.get("Thread") if t3 else None
+        if decision == red.STEER and ((t3 and not thread) or (not t3 and session is None)):
+            return {**row, "action": red.TELL_OWNER, "line": red.owner_line(fact, "no-session")}
+        if decision == red.REPLACE:
+            return {**row, "action": f"would {decision}" if dry_run else "replace", "unit": card.slug, "line": red.replace_line(fact, card.slug, branch, names)}
+        if dry_run:
+            return {**row, "action": f"would {decision}"}
+        with Loop(self.home, caller.name).locked():
+            kanban.require_external()
+            fresh = kanban.find_card(card.key or "")
+            if fresh is None or fresh.header is None:
+                return {**row, "action": "none", "reason": "the unit card could not be read; nothing was done"}
+            if red.decide(replace(fact, followups=followup_times(ci_followups(fresh.header))), replacement) != decision:
+                return {**row, "action": "none", "reason": "this head was already handled"}
+            if decision == red.STEER:
+                kanban.edit_body(fresh.id, with_ci_followup(fresh.header, fact.head, self.stamp()))
+                message = red.followup_message(fact.number, names)
+                if t3:
+                    call = {"tool": "mcp__t3code__t3_thread_send", "args": {"threadId": thread, "message": message}}
+                    return {**row, "action": "steer-t3", "thread": thread, "call": call,
+                            "line": f"PR #{fact.number} has failing checks and unit {card.slug} runs in T3 Code: send this once with the tool named, then nothing else: {json.dumps(call)}"}
+                try:
+                    self.cloud.steer(str(session), message)
+                except CloudError:
+                    return {**row, "action": red.TELL_OWNER, "line": red.owner_line(fact, "delivery")}
+                return {**row, "action": "steered", "session": session}
+        return {**row, "action": "none"}
+
     def item_scan_deps(self, caller: Bot, kanban: Kanban) -> Scan:
         return Scan(kanban, Gh(self.home, caller.name, str(caller.repo), self.run), caller.name, str(caller.project), self.acting_login(caller), self.now, self.stamp,
                     self.cloud.steer, lambda: Loop(self.home, caller.name).locked(), lambda card, pull: self.conflict_card(kanban, card, caller, pull))
@@ -3335,7 +3406,7 @@ def parser() -> argparse.ArgumentParser:
     cmd.add_argument("--evidence", action="append", default=[], metavar="STAGE=REF", help="loop set: a one-line reference proving STAGE (built, installed, or verified); repeatable")
     cmd.add_argument("--all", action="store_true", help="loop show: closed entries too; loop check: also list duplicate evidence rows per card (read only)")
     cmd = sub.add_parser("session")
-    cmd.add_argument("action", choices=["summary", "steer", "conflicts", "verify", "probe"])
+    cmd.add_argument("action", choices=["summary", "steer", "conflicts", "ci", "verify", "probe"])
     cmd.add_argument("ref", nargs="?", metavar="UNIT-OR-PR", help="summary, steer: the unit id or pull request number; conflicts takes none")
     cmd.add_argument("--dry-run", action="store_true", help="summary: show what would be read and stored; conflicts: show which pull requests would get a follow-up; writes and sends nothing")
     cmd.add_argument("--session", help="steer: the session id or link to ask once for its closing summary")
@@ -3440,6 +3511,10 @@ def run_command(args: argparse.Namespace, kit: Kit, who: str, stdin: IO[bytes]) 
             if args.ref or args.session:
                 raise Refused("session conflicts takes no unit, pull request or --session: it walks every open unit pull request of this project")
             return kit.session_conflicts(caller, args.dry_run)
+        if args.action == "ci":
+            if args.ref or args.session:
+                raise Refused("session ci takes no unit, pull request or --session: it walks every open unit pull request of this project")
+            return kit.session_ci(caller, args.dry_run)
         if args.action == "probe":
             if args.session or args.dry_run or bool(args.ref) == args.due:
                 raise Refused("session probe takes a unit id or --due, nothing else")

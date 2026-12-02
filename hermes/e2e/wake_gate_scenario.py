@@ -47,6 +47,7 @@ FINGERPRINT = re.compile(r"\A[0-9a-f]{64}\Z")
 SHORT_STDERR = 500
 READY_QUIET = {"dry_run": False, "result": "unchanged", "marked": [], "failed": [], "lines": []}
 CONFLICTS_QUIET = {"dry_run": False, "open": [], "conflicts": []}
+CI_QUIET = {"dry_run": False, "open": [], "ci": []}
 ITEMS_QUIET = {"dry_run": False, "items": [], "skipped": [], "lines": []}
 SUMMARIES_QUIET = {"dry_run": False, "units": [], "lines": []}
 RECONCILE_QUIET = {"mode": "apply", "read": 0, "entries": {"merged": [], "closed": [], "unchanged": [], "published": [], "unreadable": [], "refused": [],
@@ -167,6 +168,7 @@ class Gates:
         self.program("loop-reconcile", json.dumps(RECONCILE_QUIET))
         self.program("loop-ready", json.dumps(READY_QUIET))
         self.program("session-conflicts", json.dumps(CONFLICTS_QUIET))
+        self.program("session-ci", json.dumps(CI_QUIET))
         self.program("merge---pending", json.dumps({"requests": [], "notices": []}))
         self.program("item-scan", json.dumps(ITEMS_QUIET))
         self.program("item-summaries", json.dumps(SUMMARIES_QUIET))
@@ -297,7 +299,8 @@ class Gates:
         step("the babysit gate's first tick with a pull request open wakes the agent with the issues JSON and the status lines as its Script Output, after one faker-kit issues and one status",
              self.woke(first, NOT_RECORDED) and first.stdout.splitlines()[1:6] == ["faker-kit issues:", issues_json([]), "faker-kit status:", *STATUS]
              and first.stdout.splitlines()[6].startswith("Closing summaries to read: unit csv (#1, head aaaaaaa, ready)") and len(first.stdout.splitlines()) == 7
-             and self.calls() == ["issues", "merge --pending", "item summaries", "loop reconcile", "loop ready", "session conflicts", "item scan", "pickup status --no-job", "status", "news",
+             and self.calls() == ["issues", "merge --pending", "item summaries", "loop reconcile", "loop ready", "session conflicts", "session ci", "item scan",
+                                  "pickup status --no-job", "status", "news",
                                   "session probe --due", "loop check"], self.say(first))
         step("it stores the status fingerprint and the wake time as an owner-only file, with no temp file left beside it",
              set(stored) == {"fingerprint", "woke_at", "retries", "pulls", "asked", "units", "stuck"} and stored["asked"] == [f"csv|{'a' * 40}|ready"]
@@ -603,8 +606,31 @@ class Gates:
         calls = self.calls()
         step("conflict gate: the action runs after loop reconcile and before the pickup and status reads on every tick",
              calls.index("loop reconcile") < calls.index("session conflicts") < calls.index("pickup status --no-job") < calls.index("status"), " ".join(calls[:6]))
+        step("red CI gate: session ci runs on every tick after loop ready and the conflict follow-ups and before the item scan, so a webhook wake and the tick take the same path with no model turn",
+             calls.index("loop ready") < calls.index("session conflicts") < calls.index("session ci") < calls.index("item scan") < calls.index("pickup status --no-job"), " ".join(calls[:8]))
         step("review gate: item scan runs on every tick after the conflict follow-ups and before the pickup and status reads, so a webhook wake and the tick take the same path",
-             calls.index("session conflicts") < calls.index("item scan") < calls.index("pickup status --no-job"), " ".join(calls[:7]))
+             calls.index("session conflicts") < calls.index("item scan") < calls.index("pickup status --no-job"), " ".join(calls[:8]))
+        red_head = "d" * 40
+        owner_row = {"pr": 9, "head": red_head, "decision": "tell-owner", "action": "tell-owner", "line": f"PR #9 has failing checks again after 2 follow-ups, head {red_head}"}
+        sent_row = {"pr": 10, "head": "c" * 40, "decision": "steer", "action": "steered", "session": "session_01E2Eabc"}
+        replace_row = {"pr": 12, "head": "a" * 40, "decision": "replace", "action": "replace",
+                       "line": f"PR #12 still fails build on head {'a' * 40}, 45 minutes after the follow-up and with no new push. The kit never relaunches it"}
+        t3_row = {"pr": 11, "head": "b" * 40, "decision": "steer", "action": "steer-t3", "line": "PR #11 has failing checks and unit t3-unit runs in T3 Code: send this once"}
+        self.program("session-ci", json.dumps({"dry_run": False, "open": [f"10:{'c' * 40}"], "ci": [sent_row]}))
+        quiet = self.tick(BABYSIT)
+        step("red CI gate: a tick that only steered a session wakes no model turn and prints nothing", self.silent(quiet), self.say(quiet))
+        self.program("session-ci", json.dumps({"dry_run": False, "open": [f"9:{red_head}", f"10:{'c' * 40}", f"11:{'b' * 40}", f"12:{'a' * 40}"], "ci": [owner_row, sent_row, t3_row, replace_row]}))
+        loud = self.tick(BABYSIT)
+        lines = [r for r in loud.stdout.splitlines() if r.startswith("faker-kit session ci:")]
+        again = self.tick(BABYSIT)
+        step("red CI gate: an owner line, a T3 steer and a replace instruction wake the agent once each per head with the gate's own line, and the next tick prints nothing",
+             self.woke(loud, f"faker-kit session ci: {owner_row['line']}") and lines == [f"faker-kit session ci: {row['line']}" for row in (owner_row, t3_row, replace_row)]
+             and self.silent(again), self.say(loud))
+        self.program("session-ci", "", 1, "boom")
+        broken = self.tick(BABYSIT)
+        step("red CI gate: an action that cannot run prints one line and the rest of the tick still ran",
+             wakes(broken.stdout) and "faker-kit session ci could not run this tick" in broken.stdout and "faker-kit status:" in broken.stdout, self.say(broken))
+        self.program("session-ci", json.dumps(CI_QUIET))
         line = {"key": "new:faker-kit:shop:item-review-7-cr-1", "line": "PR #7 changes requested from alice (person), card t_6: new, steered session https://claude.ai/code/session_01E2Eabc"}
         self.program("item-scan", json.dumps({**ITEMS_QUIET, "lines": [line]}))
         loud = self.tick(BABYSIT)
