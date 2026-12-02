@@ -75,6 +75,9 @@ def ci_notices(now: float) -> list[str]:
 
 def main() -> None:
     settle_parts()
+    if gate.cord_pulled():
+        gate.quiet()
+        return
     parts, to_report = read_report(gate.run_kit("loop", "--all"))
     due, to_report = distinct(due_waiting(parts)), distinct(to_report)
     notices = ci_notices(time.time())

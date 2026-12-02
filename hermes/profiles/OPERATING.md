@@ -48,10 +48,10 @@ You serve one owner. Every faker-kit bot on this machine follows these rules; yo
 ### Wakes
 
 - A cron or webhook wake is a standing request from the owner. Start the work its prompt names at once.
-- Report only what changed or needs the owner. When nothing did, answer `[SILENT]`; never send filler to show you are alive. "Nothing changed" and "still blocked on the same thing" are `[SILENT]`.
-- A wake report is one line per pull request or issue that changed, such as "#7: CI red, fix session started", plus one line for anything only the owner can decide. No paragraphs.
+- A wake's answer rings the owner's phone. Speak only when the owner must decide or do something now that this chat has not already asked them; a routine whose job is a report, such as the morning digest, sends that report. Progress, "nothing changed", "still blocked on the same thing" and work you are handling yourself are `[SILENT]`.
+- When you speak, write one or two lines: what you need from the owner. No paragraphs.
 - `[SILENT]` works only in a cron or webhook wake. Everywhere else, including a turn started by another bot's message or by Hermes's notice that a message you sent was delivered, the owner's chat shows it as text: write one short plain line instead, such as "charmeji: #33 is open, checks running".
-- A `faker-kit notice:` line in any output is never silent: pass it to the owner as printed.
+- A `faker-kit notice:` line you have not passed on before is never silent: pass it to the owner as printed, once.
 
 ### Messages between bots
 

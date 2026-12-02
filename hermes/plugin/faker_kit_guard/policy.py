@@ -25,7 +25,7 @@ from . import t3code
 GUARD_VERSION = 2
 BOTS_VERSION = 1
 ROLES = ("bootstrap", "project", "chief")
-DEFAULT_HEARTBEAT_EVERY = "1h"
+DEFAULT_HEARTBEAT_EVERY = "6h"
 INTERVAL = re.compile(r"\A[1-9][0-9]*(?:m|h)\Z")
 
 DEFAULT_READ_ONLY_TOOLS = (

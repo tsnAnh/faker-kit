@@ -11,7 +11,7 @@ import faker_kit_gate as gate
 
 KIT_OWNED = True
 JOB = "faker-kit-chief-news"
-SETTLED = "ok"
+HANDED_OVER = ("ok", "finished;")
 READY = "ready to merge"
 LATE_SECONDS = 15 * 60
 FALLBACK = " (found on the fallback tick, no delivery arrived)"
@@ -172,7 +172,7 @@ def fire(profile: str, since: float) -> str | None:
         ran = None
     if last is None or ran is None or ran < since:
         return "the delivery run left no receipt"
-    return None if last.outcome == SETTLED else "the delivery receipt has not settled"
+    return None if last.outcome.startswith(HANDED_OVER) else "the delivery receipt has not settled"
 
 
 def deliver(lines: list[str], now: float) -> str | None:

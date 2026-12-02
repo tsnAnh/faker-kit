@@ -58,6 +58,7 @@ def scan_hits(text: str, patterns: list[str]) -> list[str]:
 
 
 def gate_scenario(run: Run, hermes: Path, bot: str, bootstrap: str, install: Callable[[], subprocess.CompletedProcess[str]], env: dict[str, str], work: Path) -> None:
+    (Path(env["FAKER_KIT_HOME"]) / "andon" / "_machine.json").unlink(missing_ok=True)
     profile = hermes / "profiles" / bot
     gate = profile / "scripts" / GATE
     library = profile / "scripts" / LIBRARY
