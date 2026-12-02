@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 from faker_kit_gh import run_gh
 from faker_kit_kanban import KanbanRunner, hermes_runner
+from faker_kit_passes import MIN_CARDS
 from kanban_scenario import BOT, CHIEF, PROJECT, Board, commit_of, head_of, ledger
 from kanban_visibility_scenario import part_body, unit_body
 
@@ -182,9 +183,13 @@ def loop_budget_scenario(run: Run) -> None:
 
     tiny = {"FAKER_KIT_PASS_BUDGET_SECONDS": "0.1"}
     nothing = one_pass(BOT, "check", env=tiny)
-    run.step("loop check that ran out of budget before it read any card is partial with nothing needing action: exit 0, not ok, no finding, every card listed as not reached",
-             nothing["code"] == 0 and nothing["out"]["partial"] is True and nothing["out"]["ok"] is False and nothing["out"]["needs_action"] is False and nothing["out"]["findings"] == []
-             and nothing["out"]["reached"] == 0 and len(nothing["out"]["unreached"]) == nothing["out"]["candidates"], nothing["line"])
+    run.step("loop check with a budget spent before the first card still reads the minimum number of cards, then says partial, not ok, and lists every card it did not reach",
+             nothing["code"] in (0, 4) and nothing["out"]["partial"] is True and nothing["out"]["ok"] is False and nothing["out"]["reached"] == MIN_CARDS
+             and len(nothing["out"]["unreached"]) == nothing["out"]["candidates"] - MIN_CARDS, nothing["line"])
+    starved = one_pass(BOT, "reconcile", env=tiny)
+    run.step("loop reconcile with a budget spent before the first card still reads the minimum number of cards and records them in the resume marker",
+             starved["code"] == 0 and starved["out"]["reached"] == MIN_CARDS and starved["out"]["partial"] is True
+             and len(json.loads(checkpoint.read_text())) >= MIN_CARDS, starved["line"])
 
     cut = one_pass(CHIEF, "digest", env=tiny)
     full = one_pass(CHIEF, "digest", env={"FAKER_KIT_PASS_BUDGET_SECONDS": "1000"})
@@ -237,3 +242,21 @@ def loop_budget_scenario(run: Run) -> None:
     healed = one_pass(BOT, "check", env={"FAKER_KIT_PASS_BUDGET_SECONDS": "1000"})
     run.step("check reach: once the card can be shown again the next pass reads it and says ok", healed["out"]["ok"] is True and healed["out"]["unread"] == []
              and healed["out"]["reached"] > 0, healed["line"])
+
+    shipped = ("webhook-reaches-bot", "session-liveness", "chief-news-events", "no-needless-stops-a", "no-needless-stops-b", "launch-claims-first")
+    made = []
+    for index, name in enumerate(shipped):
+        number = 8000 + index
+        made.append({**run.pull(number, head_of(number)), "body": f"Unit: {name}\n\nChange for {name}", "state": "closed", "merged_at": "2026-10-10T00:00:00Z", "merge_commit_sha": commit_of(number)})
+        board.add_card(f"faker-kit:{PROJECT}:{name}", name, unit_body(name), status="running")
+    run.update_gh(lambda state: (state["pulls"].extend(made), state.setdefault("commit_dates", {}).update({p["head"]: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(run.clock)) for p in made})))
+    ids = {key.rsplit(":", 1)[-1]: task["id"] for key, task in board.by_key().items()}
+    sweeps: list[dict] = []
+    while len(sweeps) < 4:
+        sweeps.append(one_pass(BOT, "reconcile"))
+        tasks = {t["id"]: t for t in board.state()["tasks"]}
+        if all("State: merged" in str(tasks[ids[name]].get("body") or "") for name in shipped):
+            break
+    left = [name for name in shipped if "State: merged" not in str(tasks[ids[name]].get("body") or "")]
+    run.step("a running unit card whose Unit-line pull request merged and carries no recorded PRs leaves in-progress within three bounded reconcile passes: six shipped units, none left in progress",
+             all(p["code"] == 0 and p["seconds"] <= 30 for p in sweeps) and not left and len(sweeps) <= 3, f"left in progress: {left}; {len(sweeps)} passes; {sweeps[-1]['line']}")

@@ -12,7 +12,7 @@ from faker_kit_items import by_unit as items_by_unit
 from faker_kit_kanban import EXTERNAL, Card, EvidenceRow, Header, Kanban, KanbanError
 from faker_kit_liveness import compact_output, fix_text, flag_of, saw_text, stamp_time
 from faker_kit_loop import CLOSED, Loop
-from faker_kit_passes import Budget, Checkpoint, Reach
+from faker_kit_passes import Budget, Checkpoint, Reach, out_of_time
 from faker_kit_pickup import needs_brief
 from faker_kit_session_card import steered, steered_at
 from faker_kit_text import refresh
@@ -311,7 +311,7 @@ def check(kanban: Kanban, role: str, project: str | None, open_units: dict[tuple
         checkpoint.keep_only(todo)
     reach = Reach(candidates=len(todo))
     for index, card in enumerate(todo):
-        if budget is not None and budget.spent():
+        if out_of_time(budget, reach.reached + len(reach.unread)):
             reach.unreached = tuple(c.id for c in todo[index:])
             break
         try:
