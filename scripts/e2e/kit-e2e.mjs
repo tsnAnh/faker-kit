@@ -8,8 +8,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const USAGE = `Usage: node scripts/e2e/kit-e2e.mjs [--artifact PATH]
 
-Runs the kit's plugin-side scripts and hooks for real in temp directories: the SessionStart and
-UserPromptSubmit hooks, link-skills.sh, the ratchet and import-boundaries checks on a clean and a bad repository,
+Runs the kit's plugin-side scripts and hooks for real in temp directories: the SessionStart,
+UserPromptSubmit and Stop hooks, link-skills.sh, the ratchet and import-boundaries checks on a clean and a bad repository,
 the hook adapter (a stand-in plugin and the vendored advisor and continual-learning plugins), and
 install-kit-skills.sh, then installs every plugin into a clean Claude Code.
 
@@ -21,6 +21,8 @@ same code print the same digest. Exits 1 when any step fails.
 const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const TRUST_LADDER = path.join(KIT, "plugins", "trust-ladder");
 const HOOK = path.join(TRUST_LADDER, "hooks", "faker-kit-hook.mjs");
+const REPORT_HOOK = path.join(TRUST_LADDER, "hooks", "session-report-hook.mjs");
+const REPORT_LIB = path.join(TRUST_LADDER, "lib", "session-report.mjs");
 const SETUP_SCRIPTS = path.join(TRUST_LADDER, "skills", "setup-faker-kit", "scripts");
 const LINK_SKILLS = path.join(SETUP_SCRIPTS, "link-skills.sh");
 const INSTALL_KIT_SKILLS = path.join(TRUST_LADDER, "skills", "setup-cloud-agents", "scripts", "install-kit-skills.sh");
@@ -134,6 +136,68 @@ step("UserPromptSubmit pins /faker-mode on every invocation form, reminds on lat
 step("the hook refuses an unknown event", () => {
   const done = run("node", [HOOK, "pre-commit"], { input: "{}" });
   return { ok: done.status === 1 && done.stderr.includes('unknown event "pre-commit"'), observed: { status: done.status, stderr: done.stderr.trim() } };
+});
+
+const reporting = await import(pathToFileURL(REPORT_LIB).href);
+const TOKEN = "a".repeat(64);
+const statusLine = (url = "https://hermes.example.dev/p/pal/webhooks/pal-session", unit = "fix-login", key = "c".repeat(32)) =>
+  `Brief text.\nStatus rule: run this: \`curl -sS -m 20 --retry 3 '${url}' -H 'X-Gitlab-Token: ${TOKEN}' -d 'unit=${unit}&launch=${"b".repeat(16)}&key=${key}&state=STATE' --data-urlencode "note=ONE LINE"\`. STATE: working.\n`;
+
+const reportRun = await (async () => {
+  const dir = path.join(tmp("data"), "reports");
+  const sent = [];
+  const post = async (url, init) => { sent.push({ url, state: init.body.get("state"), unit: init.body.get("unit"), token: init.headers["X-Gitlab-Token"], note: init.body.get("note") }); return {}; };
+  await reporting.handleReport("user-prompt-submit", { session_id: "s1", prompt: statusLine() }, { dir, post });
+  await reporting.handleReport("user-prompt-submit", { session_id: "s1", prompt: "now also add a test" }, { dir, post });
+  await reporting.handleReport("stop", { session_id: "s1", background_tasks: [], session_crons: [] }, { dir, post });
+  await reporting.handleReport("stop", { session_id: "s1", background_tasks: [{ id: "t", type: "shell" }], session_crons: [] }, { dir, post });
+  await reporting.handleReport("stop", { session_id: "s1", background_tasks: [], session_crons: [{ id: "c" }] }, { dir, post });
+  return { dir, sent };
+})();
+
+step("the session report hook parses only the exact status command, stores it per session at 0600, sends working, and sends idle or working on Stop", () => {
+  const { dir, sent } = reportRun;
+  const mode = fs.statSync(path.join(dir, "s1.json")).mode & 0o777;
+  const rejected = [
+    statusLine("http://hermes.example.dev/p/pal/webhooks/pal-session"),
+    statusLine("https://hermes.example.dev/p/pal/webhooks/other-session"),
+    statusLine("https://hermes.example.dev/p/pal/webhooks/pal-pr"),
+    statusLine(undefined, "Fix_Login"),
+    statusLine(undefined, undefined, "c".repeat(31)),
+    statusLine("https://hermes.example.dev/p/pal/webhooks/pal-session' -H 'X-Evil: 1"),
+  ].map((text) => reporting.parseStatusCommand(text));
+  const lastWins = reporting.parseStatusCommand(`${statusLine(undefined, "fake-one")}${statusLine()}`)?.unit;
+  const states = sent.map((call) => call.state);
+  return {
+    ok: JSON.stringify(states) === JSON.stringify(["working", "working", "idle", "working", "working"]) && sent.every((call) => call.unit === "fix-login" && call.token === TOKEN && call.note === "")
+      && sent[0].url === "https://hermes.example.dev/p/pal/webhooks/pal-session" && mode === 0o600 && rejected.every((found) => found === null) && lastWins === "fix-login",
+    observed: { states, mode: mode.toString(8), rejected: rejected.map((found) => found?.unit ?? null), lastWins },
+  };
+});
+
+step("the session report hook does nothing for a session without the status command: no request, no state, no output, exit 0", () => {
+  const data = tmp("data");
+  const results = ["user-prompt-submit", "stop"].map((event) => {
+    const done = run("node", [REPORT_HOOK, event], { input: JSON.stringify({ session_id: "plain", prompt: "fix the bug", background_tasks: [] }), env: { ...process.env, CLAUDE_PLUGIN_DATA: data } });
+    return { status: done.status, stdout: done.stdout, stderr: done.stderr };
+  });
+  const broken = run("node", [REPORT_HOOK, "stop"], { input: "{not json", env: { ...process.env, CLAUDE_PLUGIN_DATA: data } });
+  const unreachable = run("node", [REPORT_HOOK, "user-prompt-submit"], { input: JSON.stringify({ session_id: "down", prompt: statusLine("https://hermes.invalid/p/pal/webhooks/pal-session") }), env: { ...process.env, CLAUDE_PLUGIN_DATA: data } });
+  return {
+    ok: results.every((r) => r.status === 0 && r.stdout === "" && r.stderr === "") && !exists(data, "reports", "plain.json") && broken.status === 0 && broken.stdout === "" && unreachable.status === 0 && unreachable.stdout === "" && unreachable.stderr === "",
+    observed: { results, broken: broken.status, unreachable: unreachable.status },
+  };
+});
+
+step("the plugin registers the report hook on UserPromptSubmit and Stop with a 5 second timeout, and cloud setup registers it for cloud sessions", () => {
+  const hooks = JSON.parse(read(TRUST_LADDER, "hooks", "hooks.json")).hooks;
+  const reportCommands = (event) => hooks[event].flatMap((group) => group.hooks).filter((hook) => hook.command.includes("session-report-hook.mjs"));
+  const setup = read(TRUST_LADDER, "skills", "setup-cloud-agents", "scripts", "environment-setup.sh");
+  return {
+    ok: reportCommands("UserPromptSubmit").length === 1 && reportCommands("Stop").length === 1 && [...reportCommands("UserPromptSubmit"), ...reportCommands("Stop")].every((hook) => hook.timeout === 5)
+      && setup.includes('"Stop": (') && setup.includes('"UserPromptSubmit": ('),
+    observed: { userPromptSubmit: reportCommands("UserPromptSubmit").length, stop: reportCommands("Stop").length },
+  };
 });
 
 step("faker-agent reads the faker-mode SKILL.md itself and nothing requires a /faker-mode prompt prefix", () => {

@@ -75,6 +75,9 @@ def settle_cards() -> tuple[dict[str, str], dict[str, str], bool]:
                               "(the launch claims the card and allows one session per unit); the chief is told once by chief news; a second replacement needs the owner")
         elif isinstance(row, dict):
             found[f"block-refused:{row.get('card')}:{row.get('detail', '')}"] = f"faker-kit loop reconcile: could not block unit {row.get('unit')} ({row.get('detail', '')}); the next pass retries"
+    for row in report.get("asked") or []:
+        if isinstance(row, dict) and isinstance(row.get("key"), str) and isinstance(row.get("line"), str):
+            found[row["key"]] = row["line"]
     for row in entries.get("refused") or []:
         if isinstance(row, dict):
             card = row.get("card") or row.get("id")
@@ -200,7 +203,7 @@ def pickup_lines() -> dict[str, str]:
 def settle_in_silence() -> None:
     requests = request_notices()
     settled, _, _ = settle_cards()
-    once = {line for key, line in requests.items() if key != "could-not-run"} | {line for key, line in settled.items() if key.startswith("blocked:")}
+    once = {line for key, line in requests.items() if key != "could-not-run"} | {line for key, line in settled.items() if key.startswith(("blocked:", "asked:"))}
     if once:
         write_told(read_told("held") | once, "held")
 

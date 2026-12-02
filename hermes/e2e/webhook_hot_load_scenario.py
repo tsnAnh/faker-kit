@@ -6,15 +6,17 @@ import hmac
 import json
 import re
 import stat
+import subprocess
+import sys
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import yaml
 from faker_kit_hooks import Answered
-from faker_kit_machine import PR_EVENTS, ROUTE_JOBS, github_events, identity_event, routes, secret_env, stale_route
+from faker_kit_machine import PR_EVENTS, ROUTE_JOBS, github_events, identity_event, route_url, routes, secret_env, session_route_name, session_secret, stale_route
 
 if TYPE_CHECKING:
     from run_dispatch_e2e import Run
@@ -48,6 +50,7 @@ class PalReader:
         self.starts = 0
         self.seen: set[tuple[str, str, str]] = set()
         self.fired: list[tuple[str, str, str]] = []
+        self.scripted: list[tuple[str, dict]] = []
         self.dropped: list[tuple[str, str, str, int]] = []
         self.window_open = False
         self.grouped: dict[tuple[str, str], tuple[str, str, str]] = {}
@@ -118,6 +121,8 @@ class PalReader:
         secret = route.get("secret")
         if not self.usable(secret):
             return 403
+        if route.get("signature") == "gitlab":
+            return self.answer_session(match, route, headers, body)
         expected = "sha256=" + hmac.new(str(secret).encode(), body, hashlib.sha256).hexdigest()
         if not hmac.compare_digest(expected, headers.get("X-Hub-Signature-256", "")):
             return 401
@@ -140,6 +145,36 @@ class PalReader:
                 return Answered(202, json.dumps({"status": "coalesced", "route": match["route"], "event": event}))
             self.fire(*wake)
         return Answered(202, json.dumps({"status": "accepted", "route": match["route"], "event": event}))
+
+    def answer_session(self, match: re.Match[str], route: dict, headers: dict[str, str], body: bytes) -> int | str:
+        if not hmac.compare_digest(str(route["secret"]).encode(), headers.get("X-Gitlab-Token", "").encode()):
+            return 404
+        try:
+            payload = json.loads(body)
+        except ValueError:
+            payload = dict(parse_qsl(body.decode("utf-8")))
+        kept, payload = self.run_script(match["profile"], route.get("script"), payload)
+        if not kept:
+            return Answered(200, json.dumps({"status": "ignored", "reason": "script", "route": match["route"]}))
+        self.scripted.append((match["route"], payload))
+        if route.get("cron_job"):
+            self.fire(match["profile"], route["cron_job"], payload.get("event_type", "unknown"))
+        return Answered(202, json.dumps({"status": "accepted", "route": match["route"], "cron_job": route.get("cron_job")}))
+
+    def run_script(self, profile: str, script: object, payload: dict) -> tuple[bool, dict]:
+        path = self.home / "profiles" / profile / "scripts" / str(script)
+        if not script or not path.is_file():
+            return False, payload
+        done = subprocess.run([sys.executable, str(path)], input=json.dumps(payload), capture_output=True, text=True, timeout=30, cwd=str(path.parent), check=False,
+                              env={"PATH": "/usr/bin:/bin", "HERMES_HOME": str(self.home)})
+        out = done.stdout.strip()
+        if done.returncode != 0 or not out or out == "[SILENT]":
+            return False, payload
+        try:
+            changed = json.loads(out)
+        except ValueError:
+            return True, {**payload, "script_output": out}
+        return (isinstance(changed, dict) and changed.get("[SILENT]") is not True, changed if isinstance(changed, dict) else payload)
 
     @staticmethod
     def filter_holds(spec: dict, payload: dict) -> bool:
@@ -233,12 +268,35 @@ def hot_load_scenario(run: Run, machine_yaml: str) -> None:
              and len(probe_hits) >= len(PR_EVENTS) + 2 and all(r in (200, 202) for _, r in probe_hits), json.dumps(added["events"])[:300])
 
     fields = {"events", "secret", "profile", "cron_job", "deliver", "prompt", "filters", "coalesce", "managed_by"}
+    session_name = session_route_name("crm-bot")
+    session = stored.get(session_name, {})
+    github_routes = {name: entry for name, entry in stored.items() if name != session_name}
     run.step("the subscriptions file is mode 0600 valid JSON with one entry per route carrying the reader's fields, the literal secret and the kit's marker; config.yaml holds no route and no secret",
-             stat.S_IMODE(store.stat().st_mode) == 0o600 and sorted(stored) == sorted(names) and all(set(entry) == fields for entry in stored.values())
-             and all(entry["secret"] == secret and entry["profile"] == "crm-bot" and entry["cron_job"] == "faker-kit-babysit" and entry["deliver"] == "log" for entry in stored.values())
+             stat.S_IMODE(store.stat().st_mode) == 0o600 and sorted(github_routes) == sorted(names) and all(set(entry) == fields for entry in github_routes.values())
+             and all(entry["secret"] == secret and entry["profile"] == "crm-bot" and entry["cron_job"] == "faker-kit-babysit" and entry["deliver"] == "log" for entry in github_routes.values())
              and stored["crm-bot-issues"]["filters"] == [{"field": "action", "equals": "labeled"}, {"field": "label.name", "equals": "faker:fix"}]
              and "routes" not in yaml.safe_load(config_path.read_text())["platforms"]["webhook"]["extra"] and secret not in config_path.read_text(),
              json.dumps({k: sorted(v) for k, v in stored.items()}))
+    run.step("the session route is a kit-owned entry pinned to the gitlab token, with a secret derived from the bot's and never equal to it, a report script and the babysit job, and no event filter",
+             set(session) == {"secret", "signature", "profile", "cron_job", "deliver", "prompt", "script", "managed_by"} and session["secret"] == session_secret(secret) != secret
+             and session["signature"] == "gitlab" and session["script"] == "faker-kit-session-report.py" and session["cron_job"] == "faker-kit-babysit"
+             and session["profile"] == "crm-bot" and session["managed_by"] == "faker-kit" and session["secret"] not in config_path.read_text(), json.dumps(sorted(session)))
+
+    session_url = route_url("https://hermes.example.com", "crm-bot", session_name)
+    github_signed = {"X-Hub-Signature-256": "sha256=" + hmac.new(secret.encode(), b"{}", hashlib.sha256).hexdigest()}
+    good = reader(session_url, {"X-Gitlab-Token": session["secret"]}, urlencode({"unit": "x", "launch": "0" * 16, "key": "0" * 32, "state": "working"}).encode())
+    wrong = reader(session_url, {"X-Gitlab-Token": "0" * 64}, b"{}")
+    bare = reader(session_url, {}, b"{}")
+    own = reader(session_url, {"X-Gitlab-Token": secret, **github_signed}, b"{}")
+    on_github = reader(route_url("https://hermes.example.com", "crm-bot", names[0]), {"X-Gitlab-Token": session["secret"]}, b"{}")
+    run.step("the gateway that read the file after it started takes the session route's derived token, form body included, and answers 404 to a wrong token, no token, "
+             "the bot's own secret and a GitHub signature; the derived token opens no GitHub route",
+             good in (200, 202) and wrong == bare == own == 404 and on_github == 401 and reader.scripted == [], json.dumps([int(good), wrong, bare, own, on_github]))
+
+    hook_urls = sorted(hook["config"]["url"] for hook in run.gh_now().get("hooks", []))
+    run.step("add-project creates the pr and issues GitHub hooks only: the session route is never a GitHub hook, listed, created or repaired",
+             len(hook_urls) == len(names) and not any(session_name in url for url in hook_urls) and all(url.endswith(name) for url, name in zip(hook_urls, sorted(names), strict=True)),
+             json.dumps(hook_urls))
 
     first = stamp(store)
     code, again = add()
@@ -260,7 +318,7 @@ def hot_load_scenario(run: Run, machine_yaml: str) -> None:
              code == 0 and stale_route("crm-bot-legacy", "crm-bot") and "crm-bot-legacy" not in left
              and "crm-bot-legacy" not in yaml.safe_load(config_path.read_text())["platforms"]["webhook"]["extra"].get("routes", {})
              and all(block(name, entry) in seeded and block(name, entry) in pruned for name, entry in foreign.items())
-             and sorted(left) == sorted([*names, *foreign]) and stat.S_IMODE(store.stat().st_mode) == 0o600, json.dumps(sorted(left)))
+             and sorted(left) == sorted([*names, session_name, *foreign]) and stat.S_IMODE(store.stat().st_mode) == 0o600, json.dumps(sorted(left)))
 
     settled = stamp(store)
     code, _ = add()
@@ -612,7 +670,8 @@ def upgrade_scenario(run: Run, machine_yaml: str, agent_turn: dict[str, str], bo
     logs = "".join(path.read_text() for path in (run.gh_log, run.hermes / "hermes-calls.log") if path.exists())
     run.step("upgrade: the kit's routes now live only in the subscriptions file at the current definition, config.yaml keeps the platform enabled with its host and port"
              " and the operator's own route byte for byte, and no secret reached config.yaml, the output or the logs",
-             sorted(current) == sorted(names) and all(current[name]["events"] == routes(bot)[name]["events"] for bot in predecessor for name in predecessor[bot])
+             sorted(current) == sorted([*names, *(session_route_name(bot) for bot in predecessor)])
+             and all(current[name]["events"] == routes(bot)[name]["events"] for bot in predecessor for name in predecessor[bot])
              and stat.S_IMODE(store.stat().st_mode) == 0o600 and config_now["enabled"] is True and config_now["extra"].get("host") and config_now["extra"].get("port")
              and config_now["extra"]["routes"] == operator and not any(secret in config_path.read_text() + out + err + logs for secret in secrets.values()),
              json.dumps([sorted(config_now["extra"]), sorted(config_now["extra"].get("routes", {}))]))

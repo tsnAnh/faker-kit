@@ -1,0 +1,81 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const STATE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const SEND_TIMEOUT_MS = 4000;
+const STATUS_COMMAND = new RegExp(
+  "curl -sS -m 20 --retry 3 '(https://[a-z0-9.-]+\\.[a-z]{2,}(?::[0-9]{1,5})?/p/([a-z0-9][a-z0-9_-]{0,63})/webhooks/\\2-session)' "
+    + "-H 'X-Gitlab-Token: ([0-9a-f]{64})' "
+    + "-d 'unit=([a-z0-9][a-z0-9-]{0,63})&launch=([0-9a-f]{16})&key=([0-9a-f]{32})&state=STATE'",
+  "g",
+);
+
+export function parseStatusCommand(text) {
+  if (typeof text !== "string") return null;
+  const found = [...text.matchAll(STATUS_COMMAND)].at(-1);
+  return found ? { url: found[1], token: found[3], unit: found[4], launch: found[5], key: found[6] } : null;
+}
+
+export function reportsDir(env = process.env) {
+  return path.join(env.CLAUDE_PLUGIN_DATA || path.join(os.tmpdir(), "faker-kit"), "reports");
+}
+
+function stateFile(dir, sessionId) {
+  return path.join(dir, `${String(sessionId || "default").replace(/[^A-Za-z0-9_.-]/g, "_")}.json`);
+}
+
+export function loadReporting(dir, sessionId) {
+  try {
+    return parseStatusCommand(`${JSON.parse(fs.readFileSync(stateFile(dir, sessionId), "utf8")).command}`);
+  } catch {
+    return null;
+  }
+}
+
+export function saveReporting(dir, sessionId, config) {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const command = `curl -sS -m 20 --retry 3 '${config.url}' -H 'X-Gitlab-Token: ${config.token}' -d 'unit=${config.unit}&launch=${config.launch}&key=${config.key}&state=STATE'`;
+  fs.writeFileSync(stateFile(dir, sessionId), `${JSON.stringify({ command })}\n`, { mode: 0o600 });
+}
+
+export function pruneReporting(dir, now = Date.now()) {
+  if (!fs.existsSync(dir)) return;
+  for (const name of fs.readdirSync(dir)) {
+    const file = path.join(dir, name);
+    if (fs.statSync(file).mtimeMs < now - STATE_TTL_MS) fs.rmSync(file, { force: true });
+  }
+}
+
+export async function sendReport(config, state, post = fetch) {
+  const body = new URLSearchParams({ unit: config.unit, launch: config.launch, key: config.key, state, note: "" });
+  await post(config.url, {
+    method: "POST",
+    headers: { "X-Gitlab-Token": config.token, "Content-Type": "application/x-www-form-urlencoded" },
+    body,
+    redirect: "error",
+    signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
+  });
+}
+
+export function stopState(input) {
+  const busy = (list) => Array.isArray(list) && list.length > 0;
+  return busy(input.background_tasks) || busy(input.session_crons) ? "working" : "idle";
+}
+
+export async function handleReport(event, input, { dir = reportsDir(), post } = {}) {
+  if (event === "user-prompt-submit") {
+    const fresh = parseStatusCommand(input.prompt);
+    if (fresh) {
+      pruneReporting(dir);
+      saveReporting(dir, input.session_id, fresh);
+    }
+    const config = fresh ?? loadReporting(dir, input.session_id);
+    if (config) await sendReport(config, "working", post);
+    return;
+  }
+  if (event === "stop") {
+    const config = loadReporting(dir, input.session_id);
+    if (config) await sendReport(config, stopState(input), post);
+  }
+}

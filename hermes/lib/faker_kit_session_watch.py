@@ -25,8 +25,9 @@ from faker_kit_liveness import (
     stamp_of,
     stamp_time,
 )
+from faker_kit_reports import BLOCKED, DONE, FAILED, IDLE, IDLE_SECONDS, NONCE_FIELD, NOTE_FIELD, STATE_FIELD, SessionReports
 from faker_kit_reviews import instant
-from faker_kit_session_card import steered_at
+from faker_kit_session_card import steered, steered_at
 from faker_kit_session_summary import MARKER, closing_comments
 from faker_kit_text import refresh
 from faker_kit_thread import NEEDS_VERDICT, park
@@ -36,8 +37,9 @@ KIT_OWNED = True
 TOP_PATHS = 4
 ARTIFACTS = 5
 ARTIFACT = re.compile(r"(?:\A|/)(?:artifacts|dist|build)/|\.(?:zip|apk|ipa|dmg|tgz|whl|jar|mp4)\Z", re.I)
-NO_OUTPUT_HOW = "no push, branch commit, pull request or summary after the timebox and the steer window (inferred from GitHub only; a cloud session's own state cannot be read)"
-SUMMARY_HOW = "closing summary comment (inferred; a cloud session's own state cannot be read)"
+NO_OUTPUT_HOW = "no push, branch commit, pull request or summary after the timebox and the steer window (inferred from GitHub and the session's own reports)"
+SUMMARY_HOW = "closing summary comment (inferred from GitHub)"
+REPORTED_HOW = "the session reported {state} and no push, branch commit or pull request exists on GitHub (its own report, not proof)"
 
 
 @dataclass
@@ -54,6 +56,8 @@ class Pass:
     locked: Callable[[], contextlib.AbstractContextManager[None]]
     spent: Callable[[], bool]
     verdict: bool
+    reports: SessionReports | None = None
+    steer: Callable[[Card, str], bool] | None = None
     rows: list[dict] = field(default_factory=list)
 
 
@@ -137,6 +141,16 @@ def write(p: Pass, card: Card, changes: dict[str, str | None]) -> bool:
         return p.kanban.edit_body_if_changed(card.id, refresh(header.with_fields(diff), card.title, p.repo), header)
 
 
+def reported_changes(p: Pass, fields: dict[str, str], unit: str) -> tuple[dict[str, str | None], str | None, float | None]:
+    nonce = fields.get(NONCE_FIELD)
+    report = p.reports.read(unit) if p.reports is not None and nonce else None
+    effective = report.effective if report is not None and report.nonce == nonce else None
+    if effective is None:
+        return {STATE_FIELD: None, NOTE_FIELD: None}, None, None
+    state, note, at = effective
+    return {STATE_FIELD: f"{state} {stamp_of(at)}", NOTE_FIELD: quoted(note) if state in (BLOCKED, FAILED) and note else None}, state, at
+
+
 def watch_card(p: Pass, card: Card, cards: list[Card], branches: tuple[dict, set[str], bool]) -> dict:
     assert card.header is not None
     fields = card.header.fields
@@ -146,6 +160,7 @@ def watch_card(p: Pass, card: Card, cards: list[Card], branches: tuple[dict, set
     pull = p.open_pulls.get(unit)
     pr = int(pull["number"]) if pull else max(recorded) if recorded else None
     changes: dict[str, str | None] = {}
+    reported, report_state, report_at = reported_changes(p, fields, unit)
     pushed = number(fields, "Pushed")
     said: dict | None = None
     state = None
@@ -185,6 +200,8 @@ def watch_card(p: Pass, card: Card, cards: list[Card], branches: tuple[dict, set
         how = SUMMARY_HOW
     elif state in ("merged", "closed"):
         how = f"pull request {state}"
+    elif report_state in (DONE, FAILED) and pr is None and not moved_branch and changes.get("Branch") not in (UNATTRIBUTED, UNREADABLE):
+        how = REPORTED_HOW.format(state=report_state)
     elif (pr is None and not moved_branch and changes.get("Branch") not in (UNATTRIBUTED, UNREADABLE) and steer_at is not None and launched is not None
           and p.now - steer_at >= STEER_WINDOW_SECONDS and p.now - launched >= TIMEBOX_SECONDS + STEER_WINDOW_SECONDS):
         how = NO_OUTPUT_HOW
@@ -195,8 +212,14 @@ def watch_card(p: Pass, card: Card, cards: list[Card], branches: tuple[dict, set
             park(p.kanban, card, NEEDS_VERDICT)
         changes.update({"Finished": f"{stamp_of(p.now)} {how}"[:300], "Output": f"{FACTS}{facts}"})
         row["finished"] = how
+    changes.update(reported)
     row["wrote"] = write(p, card, changes)
     row.update({"pr": pr, "pushed": changes.get("Pushed"), "head": changes.get("Head"), })
+    if (not how and report_state == IDLE and report_at is not None and pr is None and not moved_branch and p.now - report_at >= IDLE_SECONDS and p.steer is not None
+            and fields.get("Backend") != "t3code" and not steered(card.header) and not p.spent()):
+        session = session_id(card.header)
+        if session is not None:
+            row["steered"] = p.steer(card, session)
     return row
 
 

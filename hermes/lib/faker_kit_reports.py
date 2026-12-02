@@ -1,0 +1,311 @@
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import hmac
+import json
+import os
+import re
+import secrets
+from collections.abc import Callable, Collection, Iterator
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+from faker_kit_gh import TOKEN_SHAPES
+from faker_kit_guard.t3code import SECRET_SHAPES
+from faker_kit_machine import route_url, session_report_key, session_route_name, session_secret
+
+KIT_OWNED = True
+
+NONCE_FIELD = "Launch-nonce"
+STATE_FIELD = "Session-state"
+NOTE_FIELD = "Session-note"
+FOLDER = "reports"
+LOCK = ".lock"
+VERSION = 1
+LAUNCHED = "launched"
+WORKING = "working"
+IDLE = "idle"
+BLOCKED = "blocked"
+DONE = "done"
+FAILED = "failed"
+STATES = (WORKING, IDLE, BLOCKED, DONE, FAILED)
+WAKING = (BLOCKED, DONE, FAILED)
+FINISHED = (DONE, FAILED)
+UNIT = re.compile(r"\A[a-z0-9][a-z0-9-]{0,63}\Z")
+NONCE = re.compile(r"\A[0-9a-f]{16}\Z")
+KEY = re.compile(r"\A[0-9a-f]{32}\Z")
+NEVER_STARTED_SECONDS = 20 * 60
+IDLE_SECONDS = 15 * 60
+IDLE_THRESHOLDS = (IDLE_SECONDS, 3 * IDLE_SECONDS)
+NOTE_CHARS = 300
+ANSWER_CHARS = 2000
+ANSWER_HOLD_SECONDS = 600
+FIELD_CHARS = 4000
+MAX_PAYLOAD_BYTES = 16_000
+KEEP_SECONDS = 14 * 24 * 3600
+NONCE_BYTES = 8
+SESSION_ID = re.compile(r"\A[A-Za-z0-9_.:/-]{1,120}\Z")
+CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[ -/]*[0-~]")
+LONG_HEX = re.compile(r"[0-9a-fA-F]{24,}")
+REMOVED = "[removed]"
+
+
+class ReportRefused(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class Reporting:
+    url: str
+    token: str
+    secret: str
+    project: str
+
+    def key(self, unit: str, nonce: str) -> str:
+        return session_report_key(self.secret, self.project, unit, nonce)
+
+
+@dataclass(frozen=True)
+class Fields:
+    unit: str
+    launch: str
+    key: str
+    state: str
+    note: str
+    session: str
+
+
+def reporting_for(webhook_url: str | None, bot: str, project: str, webhook_secret: str) -> Reporting | None:
+    if not webhook_url or not webhook_secret:
+        return None
+    return Reporting(route_url(webhook_url, bot, session_route_name(bot)), session_secret(webhook_secret), webhook_secret, project)
+
+
+@dataclass(frozen=True)
+class Report:
+    unit: str
+    nonce: str
+    launched: float
+    session: str | None
+    state: str
+    note: str
+    at: float
+    explicit_state: str | None
+    explicit_note: str
+    explicit_at: float | None
+    answering: float | None
+    answered: float | None
+
+    @property
+    def reported(self) -> bool:
+        return self.state != LAUNCHED
+
+    @property
+    def effective(self) -> tuple[str, str, float] | None:
+        if not self.reported:
+            return None
+        if self.state == IDLE and self.explicit_state in (BLOCKED, DONE, FAILED) and self.explicit_at is not None:
+            return self.explicit_state, self.explicit_note, self.explicit_at
+        return self.state, self.note, self.at
+
+    def asking(self, now: float) -> bool:
+        return (self.explicit_state == BLOCKED and self.explicit_at is not None and self.answered is None
+                and (self.answering is None or now - self.answering >= ANSWER_HOLD_SECONDS))
+
+
+@dataclass(frozen=True)
+class Outcome:
+    state: str
+    wake: bool
+    duplicate: bool
+
+
+def new_nonce() -> str:
+    return secrets.token_hex(NONCE_BYTES)
+
+
+def report_key(webhook_secret: str, project: str, unit: str, nonce: str) -> str:
+    return session_report_key(webhook_secret, project, unit, nonce)
+
+
+def clean_note(raw: str, known: tuple[str, ...] = ()) -> str:
+    text = ANSI.sub(" ", raw)
+    text = CONTROL.sub(" ", text)
+    for value in known:
+        if value:
+            text = text.replace(value, REMOVED)
+    text = LONG_HEX.sub(REMOVED, SECRET_SHAPES.sub(REMOVED, TOKEN_SHAPES.sub(REMOVED, text)))
+    return " ".join(text.split())[:NOTE_CHARS]
+
+
+def number(value: object) -> float | None:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def text_of(value: object) -> str:
+    return value if isinstance(value, str) else ""
+
+
+def read_report(path: Path) -> Report | None:
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or data.get("version") != VERSION:
+        return None
+    unit, nonce, launched, at = data.get("unit"), data.get("nonce"), number(data.get("launched")), number(data.get("at"))
+    state = data.get("state")
+    if not isinstance(unit, str) or not UNIT.match(unit) or not isinstance(nonce, str) or not NONCE.match(nonce) or launched is None or at is None or not isinstance(state, str):
+        return None
+    explicit = data.get("explicit_state")
+    session = data.get("session")
+    return Report(unit, nonce, launched, session if isinstance(session, str) else None, state, text_of(data.get("note")), at,
+                  explicit if isinstance(explicit, str) else None, text_of(data.get("explicit_note")), number(data.get("explicit_at")),
+                  number(data.get("answering")), number(data.get("answered")))
+
+
+def fields_of(report: Report) -> dict[str, object]:
+    return {"version": VERSION, "unit": report.unit, "nonce": report.nonce, "launched": report.launched, "session": report.session, "state": report.state, "note": report.note,
+            "at": report.at, "explicit_state": report.explicit_state, "explicit_note": report.explicit_note, "explicit_at": report.explicit_at,
+            "answering": report.answering, "answered": report.answered}
+
+
+def parse_report(raw: bytes, known: tuple[str, ...] = ()) -> Fields:
+    if len(raw) > MAX_PAYLOAD_BYTES:
+        raise ReportRefused("the report is too large")
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise ReportRefused("the report is not a JSON object") from None
+    if not isinstance(data, dict):
+        raise ReportRefused("the report is not a JSON object")
+    found: dict[str, str] = {}
+    for name in ("unit", "launch", "key", "state", "note", "session"):
+        value = data.get(name, "")
+        if not isinstance(value, str) or len(value) > FIELD_CHARS:
+            raise ReportRefused("the report holds a field that is not short text")
+        found[name] = value
+    if not UNIT.match(found["unit"]):
+        raise ReportRefused("the report names no unit")
+    if not NONCE.match(found["launch"]) or not KEY.match(found["key"]):
+        raise ReportRefused("the report carries no valid launch")
+    if found["state"] not in STATES:
+        raise ReportRefused("the report names no known state")
+    if found["session"] and not SESSION_ID.match(found["session"]):
+        found["session"] = ""
+    return Fields(found["unit"], found["launch"], found["key"], found["state"], clean_note(found["note"], known), found["session"])
+
+
+class SessionReports:
+    def __init__(self, home: Path, bot: str, now: Callable[[], float]) -> None:
+        self.folder = home / FOLDER / bot
+        self.now = now
+
+    def path(self, unit: str) -> Path:
+        if not UNIT.match(unit):
+            raise ReportRefused("a unit id is lowercase letters, digits and hyphens")
+        return self.folder / f"{unit}.json"
+
+    @contextlib.contextmanager
+    def locked(self) -> Iterator[None]:
+        self.folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with (self.folder / LOCK).open("a") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            yield
+
+    def read(self, unit: str) -> Report | None:
+        return read_report(self.path(unit)) if UNIT.match(unit) else None
+
+    def write(self, report: Report) -> None:
+        target = self.path(report.unit)
+        temp = target.with_name(f".{target.name}.{os.getpid()}")
+        try:
+            with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as out:
+                out.write(json.dumps(fields_of(report), sort_keys=True))
+                out.flush()
+                os.fsync(out.fileno())
+            temp.replace(target)
+        except OSError:
+            with contextlib.suppress(OSError):
+                temp.unlink()
+            raise
+
+    def launch(self, unit: str, nonce: str) -> Report | None:
+        with self.locked():
+            before = self.read(unit)
+            now = self.now()
+            self.write(Report(unit, nonce, now, None, LAUNCHED, "", now, None, "", None, None, None))
+            return before
+
+    def restore(self, unit: str, before: Report | None) -> None:
+        with self.locked():
+            if before is None:
+                with contextlib.suppress(OSError):
+                    self.path(unit).unlink()
+            else:
+                self.write(before)
+
+    def record(self, unit: str, nonce: str, state: str, note: str, session: str = "") -> Outcome:
+        with self.locked():
+            found = self.read(unit)
+            if found is None or not hmac.compare_digest(found.nonce, nonce):
+                raise ReportRefused("the report is not for this unit's current launch")
+            now = self.now()
+            known = session or found.session
+            if state in WAKING:
+                if found.explicit_state == state and found.explicit_note == note and found.explicit_at is not None:
+                    return Outcome(state, False, True)
+                self.write(replace(found, session=known, state=state, note=note, at=now, explicit_state=state, explicit_note=note, explicit_at=now, answering=None, answered=None))
+                return Outcome(state, True, False)
+            if state == IDLE:
+                self.write(replace(found, session=known, state=IDLE, note="", at=found.at if found.state == IDLE else now))
+            else:
+                self.write(replace(found, session=known, state=WORKING, note="", at=now, explicit_state=None, explicit_note="", explicit_at=None, answering=None, answered=None))
+            return Outcome(state, False, False)
+
+    def begin_answer(self, unit: str) -> Report:
+        with self.locked():
+            found = self.read(unit)
+            if found is None or not found.asking(self.now()):
+                raise ReportRefused("this unit's session has no unanswered question")
+            self.write(replace(found, answering=self.now()))
+            return found
+
+    def end_answer(self, unit: str, nonce: str, sent: bool) -> None:
+        with self.locked():
+            found = self.read(unit)
+            if found is None or found.nonce != nonce or found.answering is None:
+                return
+            self.write(replace(found, answering=None, answered=self.now() if sent else None))
+
+    def all(self) -> list[Report]:
+        found = [read_report(path) for path in sorted(self.folder.glob("*.json"))] if self.folder.is_dir() else []
+        return [report for report in found if report is not None]
+
+    def prune(self, keep: Collection[str]) -> list[str]:
+        removed: list[str] = []
+        if not self.folder.is_dir():
+            return removed
+        with self.locked():
+            now = self.now()
+            for path in sorted(self.folder.glob("*.json")):
+                report = read_report(path)
+                if report is None or path.name.startswith(".") or (report.unit not in keep or now - max(report.at, report.launched) >= KEEP_SECONDS):
+                    with contextlib.suppress(OSError):
+                        path.unlink()
+                    removed.append(path.stem)
+        return removed
+
+
+def crossings(reports: list[Report], now: float) -> dict[str, str]:
+    found: dict[str, str] = {}
+    for report in reports:
+        effective = report.effective
+        if effective is None:
+            if now - report.launched >= NEVER_STARTED_SECONDS:
+                found[f"{report.unit}|{report.nonce}|never"] = report.unit
+        elif effective[0] == IDLE:
+            found.update({f"{report.unit}|{report.nonce}|idle|{int(effective[2])}|{limit}": report.unit for limit in IDLE_THRESHOLDS if now - effective[2] >= limit})
+    return found

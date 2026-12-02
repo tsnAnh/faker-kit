@@ -53,10 +53,19 @@ from pathlib import Path
 
 path, installer = Path(sys.argv[1]), sys.argv[2]
 settings = json.loads(path.read_text().strip() or "{}") if path.exists() else {}
-groups = settings.setdefault("hooks", {}).setdefault("SessionStart", [])
-command = f"bash {shlex.quote(installer)}"
-if not any(hook.get("command") == command for group in groups for hook in group.get("hooks", [])):
-    groups.append({"hooks": [{"type": "command", "command": command, "timeout": 120}]})
+report_hook = "$HOME/.cache/faker-kit/plugins/trust-ladder/hooks/session-report-hook.mjs"
+wanted = {
+    "SessionStart": (f"bash {shlex.quote(installer)}", 120),
+    "UserPromptSubmit": (f'f="{report_hook}"; [ -f "$f" ] && node "$f" user-prompt-submit; exit 0', 5),
+    "Stop": (f'f="{report_hook}"; [ -f "$f" ] && node "$f" stop; exit 0', 5),
+}
+changed = False
+for event, (command, timeout) in wanted.items():
+    groups = settings.setdefault("hooks", {}).setdefault(event, [])
+    if not any(hook.get("command") == command for group in groups for hook in group.get("hooks", [])):
+        groups.append({"hooks": [{"type": "command", "command": command, "timeout": timeout}]})
+        changed = True
+if changed:
     pending = path.with_name(path.name + ".pending")
     pending.write_text(json.dumps(settings, indent=2) + "\n")
     os.replace(pending, path)

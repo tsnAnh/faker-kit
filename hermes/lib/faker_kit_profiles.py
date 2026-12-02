@@ -18,7 +18,7 @@ from faker_kit_cron_list import cron_copies, cron_jobs
 from faker_kit_env import CLAUDE_CONFIG_DIR, parse_env_file, set_env
 from faker_kit_gh import Refused
 from faker_kit_incidents import redact
-from faker_kit_machine import SUBSCRIPTION_PROVIDER
+from faker_kit_machine import SESSION_SCRIPT, SUBSCRIPTION_PROVIDER
 from install_config import KIT_GATE_SCRIPT, InstallError, UnknownKey, apply_profile, config_set, cron_spec, hermes, mapping, profile_home, value_at
 
 PLUGIN = "faker_kit_guard"
@@ -37,6 +37,7 @@ PLUGIN_CLAUDE_DIR_ENV = "CLAUDE_SUBSCRIPTION_DIRECTSDK_CONFIG_DIR"
 KIT_OWNED_MARK = "\nKIT_OWNED = True\n"
 NO_AGENT_MODE = "no-agent"
 GATE_LIBRARIES = (("cron/scripts", "faker_kit_gate.py"), ("cron/scripts", "faker_kit_gate_news.py"), ("lib", "faker_kit_cron_list.py"))
+ROUTE_SCRIPTS = {"project-jobs.md": (SESSION_SCRIPT,)}
 RETIRED_JOBS = {"project-jobs.md": ("faker-kit-issues", "faker-kit-security", "faker-kit-incidents")}
 JOBS_PAUSED_REASON = "Awaiting the bot's GitHub login"
 SCHEDULE_FIELDS = {"faker-kit-babysit": "heartbeat_every"}
@@ -265,6 +266,7 @@ class Profiles:
         existing, duplicates = self.keep_one(bot, self.by_kit_name(cron_copies(hermes("-p", bot, "cron", "list", "--all")), jobs), {job["name"] for job in jobs}, records)
         scripts = {job["name"]: self.job_script(bot, self.pkg / "cron" / "scripts" / job["script"]) for job in jobs if job["script"]}
         libraries = [self.job_script(bot, self.pkg / folder / name) for folder, name in GATE_LIBRARIES] if scripts else []
+        libraries += [self.job_script(bot, self.pkg / "cron" / "scripts" / name) for name in ROUTE_SCRIPTS.get(spec, ())]
         digests = {}
         created = []
         edited = False
