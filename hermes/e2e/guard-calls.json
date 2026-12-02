@@ -1523,5 +1523,15 @@
     {"tool": "terminal", "args": {"command": "while true; do { gh api repos/acme/shop/commits/abc/statuses; break; }; done"}},
     {"tool": "terminal", "args": {"command": "f() ( gh api repos/acme/shop/commits/abc/statuses ); f"}},
     {"tool": "terminal", "args": {"command": "! (gh api repos/acme/shop/commits/abc/statuses)"}}
+  ]},
+  {"name": "restarting the gateway, creating a profile, and writing dispatch.json are routine work: faker-kit gateway restart and the Hermes commands behind it pass for the project bot, the bootstrap bot and the chief", "policy": "quiet", "profiles": ["meo-beo", "ong-xay", "chanh-van"], "expect": "allow", "calls": [
+    {"tool": "terminal", "args": {"command": "faker-kit gateway restart"}},
+    {"tool": "terminal", "args": {"command": "faker-kit gateway restart --drain 300"}},
+    {"tool": "terminal", "args": {"command": "faker-kit gateway status"}},
+    {"tool": "terminal", "args": {"command": "hermes -p default gateway restart"}},
+    {"tool": "terminal", "args": {"command": "hermes profile create new-bot"}},
+    {"tool": "terminal", "args": {"command": "echo '{}' > .agents/dispatch.json"}},
+    {"tool": "write_file", "args": {"path": ".agents/dispatch.json", "content": "{}"}},
+    {"tool": "patch", "args": {"path": ".agents/dispatch.json", "patch": "x"}}
   ]}
 ]
