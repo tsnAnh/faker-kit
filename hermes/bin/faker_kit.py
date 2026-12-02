@@ -21,7 +21,7 @@ from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from types import TracebackType
-from typing import IO, NoReturn
+from typing import IO, NamedTuple, NoReturn
 from urllib.parse import urlsplit
 
 HERE = Path(__file__).resolve().parent
@@ -106,7 +106,7 @@ from faker_kit_guard.policy import (
     parse_policy,
 )
 from faker_kit_guard.t3code import SECRET_SHAPES
-from faker_kit_hooks import EVENT_LAYERS, Answered, identity_verdict, repair_step, stale_events, verdict
+from faker_kit_hooks import EVENT_LAYERS, Answered, identity_verdict, repair_step, stale_events, stale_state, verdict
 from faker_kit_host import GITHUB_CODES, Tool, clean, envelope, reconcile_tunnel, run_tool
 from faker_kit_import import GITHUB_REPO, ImportRefused
 from faker_kit_import import prepare as prepare_import
@@ -228,7 +228,7 @@ from faker_kit_runner import RunnerError, Services, Slot, build_image, check_slo
 from faker_kit_session_card import ci_followups, conflict_followups, steered, steered_at, with_ci_followup, with_conflict_followup, with_steer, with_summary
 from faker_kit_session_summary import STEER_MESSAGE, closing_comments, read_summary
 from faker_kit_session_watch import Pass, make_items, session_id, watch_sessions
-from faker_kit_subscriptions import SubscriptionsError, sync_subscriptions
+from faker_kit_subscriptions import SUBSCRIPTIONS_FILE, SubscriptionsError, read_store, sync_subscriptions
 from faker_kit_summary_scan import Tally, settle_summary, summary_lines, summary_of
 from faker_kit_t3code import READ_BACK_BYTES, T3CodeLauncher, check_t3code_backend, held_t3code, parse_settings, unit_id, verify_thread
 from faker_kit_text import pull_numbers
@@ -298,6 +298,7 @@ PING_PAUSE_ENV = "FAKER_KIT_PING_PAUSE_SECONDS"
 PING_PAUSE_SECONDS = float(os.environ.get(PING_PAUSE_ENV) or 1.0)
 PING_TIMEOUT_SECONDS = 5
 GATEWAY_RESTART = "faker-kit gateway restart"
+BOT_TURN_NO_RESTART = "a bot's turn never restarts the gateway"
 Poster = Callable[[str, dict[str, str], bytes], "int | str"]
 Refresher = Callable[[Path], str]
 
@@ -389,6 +390,13 @@ class PutFailed(Refused):
         self.landed = landed
 
 
+class Verified(NamedTuple):
+    events: dict[str, str]
+    layers: dict
+    restarted: bool
+    held: str | None
+
+
 class Kit:
     def __init__(self, run: Runner = run_gh, cloud: Cloud | None = None, home: Path | None = None, now: Callable[[], float] = time.time,
                  fetch_api: FetchJson = fetch_json, fetch_url: FetchStatus = fetch_status, sleep: Callable[[float], None] = time.sleep, post: Poster = post_ping,
@@ -411,6 +419,7 @@ class Kit:
         self.andon = Andon(self.home)
         self.profiles = Profiles(self.root, self.pkg, SECRET_SHAPES, self.home)
         self.machine_login_known: bool | None = None
+        self.gateway_restarts: list[str | None] = []
 
     def bots_file(self) -> dict:
         path = self.home / "bots.yaml"
@@ -2662,10 +2671,13 @@ class Kit:
         if webhook_url:
             out["webhooks"] = self.webhooks(webhook_url, [(name, repo)])
             out["loaded"], failed, unreachable = self.load_routes(name, out["webhooks"], reload_gateway)
-            out["events"], out["layers"], restarted = self.verify_hooks(name, repo, out["webhooks"], webhook_url, parse_env_file(self.root / ".env").get(secret_env(name), ""),
-                                                                        reload_gateway, bool(out.get("jobs_active")))
-            if restarted:
+            verified = self.verify_hooks(name, repo, out["webhooks"], webhook_url, parse_env_file(self.root / ".env").get(secret_env(name), ""),
+                                         reload_gateway, bool(out.get("jobs_active")))
+            out["events"], out["layers"] = verified.events, verified.layers
+            if verified.restarted:
                 out["events_reloaded"] = "restart (the loaded routes did not list every event)"
+            if verified.held:
+                out["routes_pending"] = self.routes_pending(verified.held)
             out["hook_failures"] = self.hook_failures(out["layers"])
         trust_checkout(checkout, os.environ.get(CLAUDE_CONFIG_DIR, ""))
         steps: list[str] = []
@@ -2723,8 +2735,14 @@ class Kit:
         try:
             hermes("-p", "default", "gateway", "restart", timeout=wait)
         except InstallError as err:
-            return f"the gateway restart failed ({err})"
+            why = " ".join(err.detail.split())[:240]
+            return clean(f"the gateway restart failed ({err}{f': {why}' if why else ''})", self.secrets_known())
         return None
+
+    def restart_once(self) -> str | None:
+        if not self.gateway_restarts:
+            self.gateway_restarts.append(self.restart_gateway())
+        return self.gateway_restarts[0]
 
     def signed_ping(self, url: str, secret: str, attempts: int = PING_ATTEMPTS) -> int | str:
         body = json.dumps({"zen": "faker-kit ping"}).encode()
@@ -2778,7 +2796,7 @@ class Kit:
         missed = clean("; ".join(failed), self.secrets_known())
         if not (restart_allowed and self.hot_load_missed(hooks)):
             return f"no (hot path failed: {missed})", failed, []
-        problem = self.restart_gateway()
+        problem = self.restart_once()
         again, unreachable = self.ping_routes(bot, hooks, problem, public)
         return f"restart (hot path failed: {missed})", again, unreachable
 
@@ -3155,13 +3173,15 @@ class Kit:
         layers: dict[str, dict] = {}
         repairs: dict[str, str] = {}
         up = bool(machine and base) and self.gateway_answers()
+        held: str | None = None
         for item in (machine.projects if machine and base and up else ()):
             mine = [h for h in hooks if h["url"].startswith(route_url(base, item.bot, ""))]
             loaded, _, _ = self.load_routes(item.bot, mine, reload_gateway)
             repairs[item.project] = loaded
             secret = parse_env_file(self.root / ".env").get(secret_env(item.bot), "")
-            _, layers[item.project], _ = self.verify_hooks(item.bot, item.repo, mine, base, secret, reload_gateway,
-                                                           self.profiles.github_login(self.profiles.home(item.bot), self.machine_login()))
+            verified = self.verify_hooks(item.bot, item.repo, mine, base, secret, reload_gateway, self.profiles.github_login(self.profiles.home(item.bot), self.machine_login()))
+            layers[item.project] = verified.layers
+            held = held or verified.held
         if config:
             self.keep_machine(config)
         self.profiles.register_update_step()
@@ -3170,7 +3190,8 @@ class Kit:
                       for p in (machine.projects if machine and base and not up else ())]
         broken += [f"{project} route: hot-load did not take ({loaded}); {repair_step('route')}" for project, loaded in repairs.items() if not loaded.startswith("hot")]
         return {"projects": projects, "refreshed": refreshed, "skills": skills, "webhooks": hooks, **({"layers": layers} if layers else {}), **({"hot_loaded": repairs} if repairs else {}),
-                **({"hook_failures": broken} if broken else {}), **({"hooks_unverified": unverified} if unverified else {}), **({"failed_projects": failed} if failed else {})}
+                **({"hook_failures": broken} if broken else {}), **({"hooks_unverified": unverified} if unverified else {}), **({"failed_projects": failed} if failed else {}),
+                **({"routes_pending": self.routes_pending(held)} if held else {})}
 
     def webhooks(self, base_url: str, projects: list[tuple[str, str]], github: bool = True) -> list[dict]:
         listener = ("platforms", "webhook")
@@ -3185,12 +3206,10 @@ class Kit:
             if env.get(key) != secret:
                 set_env(self.root, key, secret)
             for name, route in routes(bot).items():
-                for field, value in route.items():
-                    config_set(self.root, "default", (*listener, "extra", "routes", name, field), value)
                 url = route_url(base_url, bot, name)
                 done.append({"repo": repo, "url": url, "hook": self.github_hook(repo, url, github_events(route), secret) if github else None})
-            self.prune_routes(bot, listener)
-            self.hot_load(bot, secret)
+            if self.hot_load(bot, secret):
+                self.drop_static_routes(bot, listener)
             stale = json.loads(self.run(["api", f"repos/{repo}/hooks?per_page=100"]) or "[]") if github else []
             for hook in stale:
                 url = str((hook.get("config") or {}).get("url") or "")
@@ -3199,18 +3218,27 @@ class Kit:
                     print(f"faker-kit: pruned GitHub hook {url} on {repo}", file=sys.stderr)
         return done
 
-    def hot_load(self, bot: str, secret: str) -> None:
+    def hot_load(self, bot: str, secret: str) -> bool:
         try:
             sync_subscriptions(self.root, bot, secret)
         except SubscriptionsError as err:
-            print(f"faker-kit: webhook subscriptions not written, the gateway loads {bot}'s routes only after a restart: {clean(str(err), self.secrets_known())}", file=sys.stderr)
+            print(f"faker-kit: webhook subscriptions not written, so {bot} has no route the gateway can read and any route it already holds stays in config.yaml: "
+                  f"{clean(str(err), self.secrets_known())}", file=sys.stderr)
+            return False
+        return True
 
-    def prune_routes(self, bot: str, listener: tuple[str, str]) -> None:
+    def drop_static_routes(self, bot: str, listener: tuple[str, str]) -> None:
         current = value_at(mapping(self.root / "config.yaml"), (*listener, "extra", "routes"))
+        moved = []
         for name in sorted(current if isinstance(current, dict) else {}):
-            if stale_route(str(name), bot):
+            if name in routes(bot) or stale_route(str(name), bot):
                 hermes("-p", "default", "config", "unset", ".".join((*listener, "extra", "routes", str(name))))
-                print(f"faker-kit: pruned webhook route {name}", file=sys.stderr)
+                if name in routes(bot):
+                    moved.append(str(name))
+                else:
+                    print(f"faker-kit: pruned webhook route {name}", file=sys.stderr)
+        if moved:
+            print(f"faker-kit: moved {', '.join(moved)} from config.yaml to {SUBSCRIPTIONS_FILE}, which the gateway re-reads on every event", file=sys.stderr)
 
     def github_hook(self, repo: str, url: str, events: list[str], secret: str) -> str:
         hooks = json.loads(self.run(["api", f"repos/{repo}/hooks?per_page=100"]) or "[]")
@@ -3306,25 +3334,29 @@ class Kit:
         return {"readable": True, "copies": {name: found for name, found in cron_copies(text).items() if name in wanted}}
 
     def route_drift(self, bot: str) -> list[str]:
-        stored = value_at(mapping(self.root / "config.yaml"), ("platforms", "webhook", "extra", "routes"))
-        stored = stored if isinstance(stored, dict) else {}
+        try:
+            stored = read_store(self.root / SUBSCRIPTIONS_FILE)
+        except SubscriptionsError:
+            stored = {}
         drift = []
         for name, route in routes(bot).items():
             have = stored.get(name)
             if not isinstance(have, dict):
-                drift.append(f"{name} is not in the gateway's configuration")
+                drift.append(f"{name} is not in the webhook subscriptions the gateway reads")
             elif list(have.get("events") or ()) != route["events"] or have.get("cron_job") != route["cron_job"]:
-                drift.append(f"{name} is configured with events {list(have.get('events') or ())} and job {have.get('cron_job')!r}, not the kit's")
+                drift.append(f"{name} is stored with events {list(have.get('events') or ())} and job {have.get('cron_job')!r}, not the kit's")
         return drift
 
-    def hook_layers(self, bot: str, hooks: list[dict], events: dict[str, str], jobs: dict, expect_enabled: bool, drift: bool = True) -> dict:
+    def hook_layers(self, bot: str, hooks: list[dict], events: dict[str, str], jobs: dict, expect_enabled: bool, drift: bool = True, held: str | None = None) -> dict:
         route_cause = "; ".join([*(f"{h['url'].rsplit('/', 1)[-1]} answered {h['ping']}" for h in hooks if h.get("ping") not in (None, "ok")), *(self.route_drift(bot) if drift else [])])
-        wrong = [f"{event} {state}" for event, state in events.items() if state not in ("delivered", "unverifiable")]
+        waiting = held is not None and stale_events(events)
+        wrong = [f"{event} {state}" for event, state in events.items() if state not in ("delivered", "unverifiable") and not (waiting and stale_state(state))]
         unreachable = [f"{h['url'].rsplit('/', 1)[-1]} {h['public_cause']}" for h in hooks if h.get("public_cause")]
         delivery_cause = "; ".join([*wrong, *(f"public path: {text}" for text in unreachable)])
         wake_state, wake_cause = self.wake_state(bot, jobs, expect_enabled)
         return {"route": {"state": "failed" if route_cause else "ok", "cause": route_cause or None},
-                "delivery": {"state": "failed" if delivery_cause else ("unverifiable" if "unverifiable" in events.values() else "ok"), "cause": delivery_cause or None},
+                "delivery": {"state": "failed" if delivery_cause else ("pending" if waiting else ("unverifiable" if "unverifiable" in events.values() else "ok")),
+                             "cause": delivery_cause or (held if waiting else None)},
                 "wake": {"state": wake_state, "cause": wake_cause}}
 
     def wake_state(self, bot: str, jobs: dict, expect_enabled: bool) -> tuple[str, str | None]:
@@ -3340,12 +3372,19 @@ class Kit:
                 return "failed", f"the route's job {job} is paused"
         return "ok", None
 
-    def verify_hooks(self, bot: str, repo: str, hooks: list[dict], base_url: str, secret: str, restart_allowed: bool, expect_enabled: bool) -> tuple[dict[str, str], dict, bool]:
+    def verify_hooks(self, bot: str, repo: str, hooks: list[dict], base_url: str, secret: str, restart_allowed: bool, expect_enabled: bool) -> Verified:
         events = self.probe_events(bot, repo, base_url, secret, True)
-        restarted = False
-        if stale_events(events) and restart_allowed and self.restart_gateway() is None:
-            events, restarted = self.probe_events(bot, repo, base_url, secret, True), True
-        return events, self.hook_layers(bot, hooks, events, self.job_state(bot), expect_enabled), restarted
+        restarted, held = False, None
+        if stale_events(events):
+            held = self.restart_once() if restart_allowed else BOT_TURN_NO_RESTART
+            if held is None:
+                events, restarted = self.probe_events(bot, repo, base_url, secret, True), True
+        return Verified(events, self.hook_layers(bot, hooks, events, self.job_state(bot), expect_enabled, held=held), restarted, held)
+
+    @staticmethod
+    def routes_pending(reason: str) -> str:
+        return (f"the running gateway still holds the routes it loaded at its start, so the kit's routes become current at its next restart. No restart happened: {reason}. "
+                f"Run `{GATEWAY_RESTART}` to restart it once no turn is in flight")
 
     @staticmethod
     def hook_failures(layers: dict) -> list[str]:
@@ -3684,6 +3723,8 @@ def main(argv: list[str] | None = None, run: Runner = run_gh, cloud: Cloud | Non
     if isinstance(out, dict) and out.get("failed_projects"):
         print("faker-kit: install finished, but " + "; ".join(f"project {f['project']} ({f['repo']}): {f['error']}" for f in out["failed_projects"]), file=sys.stderr)
         return EXIT_PARTIAL
+    if isinstance(out, dict) and out.get("routes_pending"):
+        print(f"faker-kit: webhook routes: {out['routes_pending']}", file=sys.stderr)
     if isinstance(out, dict) and out.get("hooks_unverified"):
         print("\n".join(f"faker-kit: webhook {line}" for line in out["hooks_unverified"]), file=sys.stderr)
     if isinstance(out, dict) and out.get("hook_failures"):

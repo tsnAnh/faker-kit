@@ -9,7 +9,7 @@ NOT_LISTED = "the loaded route does not list"
 NOT_FILTERED = "the loaded route has no probe filter, so the probe started a run"
 NOT_CURRENT = "the loaded route is not the kit's current definition, so no probe was sent"
 EVENT_LAYERS = ("github", "gateway", "public")
-RESTART_STEP = "the owner runs `hermes -p default gateway restart`, then `faker-kit refresh`"
+RESTART_STEP = "the owner runs `faker-kit gateway restart`, then `faker-kit refresh`"
 
 
 class Answered(int):
@@ -59,8 +59,12 @@ def identity_verdict(answer: int | str, event: str) -> Verdict:
     return Verdict(False, NOT_CURRENT) if judged.why.startswith(NOT_LISTED) else judged
 
 
+def stale_state(state: str) -> bool:
+    return state.startswith((f"ignored: {NOT_LISTED}", f"ignored: {NOT_FILTERED}", f"ignored: {NOT_CURRENT}"))
+
+
 def stale_events(events: dict[str, str]) -> bool:
-    return any(state.startswith((f"ignored: {NOT_LISTED}", f"ignored: {NOT_FILTERED}", f"ignored: {NOT_CURRENT}")) for state in events.values())
+    return any(stale_state(state) for state in events.values())
 
 
 def repair_step(line: str) -> str:
