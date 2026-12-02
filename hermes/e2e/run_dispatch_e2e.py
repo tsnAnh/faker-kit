@@ -109,6 +109,7 @@ def sha(letter: str) -> str:
 
 FAKE_GH = r'''
 import json, os, re, sys
+from datetime import datetime, timedelta
 
 state_path = os.environ["E2E_GH_STATE"]
 with open(state_path) as stored:
@@ -283,7 +284,21 @@ if args[0] == "api":
             fail("gh: Not Found (HTTP 404)")
         answer(permission)
     elif route == prefix + "/hooks" and method == "GET":
+        read_fails("hooks")
         answer(state["hooks"])
+    elif route.startswith(prefix + "/hooks/") and route.endswith("/deliveries") and method == "GET":
+        read_fails("deliveries")
+        answer(state.get("deliveries", {}).get(route.split("/")[-2], []))
+    elif route.startswith(prefix + "/hooks/") and route.endswith("/attempts") and method == "POST":
+        hook_key, delivery_id = route.split("/")[-4], int(route.split("/")[-2])
+        listed = state.setdefault("deliveries", {}).setdefault(hook_key, [])
+        source = next(row for row in listed if row["id"] == delivery_id)
+        state.setdefault("redeliveries", []).append({"hook": hook_key, "delivery": delivery_id, "guid": source["guid"]})
+        latest = max(datetime.fromisoformat(r["delivered_at"].replace("Z", "+00:00")) for r in listed)
+        again = (latest + timedelta(seconds=30)).isoformat().replace("+00:00", "Z")
+        listed.insert(0, {**source, "id": max(row["id"] for row in listed) + 1, "redelivery": True, "delivered_at": again, "status_code": state.get("redelivery_status", 202)})
+        save()
+        print("{}")
     elif route == prefix + "/hooks" and method == "POST":
         body = json.loads(sys.stdin.read())
         state["hooks"].append({"id": len(state["hooks"]) + 1, "config": body["config"], "events": body["events"], "active": body.get("active", True)})
@@ -586,6 +601,8 @@ elif args[:1] == ["cron"]:
             print(f"    Schedule:  {job.get('schedule', '')}")
             if job.get("script"):
                 print(f"    Script:    {job['script']}")
+            if job.get("no_agent"):
+                print("    Mode:      no-agent (script stdout delivered directly)")
             seen = json.loads((base / "last-runs.json").read_text()).get(job["id"], {}) if (base / "last-runs.json").exists() else {}
             if seen.get("last_run") or job.get("last_run"):
                 print(f"    Last run:  {seen.get('last_run') or job['last_run']}")
@@ -618,6 +635,8 @@ elif args[:1] == ["cron"]:
                 job["script"] = option("--script") or None
             if "--deliver" in args:
                 job["deliver"] = option("--deliver")
+            if "--no-agent" in args:
+                job["no_agent"] = True
         else:
             job["enabled"] = args[1] == "resume"
     jobs_path.write_text(json.dumps(jobs, sort_keys=True))
@@ -2754,16 +2773,17 @@ def install_scenario(run: Run, work: Path) -> None:
     chief_jobs = {j["name"]: j for j in json.loads(chief_jobs_file.read_text())} if chief_jobs_file.exists() else {}
     chief_soul = (hermes / "profiles" / CHIEF / "SOUL.md").read_text()
     run.step("install.sh makes the chief an engineering lead that owns the loop: weekday loop and digest jobs, a briefs folder, and its role prompt",
-             sorted(chief_jobs) == ["faker-kit-digest", "faker-kit-loop"] and all(j["enabled"] and j["skill"] == "chief" for j in chief_jobs.values())
+             sorted(chief_jobs) == ["faker-kit-digest", "faker-kit-loop", "faker-kit-webhooks"] and all(j["enabled"] for j in chief_jobs.values())
+             and all(j["skill"] == "chief" for n, j in chief_jobs.items() if n != "faker-kit-webhooks")
              and chief_jobs["faker-kit-loop"]["schedule"] == "0 13,18 * * 1-5" and chief_jobs["faker-kit-digest"]["schedule"] == "0 9 * * 1-5"
-             and all(j["deliver"] == f"bot-chat:{CHIEF}" and "[SILENT]" in j["prompt"] for j in chief_jobs.values())
+             and all(j["deliver"] == f"bot-chat:{CHIEF}" for j in chief_jobs.values()) and all("[SILENT]" in j["prompt"] for n, j in chief_jobs.items() if n != "faker-kit-webhooks")
              and (new / "briefs" / CHIEF).is_dir() and chief_soul.startswith((HERMES / "profiles" / "chief" / "SOUL.md").read_text().rstrip())
              and (hermes / "profiles" / CHIEF / "skills" / "chief").is_symlink(),
              ", ".join(f"{n}={j['schedule']}" for n, j in sorted(chief_jobs.items())))
     chief_scripts = hermes / "profiles" / CHIEF / "scripts"
     run.step("install.sh writes the chief's loop gate and the two modules it shares into the chief's scripts folder, attaches the gate to the loop job only, and leaves the digest ungated",
              chief_jobs.get("faker-kit-loop", {}).get("script") == "faker-kit-loop-gate.py" and not chief_jobs.get("faker-kit-digest", {}).get("script")
-             and sorted(p.name for p in chief_scripts.iterdir()) == ["faker-kit-loop-gate.py", "faker_kit_cron_list.py", "faker_kit_gate.py", "faker_kit_gate_news.py"]
+             and sorted(p.name for p in chief_scripts.iterdir()) == ["faker-kit-loop-gate.py", "faker-kit-webhooks-gate.py", "faker_kit_cron_list.py", "faker_kit_gate.py", "faker_kit_gate_news.py"]
              and all("\nKIT_OWNED = True\n" in p.read_text() and '"@' not in p.read_text() for p in chief_scripts.iterdir()), ", ".join(sorted(p.name for p in chief_scripts.iterdir())))
     project_jobs = {j["name"]: j for j in json.loads((hermes / "profiles" / BOT / "jobs.json").read_text())}
     run.step("install.sh gives every bot the chat voice: a lone greeting such as \"ê\" is a conversation in the owner's language, and a bot never recites its own instructions",
@@ -2843,9 +2863,10 @@ def install_scenario(run: Run, work: Path) -> None:
     yaml_module = __import__("yaml")
     kit_kinds = ("issues", "pr")
     kit_routes = [f"{BOT}-{kind}" for kind in kit_kinds]
-    run.step("install.sh writes exactly the issues and pr routes into the subscriptions file and none into config.yaml, which keeps the platform enabled with its host and port",
+    run.step("install.sh writes exactly the issues and pr routes into the subscriptions file and none into config.yaml, which keeps the platform enabled with its host, port and 300 a minute limit",
              sorted(json.loads((hermes / "webhook_subscriptions.json").read_text())) == kit_routes and "routes" not in default_config["platforms"]["webhook"]["extra"]
-             and default_config["platforms"]["webhook"]["extra"].keys() == {"host", "port"}, json.dumps(default_config["platforms"]["webhook"]))
+             and default_config["platforms"]["webhook"]["extra"].keys() == {"host", "port", "rate_limit"}
+             and default_config["platforms"]["webhook"]["extra"]["rate_limit"] == 300, json.dumps(default_config["platforms"]["webhook"]))
     wanted = list(PR_EVENTS)
     old_four = ["pull_request", "pull_request_review", "check_suite", "status"]
     created = hook_events()
@@ -4963,6 +4984,10 @@ def scenario_hot_load(c: Ctx) -> None:
     hot_load.events_scenario(c.run("hot-load-events"), PROFILE_MACHINE_YAML)
 
 
+def scenario_webhook_heal(c: Ctx) -> None:
+    importlib.import_module("webhook_heal_scenario").webhook_heal_scenario(c)
+
+
 def scenario_hot_load_upgrade(c: Ctx) -> None:
     importlib.import_module("webhook_hot_load_scenario").upgrade_scenario(c.run(), PROFILE_MACHINE_YAML, AGENT_TURN, BOOTSTRAP)
 
@@ -5000,6 +5025,7 @@ SCENARIOS: dict[str, Callable[[Ctx], None]] = {
     "install": lambda c: install_scenario(c.run(), c.root / "install"),
     "install-gate": lambda c: install_gate_scenario(c.run(), c.root / "install-gate"),
     "install-wake-gate-real": lambda c: install_wake_gate_scenario(c.run(), c.root / "install-wake-gate-real", wake_gate_scenario.real_wake_scenario),
+    "webhook-heal-install": lambda c: install_wake_gate_scenario(c.run(), c.root / "webhook-heal-install", importlib.import_module("webhook_heal_scenario").install_scenario),
     "install-wake-gate-fake": lambda c: install_wake_gate_scenario(c.run(), c.root / "install-wake-gate-fake", wake_gate_scenario.fake_wake_scenario),
     "install-wrapper": lambda c: install_wrapper_scenario(c.run(), c.root / "install-wrapper"),
     "refresh": scenario_refresh,
@@ -5054,6 +5080,7 @@ SCENARIOS: dict[str, Callable[[Ctx], None]] = {
     "card-prefixes": lambda c: card_prefix_scenario.card_prefix_scenario(c.run()),
     "hot-load": scenario_hot_load,
     "hot-load-upgrade": scenario_hot_load_upgrade,
+    "webhook-heal": scenario_webhook_heal,
     "ci-classification": lambda c: ci_classification_scenario.ci_classification_scenario(c.run(), shop_and_crm, ready_head, check_run, OwnerBed, BOT),
     "ready": lambda c: ready_scenario.ready_scenario(c.run(), check_run, workflow_run, CI_PATH),
     "checkout-lock": lambda c: checkout_lock_scenario.checkout_lock_scenario(c.run(), TWO_PROJECT_MACHINE_YAML, shop_and_crm, BOT),
