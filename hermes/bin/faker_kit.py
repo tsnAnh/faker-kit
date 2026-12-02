@@ -117,7 +117,7 @@ from faker_kit_issues import LABELS, IssueStore, Reports
 from faker_kit_item_scan import Scan, find_item, item_listing, run_scan
 from faker_kit_items import OWNER_QUESTION, SOURCE_SUMMARY, blocking, quoted, with_close
 from faker_kit_kanban import CLAIM_TTL, EXTERNAL, Card, Kanban, KanbanError, KanbanRunner, cutover, hermes_runner
-from faker_kit_landing import REJECTED, VERIFICATION_LIMIT, Land, ReviewFact, Verification, Verify, landing_verdict, refusal_text, standing_approvals
+from faker_kit_landing import APPROVED, REJECTED, VERIFICATION_LIMIT, Land, ReviewFact, Verification, Verify, landing_verdict, refusal_text, standing_approvals
 from faker_kit_landing import Facts as LandingFacts
 from faker_kit_landing import Hold as LandingHold
 from faker_kit_launch import (
@@ -251,7 +251,7 @@ from faker_kit_text import refresh as refresh_text
 from faker_kit_thread import NEEDS_DECISION, NEEDS_VERDICT, THREAD_ID, THREAD_STATES, USAGE, park, record
 from faker_kit_touches import TOUCHES_FIELD, overlap_refusal, parse_touches
 from faker_kit_units import SESSION_URL
-from faker_kit_verify import Verifier, busy_session, comment_link, read_verification, settled, steer_call, steer_message, verify_unit
+from faker_kit_verify import Verifier, busy_session, comment_link, confirmed, read_verification, settled, steer_call, steer_message, verify_unit
 from faker_kit_webhook_heal import heal as heal_webhooks
 from install_config import InstallError, config_set, hermes, mapping, value_at
 
@@ -1290,7 +1290,9 @@ class Kit:
                     items = len(blocking(kanban.cards(False), str(bot.project), card.slug))
                     reports = SessionReports(self.home, bot.name, self.now)
                     busy = busy_session(reports.read(card.slug), card.header.fields.get(NONCE_FIELD, ""), self.now())
-                    held = settled(read_verification(card.header), reports.read(verify_unit(card.slug)), self.now())
+                    held = read_verification(card.header)
+                    seen = settled(held, reports.read(verify_unit(card.slug)), self.now())
+                    held = held if seen is not None and seen.state == APPROVED else seen
             except (KanbanError, ValueError) as err:
                 problems.append(f"the unit card of #{pr}: {scrub(str(err))[:80]}")
         facts = LandingFacts(head, author, machine, pull.get("additions") if isinstance(pull.get("additions"), int) else None,
@@ -2079,6 +2081,8 @@ class Kit:
         row = {"pr": number, "unit": card.slug, "head": head[:12]}
         held = read_verification(card.header)
         now_state = settled(held, SessionReports(self.home, caller.name, self.now).read(verify_unit(card.slug)), self.now())
+        if now_state is not None and now_state != held and now_state.state == APPROVED:
+            now_state = confirmed(now_state, gh.pages(f"repos/{gh.repo}/issues/{number}/comments"), self.acting_login(caller))
         if not dry_run and now_state != held:
             self.verifier(caller, kanban).settle(card, held, now_state)
         if now_state is not None and now_state.state == REJECTED and now_state.count < VERIFICATION_LIMIT:

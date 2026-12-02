@@ -28,6 +28,7 @@ SENSITIVE_GLOBS = (
     "**/package.json", "**/pnpm-lock.yaml", "**/yarn.lock", "**/package-lock.json", "**/pyproject.toml", "**/uv.lock", "**/requirements*.txt",
     "**/Cargo.toml", "**/Cargo.lock", "**/go.mod", "**/go.sum", "**/pubspec.yaml", "**/pubspec.lock", "**/build.gradle*", "**/libs.versions.toml",
     "**/Podfile", "**/Podfile.lock", "**/Package.swift", "**/Package.resolved", "**/Gemfile", "**/Gemfile.lock",
+    "**/*guard*", "**/*guard*/**", "**/*merge*", "**/*landing*", "**/hooks/**", "scripts/ci/**", "scripts/agent-checks/**", "upstream/**",
     ".agents/**", ".claude/**", "**/AGENTS.md", "**/CLAUDE.md", "**/.env*",
 )
 SENSITIVE = tuple(re.compile(glob_regex(glob).pattern, re.IGNORECASE) for glob in SENSITIVE_GLOBS)

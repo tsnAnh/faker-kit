@@ -43,7 +43,7 @@ TITLE_CHARS = 200
 GOAL_CHARS = 1200
 ACCEPTANCE_CHARS = 1800
 WORKING_SECONDS = 2 * 3600
-COMMENT_FIRST_LINE = re.compile(r"\AVerification: (?:approved|changes needed)[ \t]*(?:\r?\n|\Z)")
+COMMENT_FIRST_LINE = re.compile(r"\AVerification: (approved|changes needed)[ \t]*(?:\r?\n|\Z)")
 PROMPT = (
     "You are the independent verifier of one pull request. Judge it and change nothing.\n\n"
     "Repository: {repo}\n"
@@ -126,6 +126,14 @@ def prompt_of(repo: str, pr: int, head: str, card: Card) -> str:
 
 def footer_of(url: str, unit: str, token: str, nonce: str, key: str) -> str:
     return FOOTER.format(command=STATUS_COMMAND.format(url=url, unit=unit, token=token, nonce=nonce, key=key))
+
+
+def confirmed(held: Verification, comments: list[dict], machine: str) -> Verification:
+    said = [found.group(1) for c in comments if (found := COMMENT_FIRST_LINE.match(str(c.get("body") or ""))) and (instant(c.get("created_at")) or 0.0) >= held.at
+            and str((c.get("user") or {}).get("login") or "").lower() == machine.lower()]
+    if not said:
+        return replace(held, state=LOST)
+    return held if set(said) == {"approved"} else replace(held, state=REJECTED)
 
 
 def comment_link(comments: list[dict], since: float) -> str | None:

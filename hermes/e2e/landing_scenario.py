@@ -190,6 +190,14 @@ def landing_scenario(run: Run, machine_yaml: str, check_run: Callable[..., dict]
     run.step("landing: a forged key, another verification's key or nonce, the unit's own id and an unknown id change nothing: the verification stays running and nothing merges",
              all(done[0] != 0 and done[1] == "" for done in forged.values()) and now_held[0] == "running" and verify_of("big-lines")[0] == "running" and merged() == [1, 2, 3, 4],
              json.dumps({k: v[2][:60] for k, v in forged.items()}))
+    def comment(number: int, first_line: str = "Verification: changes needed") -> str:
+        link = f"https://github.com/acme/shop/pull/{number}#issuecomment-{number}1"
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(run.clock + 30))
+        posted = {"user": {"login": MACHINE}, "body": f"{first_line}\n\nsrc/part0.py:3 breaks the search box", "created_at": stamp, "html_url": link}
+        run.update_gh(lambda gh: gh["pr_comments"].setdefault(str(number), []).append(posted))
+        return link
+
+    comment(5, "Verification: approved")
     approved = report(5, "done", note="ran the tests, all green")
     waking = json.loads(approved[1])["wake"] if approved[0] == 0 else None
     before = len(starts())
@@ -197,13 +205,6 @@ def landing_scenario(run: Run, machine_yaml: str, check_run: Callable[..., dict]
     run.step("landing: a done report with the verification's own nonce and key merges the exact head on the next pass, with no wake line and no new session",
              approved[0] == 0 and waking is True and merged()[-1] == 5 and run.merged()[-1]["sha"] == head_of(5) and out["lines"] == [] and len(starts()) == before and pulls()[5]["state"] == "closed"
              and verify_of("big-lines")[0] == "approved", approved[1][:200] + approved[2][:200] + json.dumps(out)[:200])
-
-    def comment(number: int, first_line: str = "Verification: changes needed") -> str:
-        link = f"https://github.com/acme/shop/pull/{number}#issuecomment-{number}1"
-        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(run.clock + 30))
-        posted = {"user": {"login": MACHINE}, "body": f"{first_line}\n\nsrc/part0.py:3 breaks the search box", "created_at": stamp, "html_url": link}
-        run.update_gh(lambda gh: gh["pr_comments"].setdefault(str(number), []).append(posted))
-        return link
 
     link6 = comment(6)
     link7 = comment(7)
@@ -296,6 +297,8 @@ def landing_scenario(run: Run, machine_yaml: str, check_run: Callable[..., dict]
     assert report(13, "done", note="fine")[0] == 0
     pr(12, "moved-other", version=1, additions=500, files=rows_of(1, patch=OTHER_PATCH))
     pr(13, "moved-same", version=1, additions=500)
+    comment(12, "Verification: approved")
+    comment(13, "Verification: approved")
     count = len(starts())
     moved = land()
     run.step("landing: an approval holds for the head it was given on: a push that changes the diff needs a new verification, a push with the same diff merges on its new exact head",
@@ -373,8 +376,22 @@ def landing_scenario(run: Run, machine_yaml: str, check_run: Callable[..., dict]
     finished = land()
     run.step("landing: once that session reports done the simple pull request merges and the big one gets its verification",
              56 in merged() and any(row["pr"] == 57 and row.get("action") == "started" for row in finished["verifying"]), json.dumps(finished)[:500])
+    comment(57, "Verification: approved")
     assert report(57, "done")[0] == 0
     assert 57 in {row["pr"] for row in land()["merged"]}
+
+    pr(58, "silent-done", additions=500)
+    pr(59, "lying-done", additions=500)
+    assert len([row for row in land()["verifying"] if row.get("action") == "started"]) == 2
+    comment(59)
+    run.update_gh(lambda gh: gh["pr_comments"]["58"].append(
+        {"user": {"login": "stranger"}, "body": "Verification: approved", "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(run.clock + 30))}))
+    assert report(58, "done")[0] == 0
+    assert report(59, "done")[0] == 0
+    unbacked = land()
+    run.step("landing: a done report approves nothing without this machine's own approved comment: with a stranger's the verification is lost, with changes needed it is rejected",
+             not {58, 59} & set(merged()) and verify_of("lying-done")[0] == "rejected" and any(row["pr"] == 58 and row.get("count") == 2 for row in unbacked["verifying"]),
+             json.dumps([verify_of("silent-done"), verify_of("lying-done")]))
 
     pr(27, "cord-simple")
     pr(28, "cord-big", additions=500)
