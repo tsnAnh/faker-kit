@@ -4020,6 +4020,15 @@ def install_skip_scenario(run: Run, work: Path) -> None:
     run.step("a job the owner paused stays paused through a refresh", not any(verb_of(call) == ("cron", "resume") for call in paused) and job_rows()["faker-kit-babysit"]["enabled"] is False,
              json.dumps(hermes_writes(paused)))
     (other.hermes / "profiles" / BOT / "jobs.json").write_text(json.dumps(rows, sort_keys=True))
+    chief_config = other.hermes / "profiles" / CHIEF / "config.yaml"
+    before_pick = chief_config.read_text()
+    picked = yaml.safe_load(before_pick)
+    picked["model"]["default"] = "claude-opus-5-5[1m]"
+    chief_config.write_text(yaml.safe_dump(picked))
+    install()
+    run.step("a refresh keeps the subscription model the owner chose for a bot the machine config names no model for",
+             config_of(CHIEF)["model"] == {"provider": SUBSCRIPTION, "default": "claude-opus-5-5[1m]"}, json.dumps(config_of(CHIEF)["model"]))
+    chief_config.write_text(before_pick)
     steady, _ = install()
     run.step("the install after that edit writes nothing again", not any(hermes_writes(steady).values()), json.dumps(hermes_writes(steady)))
 
