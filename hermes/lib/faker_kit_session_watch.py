@@ -20,6 +20,7 @@ from faker_kit_liveness import (
     TIMEBOX_SECONDS,
     UNATTRIBUTED,
     UNREADABLE,
+    launched_at,
     number,
     stamp_of,
     stamp_time,
@@ -159,7 +160,7 @@ def watch_card(p: Pass, card: Card, cards: list[Card], branches: tuple[dict, set
     elif pr is not None:
         detail = p.gh.pull(pr)
         state = "merged" if detail.get("merged_at") else str(detail.get("state") or "open")
-    elif fields.get("Backend") != "t3code" and number(fields, "Added") is not None:
+    elif fields.get("Backend") != "t3code" and launched_at(fields) is not None:
         mine, ambiguous, readable = branches
         if not readable:
             changes["Branch"] = UNREADABLE
@@ -175,7 +176,7 @@ def watch_card(p: Pass, card: Card, cards: list[Card], branches: tuple[dict, set
         done = closing_comments(basis, comments, p.login())
         said = {"text": str(done[-1].get("body") or ""), "id": done[-1].get("id")} if done else None
     steer_at = stamp_time(steered_at(card.header))
-    launched = number(fields, "Added")
+    launched = launched_at(fields)
     moved_branch = pushed is not None or bool(changes.get("Branch") and changes["Branch"] not in (UNATTRIBUTED, UNREADABLE))
     how = None
     if fields.get("Thread-state") in ENDED_THREADS:
@@ -201,8 +202,8 @@ def watch_card(p: Pass, card: Card, cards: list[Card], branches: tuple[dict, set
 
 def watch_sessions(p: Pass, cards: list[Card]) -> list[dict]:
     todo = [c for c in cards if watched(c, p.project, p.bot, p.open_pulls)]
-    waiting = {c.slug: float(number(c.header.fields, "Added") or 0) for c in todo if c.header and c.slug not in p.open_pulls and not c.header.fields.get("PRs")
-               and c.header.fields.get("Backend") != "t3code" and number(c.header.fields, "Added") is not None}
+    waiting = {c.slug: float(launched_at(c.header.fields) or 0) for c in todo if c.header and c.slug not in p.open_pulls and not c.header.fields.get("PRs")
+               and c.header.fields.get("Backend") != "t3code" and launched_at(c.header.fields) is not None}
     branches = attribute(p, waiting)
     for index, card in enumerate(todo):
         if p.spent():

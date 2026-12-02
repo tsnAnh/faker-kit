@@ -44,6 +44,11 @@ def number(fields: dict[str, str], name: str) -> float | None:
         return None
 
 
+def launched_at(fields: dict[str, str]) -> float | None:
+    started = number(fields, "Launch-at")
+    return started if started is not None else number(fields, "Added")
+
+
 def hours(seconds: float) -> str:
     return f"{max(seconds, 0) / 3600:.1f} h"
 
@@ -57,10 +62,12 @@ class Flag:
 
 
 def flag_of(fields: dict[str, str], steer_at: float | None, now: float, open_pr: bool = False) -> Flag | None:
-    launched = number(fields, "Added")
+    launched = launched_at(fields)
     if launched is None:
         return None
     pushed = number(fields, "Pushed")
+    if steer_at is not None and steer_at < launched:
+        steer_at = None
     if fields.get("Finished"):
         return Flag(FINISHED_NO_OUTPUT, now - launched, pushed, False) if fields.get("Output", "").startswith(FACTS + NO_OUTPUT) else None
     if open_pr and pushed is None:
@@ -76,7 +83,7 @@ def flag_of(fields: dict[str, str], steer_at: float | None, now: float, open_pr:
         return None
     if steer_at is not None and now - steer_at >= STEER_WINDOW_SECONDS and (pushed is None or pushed <= steer_at):
         cls = REPLACE
-    return Flag(cls, age, pushed, now - (pushed or launched) >= STUCK_LONG_SECONDS)
+    return Flag(cls, age, pushed, now - max(pushed or launched, launched) >= STUCK_LONG_SECONDS)
 
 
 def fix_text(flag: Flag, unit: str, session: str, steered: bool, has_pr: bool = False) -> str:
