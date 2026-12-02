@@ -150,6 +150,21 @@ def session_scenario(run: Run) -> None:
     run.step("session summary: no run above changed GitHub or ran claude, other than the one steer",
              len(writes(run)) == written and claude_calls(run) == steered_before + 1, "\n".join(writes(run))[:200])
 
+    for unit in ("archived-unit", "text-unit", "broken-unit"):
+        assert project("loop", "unit", unit, "--title", "Visitors see the fixture change")[0] == 0
+    format_before = claude_calls(run)
+    text_steer = json_of(project("session", "steer", "text-unit", "--session", "session_01E2Etext"))
+    archived = project("session", "steer", "archived-unit", "--session", "session_01E2Earchived")
+    broken = project("session", "steer", "broken-unit", "--session", "session_01E2Efail")
+    sent_now = [json.loads(line) for line in run.claude_log.read_text().splitlines()[format_before:]]
+    run.step("session steer: claude is asked for JSON (--output-format json), so a refusal names its reason and the card is only marked when the message was delivered",
+             sent_now and all(call["format"] == "json" for call in sent_now) and text_steer["steered"] is True and "session_01E2Etext" in card("text-unit"),
+             json.dumps(sent_now)[:300])
+    run.step("session steer: a claude that answers `Sent to cloud session.` as text with exit 0 counts as delivered once, and a session that never answers is refused with the card unchanged",
+             "Session steer:" in card("text-unit") and broken[0] == 1 and "exit 1" in broken[2] and "Session steer:" not in card("broken-unit"), broken[2].strip())
+    run.step("session steer: an archived session is refused with the reason claude gave (archived) and the card is unchanged",
+             archived[0] == 1 and "archived and cannot accept new messages" in archived[2] and "Session steer:" not in card("archived-unit"), archived[2].strip())
+
     def sessions(unit: str) -> list[str]:
         return next(row for row in json_of(project("loop", "show"))["units"] if row["unit"] == unit)["sessions"]
 

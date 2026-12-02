@@ -144,8 +144,18 @@ class Block:
 Verdict = Merge | Wait | Block
 
 
-def from_fork(pull: dict, repo: str) -> bool:
-    return str(((pull.get("head") or {}).get("repo") or {}).get("full_name") or "").lower() != repo.lower()
+def base_repo_name(pull: dict) -> str:
+    return str(((pull.get("base") or {}).get("repo") or {}).get("full_name") or "")
+
+
+def from_fork(pull: dict) -> bool:
+    head, base = (pull.get("head") or {}).get("repo"), (pull.get("base") or {}).get("repo")
+    if not isinstance(head, dict) or not isinstance(base, dict):
+        return True
+    if head.get("id") is not None and base.get("id") is not None:
+        return bool(head["id"] != base["id"])
+    name = str(head.get("full_name") or "").lower()
+    return not name or name != base_repo_name(pull).lower()
 
 
 def label_state(pull: dict) -> str:
