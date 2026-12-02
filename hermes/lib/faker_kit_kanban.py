@@ -37,6 +37,8 @@ CHECK_URL = re.compile(r"\Ahttps://github\.com/[A-Za-z0-9._~/%?=&#-]+\Z")
 PULL_URL = re.compile(r"\Ahttps://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/pull/([0-9]{1,9})\Z")
 HEAD_SHA = re.compile(r"\A[0-9a-f]{40}\Z")
 FOOTER = "---- faker-kit machine fields (read by the kit, do not edit) ----"
+PACKET_OPEN = "<!-- faker-kit:packet "
+PACKET_CLOSE = " -->"
 
 @dataclass(frozen=True)
 class FailedCheck:
@@ -157,6 +159,7 @@ class Header:
     repeated: tuple[tuple[str, str], ...] = ()
     text: str = ""
     legacy: bool = False
+    packet: str = ""
 
     def render(self) -> str:
         lines = [f"{name}: {check_value(name, self.fields[name])}" for name in SINGLE if name in self.fields]
@@ -164,11 +167,13 @@ class Header:
         text = self.text.strip("\n")
         if FOOTER in text.split("\n"):
             raise KanbanError("the card text cannot hold the machine footer line")
+        if self.packet:
+            lines.append(f"{PACKET_OPEN}{self.packet}{PACKET_CLOSE}")
         return "\n".join([*([text, ""] if text else []), FOOTER, *lines])
 
     def with_fields(self, changes: dict[str, str | None], repeated: tuple[tuple[str, str], ...] | None = None) -> Header:
         fields = {name: value for name, value in {**self.fields, **changes}.items() if value is not None}
-        return Header(fields, self.repeated if repeated is None else repeated, self.text)
+        return Header(fields, self.repeated if repeated is None else repeated, self.text, False, self.packet)
 
     def lines(self, name: str) -> list[str]:
         return [value for key, value in self.repeated if key == name]
@@ -193,7 +198,11 @@ def parse_header(body: str) -> Header | None:
         text, head = "\n".join(rows[:at]).rstrip("\n"), "\n".join(rows[at + 1:])
     fields: dict[str, str] = {}
     repeated: list[tuple[str, str]] = []
+    packet = ""
     for line in head.split("\n"):
+        if not packet and not legacy and line.startswith(PACKET_OPEN) and line.endswith(PACKET_CLOSE):
+            packet = line[len(PACKET_OPEN):-len(PACKET_CLOSE)]
+            continue
         match = HEADER_LINE.match(line)
         if match is None:
             return None
@@ -206,7 +215,7 @@ def parse_header(body: str) -> Header | None:
             return None
     if "Ref" in fields and not REF.match(fields["Ref"]):
         return None
-    return Header(fields, tuple(repeated), text, legacy) if "Key" in fields else None
+    return Header(fields, tuple(repeated), text, legacy, packet) if "Key" in fields else None
 
 
 @dataclass(frozen=True)

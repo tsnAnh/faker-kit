@@ -170,20 +170,20 @@ def visibility_scenario(run: Run) -> None:
     plan = json_of(chief("loop", "align", "--dry-run"))
     run.step("visibility case 2: the align dry run lists the Work text each part card would show and writes nothing",
              plan.get("dry_run") is True and plan.get("count", 0) >= 30 and board.mutations() == mutations
-             and {"card": ready_parts[0], "part": "faker-kit:chief:100", "work": f"in progress: unit work-0 running (card {running_units[0]})"} in plan["changes"], f"{plan.get('count')} planned")
+             and {"card": ready_parts[0], "part": "faker-kit:chief:100", "work": "In progress: work-0"} in plan["changes"], f"{plan.get('count')} planned")
     bare = chief("loop", "align")
     run.step("visibility case 2: align with neither flag runs --dry-run, says so and writes nothing",
              bare[0] == 0 and "ran --dry-run, which changes nothing" in str(json_of(bare).get("notice")) and board.mutations() == mutations, bare[2].strip() or str(json_of(bare).get("notice")))
     applied = json_of(chief("loop", "align", "--apply"))
     again = json_of(chief("loop", "align", "--apply"))
     run.step("visibility case 2: align --apply writes the Status text on each part card, and a second apply changes nothing",
-             applied.get("count") == plan.get("count") and again.get("count") == 0 and f"in progress: unit work-0 running (card {running_units[0]})" in board.body("faker-kit:chief:100")
-             and "Work: every unit done" in board.body("faker-kit:chief:300"), json.dumps(again))
+             applied.get("count") == plan.get("count") and again.get("count") == 0 and "Work: In progress: work-0" in board.body("faker-kit:chief:100")
+             and "Work: Done: shipped" in board.body("faker-kit:chief:300"), json.dumps(again))
     added = json_of(chief("handoff", "--project", PROJECT, "--part", "Ship the new flow", "--title", "Ship the new flow", "--decisions", "owner said so"))
     part_key = f"faker-kit:chief:{added.get('id')}"
     moved = chief("loop", "set", str(added.get("id")), "--state", "in-progress")
     run.step("visibility case 2: loop set --state in-progress on a new part writes its Status text in the same call and leaves the Kanban status to Pal",
-             moved[0] == 0 and "State: in-progress" in board.body(part_key) and "Work: no unit card yet" in board.body(part_key) and card(part_key)["status"] == "ready", moved[1].strip())
+             moved[0] == 0 and "State: in-progress" in board.body(part_key) and "Work:" not in board.body(part_key) and card(part_key)["status"] == "ready", moved[1].strip())
 
     board.add_card("faker-kit:chief:163", "part 163", part_body(163, "in-progress", outcome="installed", prs="88"), assignee=CHIEF)
     run.update_gh(lambda st: st["pulls"].append(run.pull(88, head_of(88))))

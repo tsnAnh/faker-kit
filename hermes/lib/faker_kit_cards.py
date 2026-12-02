@@ -5,7 +5,7 @@ import json
 import os
 import re
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 
 from faker_kit_gh import scrub
@@ -31,10 +31,10 @@ from faker_kit_loop import (
     show_view,
 )
 from faker_kit_merge import unit_of
-from faker_kit_packet import stored_packet, with_packet_text
+from faker_kit_packet import packet_of, with_packet
 from faker_kit_refs import belongs_elsewhere, clean_phrase, ensure_prefix, find_ref, foreign, known_ref, next_ref, numbered, owner_of, with_ref
 from faker_kit_session_card import steered
-from faker_kit_text import WAITING_FOR_ACCEPTANCE, WAITING_NOTE, pull_numbers, refresh, summary_of
+from faker_kit_text import WAITING_FOR_ACCEPTANCE, WAITING_NOTE, one_line, pull_numbers, refresh, summary_of, work_sentence
 from faker_kit_units import brief_source, read_units, unit_index
 
 CHIEF_KEY = "chief"
@@ -187,30 +187,25 @@ def hold(kanban: Kanban, card: Card, session: str) -> dict:
     return {"card": card.id, "claim": "claimed", "run_id": run_id}
 
 
+def unit_view(unit: Card) -> tuple[str, str, str]:
+    fields = unit.header.fields if unit.header else {}
+    title = unit.title[len(unit.ref) + 1:] if unit.ref and unit.title.startswith(f"{unit.ref} ") else unit.title
+    bucket = "done" if unit.status == "done" or fields.get("State") == "merged" else {"blocked": "blocked", "running": "running"}.get(unit.status, "waiting")
+    return one_line(title), bucket, one_line(fields.get("Waits-on", ""))
+
+
 def work_line(kanban: Kanban, part: Card, cards: dict[str, Card]) -> str:
-    units = [cards[p] for p in kanban.parents(part.id) if p in cards]
-    running = [u for u in units if u.status == "running"]
-    if running:
-        shown = []
-        for unit in running:
-            prs = unit.header.fields.get("PRs", "") if unit.header else ""
-            shown.append(f"unit {unit.slug} running (card {unit.id}" + (f", PR #{prs.split(',')[-1]}" if prs else "") + ")")
-        return "in progress: " + "; ".join(shown)
-    if units and all(u.status == "done" for u in units):
-        return "every unit done"
-    if units:
-        return "no unit running: " + ", ".join(f"unit {u.slug} {u.status} (card {u.id})" for u in units)
-    return "no unit card yet"
+    return work_sentence([unit_view(cards[p]) for p in kanban.parents(part.id) if p in cards])
 
 
 def refresh_work(kanban: Kanban, part: Card, cards: dict[str, Card], repo: str | None, apply: bool) -> dict | None:
     if part.header is None:
         return None
     line = work_line(kanban, part, cards)
-    if part.header.fields.get("Work") == line:
+    if part.header.fields.get("Work", "") == line:
         return None
     if apply:
-        kanban.edit_body_if_changed(part.id, refresh(part.header.with_fields({"Work": line}), part.title, repo), part.header)
+        kanban.edit_body_if_changed(part.id, refresh(part.header.with_fields({"Work": line or None}), part.title, repo), part.header)
     return {"part": part.key, "card": part.id, "work": line}
 
 
@@ -252,7 +247,7 @@ def part_entry(card: Card) -> dict:
         if stage not in STAGES:
             raise shape
         stages[stage] = ref
-    packet = stored_packet(header.text)
+    packet = packet_of(header)
     return {"id": ident, "project": fields["Project"], "bot": fields["Bot"], "part": summary_of(header, card.title), "decisions": fields.get("Decisions", ""),
             **({"packet": packet} if packet else {}), "outcome": outcome, "stages": stages, "state": state, "prs": prs, "waits_on": fields.get("Waits-on"),
             "added": number(fields.get("Added"), card, "Added"), "updated": number(fields.get("Updated"), card, "Updated"), "reported": fields.get("Reported")}
@@ -319,8 +314,8 @@ class CardLoop:
             next_id = max(max((e["id"] for e in self.entries()), default=0), ledger_max(self.home, self.bot)) + 1
             for _ in range(5):
                 entry = new_entry(next_id, project, owner_bot, part, owner_decisions, outcome, now, packet)
-                header = refresh(entry_header(entry).with_fields({"Ref": ref}), part, repo)
-                header = replace(header, text=with_packet_text(header.text, packet)) if packet else header
+                base = entry_header(entry).with_fields({"Ref": ref})
+                header = refresh(with_packet(base, packet) if packet else base, part, repo)
                 made = self.kanban.create(NewCard(part_key(next_id), card_title, header, self.bot, self.bot, outcome_contract(outcome, repo), completion_contract(repo)))
                 if made.title == card_title and made.ref == ref and made.header is not None and made.header.fields.get("Project") == project:
                     return {**part_row(entry), "card": made.id, "ref": ref, "title": card_title, **prefix_note(project, ref, registered)}
@@ -334,7 +329,7 @@ class CardLoop:
             if card is None or card.header is None:
                 raise LoopError(f"no part {part_id}; faker-kit loop lists them")
             entry = part_entry(card)
-            fresh = replace(card.header.with_fields({"Updated": str(float(now))}), text=with_packet_text(card.header.text, packet))
+            fresh = refresh(with_packet(card.header.with_fields({"Updated": str(float(now))}), packet), card.title, self.repos.get(entry["project"]))
             self.kanban.edit_body_if_changed(card.id, fresh, card.header)
         return {**entry, "packet": packet}
 
@@ -353,7 +348,7 @@ class CardLoop:
             changed = apply_update(entry, part_id, state, prs, waits_on, reported, now, {s: stage_ref(p) for s, p in payloads.items()})
             deferred = bool(payloads) and not self.record(card, payloads)
             work = work_line(self.kanban, card, {c.id: c for c in self.kanban.cards(False)})
-            header = entry_header(changed, card.header).with_fields({"Work": work, **(extra or {})})
+            header = entry_header(changed, card.header).with_fields({"Work": work or None, **(extra or {})})
             if history and ("History", history) not in header.repeated:
                 header = header.with_fields({}, (*header.repeated, ("History", history)))
             fresh = refresh(header, card.title, self.repos.get(entry["project"]))
