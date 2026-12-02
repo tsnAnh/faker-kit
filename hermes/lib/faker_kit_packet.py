@@ -3,8 +3,10 @@ from __future__ import annotations
 import datetime
 import json
 import re
+from dataclasses import replace
 
 from faker_kit_guard.t3code import SECRET_SHAPES
+from faker_kit_kanban import Header
 from faker_kit_loop import LINE_BREAKS
 
 PACKET_VERSION = 1
@@ -271,6 +273,13 @@ def owner_decisions_line(packet: dict) -> str:
     return "; ".join(entries)
 
 
+def decision_bullets(packet: dict) -> list[str]:
+    lines = [f"- {d['text']} ({d['source']['who']}, {d['date']})" for d in packet["decisions"]]
+    plain = (("Goal", "goal"), ("Done means", "done_means"), ("Expected behaviour", "expected_behaviour"), ("Reproduction", "reproduction"),
+             ("Platforms", "platforms"), ("Failure behaviour", "failure_behaviour"))
+    return [*lines, *(f"{label}: {packet[key]}" for label, key in plain if packet.get(key))]
+
+
 def normalised(text: str) -> str:
     return " ".join(text.casefold().split()).rstrip("?.! ")
 
@@ -293,24 +302,22 @@ def with_answer(packet: dict, ident: str, question: str, answer: str, source: di
     return check_packet(raw)
 
 
-def section(packet: dict) -> str:
-    return f"{SECTION_TITLE}\n{compact(packet)}\n{SECTION_END}"
+def hidden_json(packet: dict) -> str:
+    return compact(packet).replace("--", "\\u002d\\u002d")
 
 
-def stored_packet(text: str) -> dict | None:
-    found = STORED.search(text)
-    if found is None:
-        return None
+def parse_stored(text: str) -> dict | None:
     try:
-        raw = json.loads(found.group(1))
+        raw = json.loads(text)
     except ValueError:
         return None
     return raw if isinstance(raw, dict) else None
 
 
-def with_packet_text(text: str, packet: dict) -> str:
-    block = section(packet)
-    found = STORED.search(text)
-    if found:
-        return text[:found.start()] + block + text[found.end():]
-    return (text.rstrip("\n") + "\n\n" if text.strip() else "") + block
+def packet_of(header: Header) -> dict | None:
+    found = STORED.search(header.text)
+    return parse_stored(header.packet) if header.packet else parse_stored(found.group(1)) if found else None
+
+
+def with_packet(header: Header, packet: dict) -> Header:
+    return replace(header, packet=hidden_json(packet), text=STORED.sub("", header.text).strip("\n"))

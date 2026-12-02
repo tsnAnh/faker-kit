@@ -3,7 +3,7 @@ from __future__ import annotations
 import contextlib
 from pathlib import Path
 
-from faker_kit_cards import CHIEF_KEY
+from faker_kit_cards import CHIEF_KEY, work_line
 from faker_kit_kanban import FOOTER, Card, Header, Kanban, KanbanError
 from faker_kit_loop import CLOSED, Loop
 from faker_kit_refs import number_of, numbered, prefix_of
@@ -16,9 +16,11 @@ def ledger_decisions(home: Path, chief: str) -> dict[str, str]:
     return {str(p["id"]): str(p.get("decisions") or "") for p in Loop(home, chief).read()["parts"]}
 
 
-def part_plan(card: Card, header: Header, repos: dict[str, str], decisions: dict[str, str]) -> tuple[Header | None, str | None]:
+def part_plan(kanban: Kanban, card: Card, header: Header, repos: dict[str, str], decisions: dict[str, str], open_cards: dict[str, Card]) -> tuple[Header | None, str | None]:
     ident = str(card.key).rsplit(":", 1)[1]
-    return refresh(header, card.title, repos.get(header.fields.get("Project", "")), None, None if header.fields.get("Decisions") else decisions.get(ident) or None), None
+    work = work_line(kanban, card, open_cards) if not card.archived and card.status != "done" else header.fields.get("Work", "")
+    base = header.with_fields({"Work": work or None})
+    return refresh(base, card.title, repos.get(header.fields.get("Project", "")), None, None if header.fields.get("Decisions") else decisions.get(ident) or None), None
 
 
 def unit_plan(card: Card, header: Header, home: Path, bot: str, repo: str, rows: list[list[str]] | None) -> tuple[Header | None, str | None]:
@@ -43,6 +45,7 @@ def unit_plan(card: Card, header: Header, home: Path, bot: str, repo: str, rows:
 
 def backfill(kanban: Kanban, home: Path, role: str, bot: str, project: str | None, repos: dict[str, str], apply: bool) -> dict:
     cards = kanban.cards(True)
+    open_cards = {c.id: c for c in cards if not c.archived}
     rows = read_units(home / "briefs" / bot / "orchestrate" / str(project) / "units.tsv") if role == "project" else None
     decisions = ledger_decisions(home, bot) if role == "chief" else {}
     plan: list[dict[str, str]] = []
@@ -61,7 +64,7 @@ def backfill(kanban: Kanban, home: Path, role: str, bot: str, project: str | Non
         if not mine:
             refused.append({"card": card.id, "key": key, "reason": f"a {role} bot does not rewrite {kind or 'unknown'} cards of {header.fields.get('Project', 'another project')}"})
             continue
-        fresh, why = part_plan(card, header, repos, decisions) if role == "chief" else unit_plan(card, header, home, bot, repos.get(str(project), ""), rows)
+        fresh, why = part_plan(kanban, card, header, repos, decisions, open_cards) if role == "chief" else unit_plan(card, header, home, bot, repos.get(str(project), ""), rows)
         if fresh is None:
             no_source.append({"card": card.id, "key": key, "reason": str(why)})
             continue
