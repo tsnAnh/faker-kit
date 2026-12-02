@@ -45,7 +45,8 @@ export function reportingFromTranscript(file) {
   try {
     handle = fs.openSync(file, "r");
     const head = Buffer.alloc(TRANSCRIPT_HEAD_BYTES);
-    return parseStatusCommand(head.toString("utf8", 0, fs.readSync(handle, head, 0, head.length, 0)));
+    const lines = head.toString("utf8", 0, fs.readSync(handle, head, 0, head.length, 0)).split("\n");
+    return lines.map(parseStatusCommand).find(Boolean) ?? null;
   } catch {
     return null;
   } finally {
@@ -79,12 +80,12 @@ export function stopState(input) {
 
 export async function handleReport(event, input, { dir = reportsDir(), post } = {}) {
   if (event === "user-prompt-submit") {
-    const fresh = parseStatusCommand(input.prompt);
-    if (fresh) {
+    const stored = loadReporting(dir, input.session_id);
+    const config = stored ?? parseStatusCommand(input.prompt);
+    if (config && !stored) {
       pruneReporting(dir);
-      saveReporting(dir, input.session_id, fresh);
+      saveReporting(dir, input.session_id, config);
     }
-    const config = fresh ?? loadReporting(dir, input.session_id);
     if (config) await sendReport(config, "working", post);
     return;
   }
