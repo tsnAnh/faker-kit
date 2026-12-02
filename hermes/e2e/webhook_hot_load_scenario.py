@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 import yaml
 from faker_kit_hooks import Answered
-from faker_kit_machine import PR_EVENTS, ROUTE_JOBS, secret_env, stale_route
+from faker_kit_machine import PR_EVENTS, ROUTE_JOBS, github_events, identity_event, routes, secret_env, stale_route
 
 if TYPE_CHECKING:
     from run_dispatch_e2e import Run
@@ -33,6 +33,8 @@ class PalReader:
         self.pauses_job_after = pauses_job_after
         self.hits: list[tuple[str, int | str]] = []
         self.sent: list[tuple[str, str]] = []
+        self.sent_before_start: list[int] = []
+        self.starts = 0
         self.seen: set[tuple[str, str, str]] = set()
         self.fired: list[tuple[str, str, str]] = []
         self.dropped: list[tuple[str, str, str, int]] = []
@@ -49,6 +51,7 @@ class PalReader:
         return dict(line.split("=", 1) for line in lines if "=" in line)
 
     def start(self) -> None:
+        self.starts += 1
         path = self.home / "config.yaml"
         config = (yaml.safe_load(path.read_text()) if path.exists() else None) or {}
         found = ((((config.get("platforms") or {}).get("webhook") or {}).get("extra") or {}).get("routes")) or {}
@@ -145,6 +148,7 @@ class PalReader:
         result = self.answer(url, headers, body)
         self.hits.append((urlsplit(url).path, result))
         self.sent.append((urlsplit(url).path, headers.get("X-GitHub-Event", "")))
+        self.sent_before_start.append(self.starts)
         return result
 
 
@@ -186,8 +190,9 @@ def hot_load_scenario(run: Run, machine_yaml: str) -> None:
 
     probe_hits = [(p, r) for p, r in reader.hits if p.endswith("-pr")]
     run.step("the hot-loaded pr subscription carries every PR_EVENTS event and the per-event probe, sent to the gateway that read the file after it started, reports each one delivered",
-             stored["crm-bot-pr"]["events"] == list(PR_EVENTS) and added["events"] == dict.fromkeys([*PR_EVENTS, "issues"], "delivered")
-             and len(probe_hits) >= len(PR_EVENTS) + 1 and all(r in (200, 202) for _, r in probe_hits), json.dumps(added["events"])[:300])
+             stored["crm-bot-pr"]["events"] == routes("crm-bot")["crm-bot-pr"]["events"] and github_events(routes("crm-bot")["crm-bot-pr"]) == list(PR_EVENTS)
+             and added["events"] == dict.fromkeys([*PR_EVENTS, "issues"], "delivered")
+             and len(probe_hits) >= len(PR_EVENTS) + 2 and all(r in (200, 202) for _, r in probe_hits), json.dumps(added["events"])[:300])
 
     fields = {"events", "secret", "profile", "cron_job", "deliver", "prompt", "filters", "managed_by"}
     run.step("the subscriptions file is mode 0600 valid JSON with one entry per route carrying the reader's fields, the literal secret and the kit's marker; the static config keeps its ${VAR} form",
@@ -298,8 +303,10 @@ def layers_scenario(run: Run, machine_yaml: str, agent_turn: dict[str, str], boo
              json.dumps(added.get("layers"))[:300])
 
     pr_probes = [event for path, event in reader.sent if path.endswith("-pr") and event != "ping"]
-    run.step("a refresh posts each pull request event once to the local listener and the route once through the public path, never every event twice",
-             sorted(set(pr_probes)) == sorted(PR_EVENTS) and len(pr_probes) == len(PR_EVENTS) + 1, json.dumps({event: pr_probes.count(event) for event in sorted(set(pr_probes))}))
+    identity = identity_event(routes("crm-bot")["crm-bot-pr"])
+    run.step("a refresh posts the route's identity event and each pull request event once to the local listener and the route once through the public path, never every event twice",
+             sorted(set(pr_probes)) == sorted([*PR_EVENTS, identity]) and len(pr_probes) == len(PR_EVENTS) + 2 and pr_probes[0] == identity,
+             json.dumps({event: pr_probes.count(event) for event in sorted(set(pr_probes))}))
 
     def wrong_signature(url: str, headers: dict[str, str], body: bytes) -> int | str:
         return guarded(url, {**headers, "X-Hub-Signature-256": "sha256=" + "0" * 64}, body)
@@ -339,6 +346,34 @@ def layers_scenario(run: Run, machine_yaml: str, agent_turn: dict[str, str], boo
     run.step("the same stale gateway under the owner's shell is restarted once, the kit's routes load, every event is accepted, and add-project exits 0 with all three layers ok",
              code == 0 and stale.restarts() == restarts + 1 and states(healed) == dict(zip(names, ("ok",) * 3, strict=True)) and healed["events_reloaded"].startswith("restart")
              and set(healed["events"].values()) == {"delivered"} and healed["hook_failures"] == [], json.dumps(healed.get("events"))[:200])
+
+    def predecessor_gateway() -> PalReader:
+        config = yaml.safe_load(config_path.read_text())
+        route = config["platforms"]["webhook"]["extra"]["routes"]["crm-bot-pr"]
+        route["events"], route["filters"] = list(PR_EVENTS), []
+        config_path.write_text(yaml.safe_dump(config, sort_keys=True))
+        return PalReader(run.hermes)
+
+    def event_probes(reader: PalReader, started: int) -> set[str]:
+        return {event for (path, event), at in zip(reader.sent, reader.sent_before_start, strict=True) if at == started and path.endswith("-pr") and event != "ping"}
+
+    old = predecessor_gateway()
+    restarts = old.restarts()
+    code, withheld, err = run_add(old, bootstrap, agent_turn)
+    run.step("a gateway that started before the kit gave the pr route its probe filter is asked only the route's identity event: no pull request event is probed,"
+             " no run starts, the delivery layer fails with exit 6 and one step left, and a bot's turn does not restart the gateway",
+             code == EXIT_HOOKS and old.fired == [] and not old.dropped and event_probes(old, 1) == {identity}
+             and {withheld["events"][event] for event in PR_EVENTS} == {"ignored: the loaded route is not the kit's current definition, so no probe was sent"}
+             and withheld["events"]["issues"] == "delivered"
+             and any("faker-kit gateway restart" in step for step in withheld["next"]) and old.restarts() == restarts and secret not in err,
+             json.dumps([code, sorted(event_probes(old, 1)), withheld.get("events", {}).get("pull_request")]))
+
+    old = predecessor_gateway()
+    restarts = old.restarts()
+    code, repaired, err = run_add(old)
+    run.step("the same gateway under the owner's shell is restarted once before any pull request event is probed, then every event is delivered, no run starts, and add-project exits 0",
+             code == 0 and old.restarts() == restarts + 1 and old.fired == [] and not old.dropped and event_probes(old, 1) == {identity} and set(PR_EVENTS) <= event_probes(old, 2)
+             and set(repaired["events"].values()) == {"delivered"} and repaired["hook_failures"] == [], json.dumps([code, sorted(event_probes(old, 1)), repaired.get("events")])[:300])
 
     overloaded = PalReader(run.hermes, pauses_job_after=1)
     resumes_before = sum("resume" in call for call in calls_of(run))
@@ -445,10 +480,26 @@ def events_scenario(run: Run, machine_yaml: str) -> None:
     stale = PalReader(run.hermes)
     status = host_status(run, stale)
     row = next(r for r in status["data"]["projects"] if r["project"] == "crm")
+    restarts = stale.restarts()
     code, _, err = run.kit("install", "--config", str(run.team / "machine.yaml"), bot=None, post=stale)
-    run.step("events: with a gateway whose route lost check_run, host status says not delivered at the gateway layer and refresh prints one line naming the project, the layer and the one step left",
+    run.step("events: with a gateway whose route lost check_run, host status says not delivered at the gateway layer and refresh restarts the gateway once, loads the route and exits 0",
              row["event_layers"]["check_run"]["gateway"] == "not delivered" and row["event_layers"]["push"]["gateway"] == "delivered"
-             and code == 6 and err.count("faker-kit: webhook crm ") == 1 and "step left: the owner runs `hermes -p default gateway restart`" in err, err.strip()[:300])
+             and code == 0 and stale.restarts() == restarts + 1 and "faker-kit: webhook" not in err, err.strip()[:300])
+
+    config = yaml.safe_load(config_path.read_text())
+    route = config["platforms"]["webhook"]["extra"]["routes"]["crm-bot-pr"]
+    route["events"], route["filters"] = list(PR_EVENTS), []
+    config_path.write_text(yaml.safe_dump(config, sort_keys=True))
+    old = PalReader(run.hermes)
+    status = host_status(run, old)
+    row = next(r for r in status["data"]["projects"] if r["project"] == "crm")
+    restarts = old.restarts()
+    code, _, err = run.kit("install", "--config", str(run.team / "machine.yaml"), bot=None, post=old)
+    probed = {event for (path, event), at in zip(old.sent, old.sent_before_start, strict=True) if path.endswith("-pr") and event != "ping" and at == 1}
+    run.step("events: with a gateway that started before the kit gave the pr route its probe filter, host status and refresh ask only the identity event,"
+             " refresh restarts the gateway once, and no run starts",
+             old.fired == [] and not old.dropped and probed == {identity_event(routes("crm-bot")["crm-bot-pr"])} and row["event_layers"]["push"]["gateway"] == "not delivered"
+             and code == 0 and old.restarts() == restarts + 1, json.dumps([code, sorted(probed), err.strip()[:200]]))
 
 
 def delivery_of(reader: PalReader, secret: str, event: str, payload: dict, delivery_id: str) -> int | str:

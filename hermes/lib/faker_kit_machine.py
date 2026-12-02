@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from dataclasses import dataclass, field
@@ -30,6 +31,7 @@ WEBHOOK_PORT = 8644
 PR_EVENTS = ("pull_request", "pull_request_review", "pull_request_review_comment", "pull_request_review_thread", "check_suite", "check_run",
              "workflow_run", "status", "issue_comment", "push")
 PROBE_FIELD = "faker_kit_probe"
+IDENTITY_PREFIX = "faker-kit-route-"
 ROUTE_JOBS: dict[str, tuple[str, tuple[str, ...], str, tuple[dict[str, str | bool], ...]]] = {
     "pr": ("faker-kit-babysit", PR_EVENTS,
            "GitHub event {event_type} in {repository.full_name}. Babysit the open pull requests.", ({"field": PROBE_FIELD, "exists": False},)),
@@ -272,10 +274,23 @@ def secret_env(bot: str) -> str:
     return "FAKER_KIT_WEBHOOK_SECRET_" + re.sub(r"[^A-Z0-9]", "_", bot.upper())
 
 
+def route_identity(bot: str, events: tuple[str, ...], job: str, prompt: str, filters: tuple[dict[str, str | bool], ...]) -> str:
+    digest = hashlib.sha256(json.dumps([bot, events, job, prompt, filters], sort_keys=True).encode()).hexdigest()
+    return IDENTITY_PREFIX + digest[:12]
+
+
 def routes(bot: str) -> dict[str, Route]:
-    return {f"{bot}-{kind}": Route(events=list(events), secret="${" + secret_env(bot) + "}", profile=bot, cron_job=job, deliver="log", prompt=prompt,
-                                   filters=[dict(f) for f in filters])
+    return {f"{bot}-{kind}": Route(events=[*events, route_identity(bot, events, job, prompt, filters)], secret="${" + secret_env(bot) + "}", profile=bot, cron_job=job,
+                                   deliver="log", prompt=prompt, filters=[dict(f) for f in filters])
             for kind, (job, events, prompt, filters) in ROUTE_JOBS.items()}
+
+
+def github_events(route: Route) -> list[str]:
+    return [event for event in route["events"] if not event.startswith(IDENTITY_PREFIX)]
+
+
+def identity_event(route: Route) -> str:
+    return next(event for event in route["events"] if event.startswith(IDENTITY_PREFIX))
 
 
 def route_url(base: str, bot: str, route: str) -> str:
