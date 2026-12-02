@@ -2807,10 +2807,10 @@ def install_scenario(run: Run, work: Path) -> None:
     run.step("install.sh turns on each bot's role skill and keeps the skills the profile already enabled",
              enabled == {BOOTSTRAP: ["kept_skill", "bootstrap"], BOT: ["kept_skill", "dispatch"]}, json.dumps(enabled))
     default_config = __import__("yaml").safe_load((hermes / "config.yaml").read_text())
-    pr_route = default_config["platforms"]["webhook"]["extra"]["routes"][f"{BOT}-pr"]
+    pr_route = json.loads((hermes / "webhook_subscriptions.json").read_text())[f"{BOT}-pr"]
     hooks = run.gh_now()["hooks"]
     hook_urls = sorted(h["config"]["url"] for h in hooks)
-    run.step("install.sh refreshes the webhook routes: Hermes routes and the GitHub hooks",
+    run.step("install.sh refreshes the webhook routes: the hot-loaded Hermes routes and the GitHub hooks, with the webhook platform enabled",
              pr_route["cron_job"] == "faker-kit-babysit" and pr_route["profile"] == BOT and default_config["platforms"]["webhook"]["enabled"] is True
              and hook_urls == [f"{WEBHOOK_BASE}/p/{BOT}/webhooks/{BOT}-{kind}" for kind in ("issues", "pr")]
              and all(h["config"]["secret"] for h in hooks) and secret_env(BOT) in (hermes / ".env").read_text(), json.dumps(hook_urls))
@@ -2820,8 +2820,9 @@ def install_scenario(run: Run, work: Path) -> None:
     yaml_module = __import__("yaml")
     kit_kinds = ("issues", "pr")
     kit_routes = [f"{BOT}-{kind}" for kind in kit_kinds]
-    run.step("install.sh writes exactly the issues and pr routes into the Hermes config",
-             sorted(default_config["platforms"]["webhook"]["extra"]["routes"]) == kit_routes, json.dumps(sorted(default_config["platforms"]["webhook"]["extra"]["routes"])))
+    run.step("install.sh writes exactly the issues and pr routes into the subscriptions file and none into config.yaml, which keeps the platform enabled with its host and port",
+             sorted(json.loads((hermes / "webhook_subscriptions.json").read_text())) == kit_routes and "routes" not in default_config["platforms"]["webhook"]["extra"]
+             and default_config["platforms"]["webhook"]["extra"].keys() == {"host", "port"}, json.dumps(default_config["platforms"]["webhook"]))
     wanted = list(PR_EVENTS)
     old_four = ["pull_request", "pull_request_review", "check_suite", "status"]
     created = hook_events()
@@ -2844,7 +2845,7 @@ def install_scenario(run: Run, work: Path) -> None:
                         "filters": [{"field": "issue.pull_request", "exists": True}]}
     config_path = hermes / "config.yaml"
     config_now = yaml_module.safe_load(config_path.read_text())
-    config_now["platforms"]["webhook"]["extra"]["routes"].update({f"{BOT}-comments": stale_route_body, **unrelated_routes})
+    config_now["platforms"]["webhook"]["extra"].setdefault("routes", {}).update({f"{BOT}-comments": stale_route_body, **unrelated_routes})
     config_path.write_text(yaml_module.safe_dump(config_now, sort_keys=True))
     unrelated_hooks = [{"id": 901, "config": {"url": "https://ci.example.com/hook", "secret": "x"}, "events": ["push"]},
                        {"id": 902, "config": {"url": hook_base + "custom", "secret": "x"}, "events": ["push"]},
@@ -2853,11 +2854,13 @@ def install_scenario(run: Run, work: Path) -> None:
     run.update_gh(lambda state: state["hooks"].extend([{"id": 900, "config": {"url": f"{hook_base}{BOT}-comments", "secret": "x"}, "events": ["issue_comment"]}, *unrelated_hooks]))
     pruned = install()
     after_routes = yaml_module.safe_load(config_path.read_text())["platforms"]["webhook"]["extra"]["routes"]
+    after_subscriptions = json.loads((hermes / "webhook_subscriptions.json").read_text())
     after_hooks = run.gh_now()["hooks"]
     after_urls = sorted(h["config"]["url"] for h in after_hooks)
     wanted_urls = sorted([f"{hook_base}{route}" for route in kit_routes] + [h["config"]["url"] for h in unrelated_hooks])
-    run.step("a reinstall over a stale comments route and GitHub hook removes both and leaves an unrelated hook and an unrelated route untouched",
-             pruned.returncode == 0 and f"{BOT}-comments" not in after_routes and sorted(after_routes) == sorted([*kit_routes, *unrelated_routes])
+    run.step("a reinstall over a stale comments route and GitHub hook removes both and leaves an unrelated hook and an unrelated route untouched,"
+             " and the kit's routes stay in the subscriptions file only",
+             pruned.returncode == 0 and f"{BOT}-comments" not in after_routes and sorted(after_routes) == sorted(unrelated_routes) and sorted(after_subscriptions) == kit_routes
              and all(after_routes[name] == body for name, body in unrelated_routes.items()) and after_urls == wanted_urls
              and [h for h in after_hooks if h["id"] in (901, 902, 903, 904)] == unrelated_hooks and secret_env(BOT) in (hermes / ".env").read_text(),
              json.dumps(after_urls))
@@ -3635,10 +3638,10 @@ def profile_approval_scenario(run: Run, work: Path) -> None:
              code == 0 and (other.hermes / "profiles" / "half-bot" / ".profile-identity").is_file() and json.loads(out)["jobs_active"] is True
              and code_status == 0 and "NOT SET UP: bot half-bot" not in status and "half (half-bot, acme/half)" in status, err.strip() or status.strip())
 
-    routes_before = value_at_path(yaml.safe_load((other.hermes / "config.yaml").read_text()), ("platforms", "webhook", "extra", "routes"))
+    routes_before = json.loads((other.hermes / "webhook_subscriptions.json").read_text())
     other.update_gh(lambda state: state.update({"repo": REPO}))
     code, out, err = other.kit("install", "--config", str(other.team / "machine.yaml"), bot=None)
-    routes_after = value_at_path(yaml.safe_load((other.hermes / "config.yaml").read_text()), ("platforms", "webhook", "extra", "routes"))
+    routes_after = json.loads((other.hermes / "webhook_subscriptions.json").read_text())
     again = yaml.safe_load((other.team / "bots.yaml").read_text())["bots"]
     after_hooks = sorted(h["config"]["url"] for h in other.gh_now()["hooks"])
     run.step("a later install with a machine.yaml that does not list an added project keeps its entry, profile, skill, jobs, and webhook routes",
@@ -4524,12 +4527,9 @@ def host_scenario(run: Run, work: Path) -> None:
              code == 0 and single(out) and reloaded["ok"] is True and reloaded["data"]["projects"] == [{"project": "shop", "bot": BOT, "routes_loaded": True, "local_ping": "ok"}]
              and reloaded["message"].startswith("loaded: hot.") and reloaded["data"]["loaded"] == "hot" and reloaded["data"]["restarted_gateway"] is False
              and gateway_calls == [] and written() == gh_before and "only way" not in reloaded["message"]
-             and f"{BOT}-pr" in yaml.safe_load((h.hermes / "config.yaml").read_text())["platforms"]["webhook"]["extra"]["routes"]
+             and "routes" not in yaml.safe_load((h.hermes / "config.yaml").read_text())["platforms"]["webhook"]["extra"]
              and f"{BOT}-pr" in json.loads((h.hermes / "webhook_subscriptions.json").read_text()), out[:300])
-    shop_config = yaml.safe_load((h.hermes / "config.yaml").read_text())
-    for kind in ROUTE_JOBS:
-        shop_config["platforms"]["webhook"]["extra"]["routes"].pop(f"{BOT}-{kind}")
-    (h.hermes / "config.yaml").write_text(yaml.safe_dump(shop_config, sort_keys=True))
+    (h.hermes / "webhook_subscriptions.json").write_text("{}\n")
     reader = importlib.import_module("webhook_hot_load_scenario").PalReader(h.hermes, reads_dynamic=False)
     code, out, err, fallback = host("reload", post=reader)
     gateway_calls = [json.loads(line) for line in (h.hermes / "hermes-calls.log").read_text().splitlines() if '"gateway"' in line]
@@ -4905,6 +4905,10 @@ def scenario_hot_load(c: Ctx) -> None:
     hot_load.events_scenario(c.run("hot-load-events"), PROFILE_MACHINE_YAML)
 
 
+def scenario_hot_load_upgrade(c: Ctx) -> None:
+    importlib.import_module("webhook_hot_load_scenario").upgrade_scenario(c.run(), PROFILE_MACHINE_YAML, AGENT_TURN, BOOTSTRAP)
+
+
 def scenario_refresh_claude(c: Ctx) -> None:
     run = c.run()
     refresh_scenario.refresh_claude_scenario(c.root / "refresh-claude", run.step, run.env(), run.bin / "hermes", run.bin / "gh", run.bin / "claude", kit_source)
@@ -4991,6 +4995,7 @@ SCENARIOS: dict[str, Callable[[Ctx], None]] = {
     "card-refs-backfill": lambda c: card_refs_scenario.card_backfill_refs_scenario(c.run()),
     "card-prefixes": lambda c: card_prefix_scenario.card_prefix_scenario(c.run()),
     "hot-load": scenario_hot_load,
+    "hot-load-upgrade": scenario_hot_load_upgrade,
     "ci-classification": lambda c: ci_classification_scenario.ci_classification_scenario(c.run(), shop_and_crm, ready_head, check_run, OwnerBed, BOT),
     "ready": lambda c: ready_scenario.ready_scenario(c.run(), check_run, workflow_run, CI_PATH),
     "checkout-lock": lambda c: checkout_lock_scenario.checkout_lock_scenario(c.run(), TWO_PROJECT_MACHINE_YAML, shop_and_crm, BOT),

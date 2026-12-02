@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import hashlib
 import hmac
 import json
@@ -19,6 +20,8 @@ if TYPE_CHECKING:
     from run_dispatch_e2e import Run
 
 EXIT_HOOKS = 6
+REFUSAL = "Refusing to restart the gateway: 8 live session(s) would be interrupted"
+PENDING_LINE = "faker-kit: webhook routes: "
 SUBSCRIPTIONS = "webhook_subscriptions.json"
 RESTART = ["-p", "default", "gateway", "restart"]
 ROUTE_PATH = re.compile(r"^/p/(?P<profile>[^/]+)/webhooks/(?P<route>[^/]+)$")
@@ -26,11 +29,19 @@ ENV_REF = re.compile(r"\$\{([A-Za-z0-9_]+)\}")
 MISSING = object()
 
 
+def held_copies(bot: str, change: Callable[[dict], None]) -> dict[str, dict]:
+    copies = {name: {**route, "events": list(route["events"]), "filters": [dict(f) for f in route["filters"]]} for name, route in routes(bot).items()}
+    change(copies[f"{bot}-pr"])
+    return copies
+
+
 class PalReader:
-    def __init__(self, home: Path, reads_dynamic: bool = True, pauses_job_after: int | None = None) -> None:
+    def __init__(self, home: Path, reads_dynamic: bool = True, pauses_job_after: int | None = None, held: dict[str, dict] | None = None, refuses_restart: bool = False) -> None:
         self.home = home
         self.reads_dynamic = reads_dynamic
         self.pauses_job_after = pauses_job_after
+        self.held = held or {}
+        self.refuses_restart = refuses_restart
         self.hits: list[tuple[str, int | str]] = []
         self.sent: list[tuple[str, str]] = []
         self.sent_before_start: list[int] = []
@@ -40,6 +51,7 @@ class PalReader:
         self.dropped: list[tuple[str, str, str, int]] = []
         self.restarts_seen = self.restarts()
         self.start()
+        self.held = {}
 
     def restarts(self) -> int:
         log = self.home / "hermes-calls.log"
@@ -54,12 +66,13 @@ class PalReader:
         self.starts += 1
         path = self.home / "config.yaml"
         config = (yaml.safe_load(path.read_text()) if path.exists() else None) or {}
-        found = ((((config.get("platforms") or {}).get("webhook") or {}).get("extra") or {}).get("routes")) or {}
+        found = {**((((config.get("platforms") or {}).get("webhook") or {}).get("extra") or {}).get("routes") or {}), **self.held}
         env = self.env()
         self.static = {name: {k: ENV_REF.sub(lambda m: env.get(m.group(1), ""), v) if isinstance(v, str) else v for k, v in route.items()} for name, route in found.items()}
         self.routes = dict(self.static)
         self.dynamic: dict[str, dict] = {}
         self.stat_key: tuple | None = None
+        self.reload_dynamic()
 
     @staticmethod
     def usable(secret: object) -> bool:
@@ -90,7 +103,8 @@ class PalReader:
     def answer(self, url: str, headers: dict[str, str], body: bytes) -> int | str:
         if self.restarts() != self.restarts_seen:
             self.restarts_seen = self.restarts()
-            self.start()
+            if not self.refuses_restart:
+                self.start()
         if self.reads_dynamic:
             self.reload_dynamic()
         match = ROUTE_PATH.match(urlsplit(url).path)
@@ -195,11 +209,11 @@ def hot_load_scenario(run: Run, machine_yaml: str) -> None:
              and len(probe_hits) >= len(PR_EVENTS) + 2 and all(r in (200, 202) for _, r in probe_hits), json.dumps(added["events"])[:300])
 
     fields = {"events", "secret", "profile", "cron_job", "deliver", "prompt", "filters", "managed_by"}
-    run.step("the subscriptions file is mode 0600 valid JSON with one entry per route carrying the reader's fields, the literal secret and the kit's marker; the static config keeps its ${VAR} form",
+    run.step("the subscriptions file is mode 0600 valid JSON with one entry per route carrying the reader's fields, the literal secret and the kit's marker; config.yaml holds no route and no secret",
              stat.S_IMODE(store.stat().st_mode) == 0o600 and sorted(stored) == sorted(names) and all(set(entry) == fields for entry in stored.values())
              and all(entry["secret"] == secret and entry["profile"] == "crm-bot" and entry["cron_job"] == "faker-kit-babysit" and entry["deliver"] == "log" for entry in stored.values())
              and stored["crm-bot-issues"]["filters"] == [{"field": "action", "equals": "labeled"}, {"field": "label.name", "equals": "faker:fix"}]
-             and yaml.safe_load(config_path.read_text())["platforms"]["webhook"]["extra"]["routes"]["crm-bot-pr"]["secret"] == "${" + secret_env("crm-bot") + "}",
+             and "routes" not in yaml.safe_load(config_path.read_text())["platforms"]["webhook"]["extra"] and secret not in config_path.read_text(),
              json.dumps({k: sorted(v) for k, v in stored.items()}))
 
     first = stamp(store)
@@ -213,14 +227,14 @@ def hot_load_scenario(run: Run, machine_yaml: str) -> None:
     seeded = json.dumps({**json.loads(store.read_text()), **foreign, "crm-bot-legacy": legacy}, indent=2, ensure_ascii=False)
     store.write_text(seeded)
     config = yaml.safe_load(config_path.read_text())
-    config["platforms"]["webhook"]["extra"]["routes"]["crm-bot-legacy"] = {"events": ["pull_request"], "profile": "crm-bot"}
+    config["platforms"]["webhook"]["extra"].setdefault("routes", {})["crm-bot-legacy"] = {"events": ["pull_request"], "profile": "crm-bot"}
     config_path.write_text(yaml.safe_dump(config, sort_keys=True))
     code, _ = add()
     pruned = store.read_text()
     left = json.loads(pruned)
     run.step("a stale route name is dropped from the subscriptions file and the static config in one pass, and entries the kit did not write survive byte for byte, a lookalike without its marker too",
              code == 0 and stale_route("crm-bot-legacy", "crm-bot") and "crm-bot-legacy" not in left
-             and "crm-bot-legacy" not in yaml.safe_load(config_path.read_text())["platforms"]["webhook"]["extra"]["routes"]
+             and "crm-bot-legacy" not in yaml.safe_load(config_path.read_text())["platforms"]["webhook"]["extra"].get("routes", {})
              and all(block(name, entry) in seeded and block(name, entry) in pruned for name, entry in foreign.items())
              and sorted(left) == sorted([*names, *foreign]) and stat.S_IMODE(store.stat().st_mode) == 0o600, json.dumps(sorted(left)))
 
@@ -232,8 +246,9 @@ def hot_load_scenario(run: Run, machine_yaml: str) -> None:
     store.write_bytes(b"[not an object")
     code, out, err = run.kit(*crm, bot=None, post=reader)
     shown.extend([out, err])
-    run.step("a subscriptions file that is not a JSON object is left as it is, add-project still finishes and names the file without printing its content",
-             code == 0 and store.read_bytes() == b"[not an object" and "left it as it is" in err and "not an object\"" not in err and "[not an object" not in err, err.strip()[:200])
+    run.step("a subscriptions file that is not a JSON object is left as it is, add-project names the file and fails the route layer with exit 6 without printing its content",
+             code == EXIT_HOOKS and store.read_bytes() == b"[not an object" and "left it as it is" in err and "faker-kit: webhook route: crm-bot-pr is not in the webhook subscriptions" in err
+             and "not an object\"" not in err and "[not an object" not in err, err.strip()[:300])
 
     logs = "".join(path.read_text() for path in (run.gh_log, run.hermes / "hermes-calls.log", run.claude_log) if path.exists())
     run.step("the fixture secret appears in no command output, no error text, no gh call and no hermes call of the whole run",
@@ -253,11 +268,7 @@ def fallback_scenario(run: Run, machine_yaml: str, agent_turn: dict[str, str], b
              and len(misses) == 2 * 6 and [h["ping"] for h in owned["webhooks"]] == ["ok", "ok"] and owned["webhooks_live"] is True and len(run.sleeps) <= 2 * 5 + 2 * 5,
              json.dumps([owned.get("loaded"), len(misses), len(run.sleeps)]))
 
-    config_path = run.hermes / "config.yaml"
-    config = yaml.safe_load(config_path.read_text())
-    for name in (f"crm-bot-{kind}" for kind in ROUTE_JOBS):
-        config["platforms"]["webhook"]["extra"]["routes"].pop(name)
-    config_path.write_text(yaml.safe_dump(config, sort_keys=True))
+    (run.hermes / SUBSCRIPTIONS).write_text("{}\n")
     fresh = PalReader(run.hermes, reads_dynamic=False)
     restarts = fresh.restarts()
     code, out, err = run.kit(*crm, bot=bootstrap, env=agent_turn, post=fresh)
@@ -283,7 +294,6 @@ def layers_scenario(run: Run, machine_yaml: str, agent_turn: dict[str, str], boo
     crm = ("add-project", "acme/crm", "--bot", "crm-bot", "--project", "crm")
     (run.team / "machine.yaml").write_text(machine_yaml)
     run.update_gh(lambda state: state.update({"repo": "acme/crm"}))
-    config_path = run.hermes / "config.yaml"
     jobs_file = run.hermes / "profiles" / "crm-bot" / "jobs.json"
     names = ("route", "delivery", "wake")
 
@@ -323,22 +333,18 @@ def layers_scenario(run: Run, machine_yaml: str, agent_turn: dict[str, str], boo
              code == EXIT_HOOKS and states(silent)["route"] == "failed" and unreachable.fired == [] and "connection refused" in err, json.dumps([code, err.strip()[:160]]))
 
     def stale_gateway() -> PalReader:
-        config = yaml.safe_load(config_path.read_text())
-        route = config["platforms"]["webhook"]["extra"]["routes"]["crm-bot-pr"]
-        route["events"] = [event for event in route["events"] if event != "pull_request"]
-        config_path.write_text(yaml.safe_dump(config, sort_keys=True))
-        return PalReader(run.hermes)
+        return PalReader(run.hermes, held=held_copies("crm-bot", lambda route: route.update(events=[event for event in route["events"] if event != "pull_request"])))
 
     stale = stale_gateway()
     restarts = stale.restarts()
     code, broken, err = run_add(stale, bootstrap, agent_turn)
-    run.step("a gateway that holds a route without pull_request answers 200 ignored where the kit expects 202: add-project exits 6,"
-             " names the delivery layer and the event in one line, marks the event ignored with the reason, and does not restart from a bot's turn",
-             code == 6 and states(broken) == {"route": "ok", "delivery": "failed", "wake": "ok"}
-             and broken["events"]["pull_request"] == "ignored: the loaded route does not list pull_request"
-             and broken["events"]["push"] == "delivered" and err.count("faker-kit: webhook delivery: pull_request ignored: the loaded route does not list pull_request") == 1
-             and any("faker-kit gateway restart" in step for step in broken["next"]) and stale.restarts() == restarts and secret not in err,
-             json.dumps([broken.get("events", {}).get("pull_request"), err.strip()[:200]]))
+    run.step("a gateway that holds a route without pull_request answers 200 ignored where the kit expects 202: from a bot's turn add-project does not restart it,"
+             " marks the event ignored with the reason, reports the delivery layer pending, prints one line saying the routes become current at the next restart, and exits 0",
+             code == 0 and states(broken) == {"route": "ok", "delivery": "pending", "wake": "ok"} and broken["hook_failures"] == []
+             and broken["events"]["pull_request"] == "ignored: the loaded route does not list pull_request" and broken["events"]["push"] == "delivered"
+             and err.count("faker-kit: webhook routes: ") == 1 and "become current at its next restart" in err and "a bot's turn never restarts the gateway" in err
+             and "faker-kit gateway restart" in err and any("faker-kit gateway restart" in step for step in broken["next"]) and stale.restarts() == restarts and secret not in err,
+             json.dumps([broken.get("events", {}).get("pull_request"), err.strip()[:300]]))
 
     stale = stale_gateway()
     restarts = stale.restarts()
@@ -348,11 +354,7 @@ def layers_scenario(run: Run, machine_yaml: str, agent_turn: dict[str, str], boo
              and set(healed["events"].values()) == {"delivered"} and healed["hook_failures"] == [], json.dumps(healed.get("events"))[:200])
 
     def predecessor_gateway() -> PalReader:
-        config = yaml.safe_load(config_path.read_text())
-        route = config["platforms"]["webhook"]["extra"]["routes"]["crm-bot-pr"]
-        route["events"], route["filters"] = list(PR_EVENTS), []
-        config_path.write_text(yaml.safe_dump(config, sort_keys=True))
-        return PalReader(run.hermes)
+        return PalReader(run.hermes, held=held_copies("crm-bot", lambda route: route.update(events=list(PR_EVENTS), filters=[])))
 
     def event_probes(reader: PalReader, started: int) -> set[str]:
         return {event for (path, event), at in zip(reader.sent, reader.sent_before_start, strict=True) if at == started and path.endswith("-pr") and event != "ping"}
@@ -361,8 +363,8 @@ def layers_scenario(run: Run, machine_yaml: str, agent_turn: dict[str, str], boo
     restarts = old.restarts()
     code, withheld, err = run_add(old, bootstrap, agent_turn)
     run.step("a gateway that started before the kit gave the pr route its probe filter is asked only the route's identity event: no pull request event is probed,"
-             " no run starts, the delivery layer fails with exit 6 and one step left, and a bot's turn does not restart the gateway",
-             code == EXIT_HOOKS and old.fired == [] and not old.dropped and event_probes(old, 1) == {identity}
+             " no run starts, the delivery layer is pending with one step left and exit 0, and a bot's turn does not restart the gateway",
+             code == 0 and withheld["hook_failures"] == [] and states(withheld)["delivery"] == "pending" and old.fired == [] and not old.dropped and event_probes(old, 1) == {identity}
              and {withheld["events"][event] for event in PR_EVENTS} == {"ignored: the loaded route is not the kit's current definition, so no probe was sent"}
              and withheld["events"]["issues"] == "delivered"
              and any("faker-kit gateway restart" in step for step in withheld["next"]) and old.restarts() == restarts and secret not in err,
@@ -472,12 +474,7 @@ def events_scenario(run: Run, machine_yaml: str) -> None:
     run.step("events: host status reports every event of every route per layer (github, gateway, public) and none is not delivered",
              set(row["event_layers"]) == {*PR_EVENTS, "issues"} and all(set(v) == {"github", "gateway", "public"} for v in row["event_layers"].values())
              and all(v["github"] == v["gateway"] == "delivered" for k, v in row["event_layers"].items() if k in PR_EVENTS), json.dumps(row["event_layers"])[:300])
-    config_path = run.hermes / "config.yaml"
-    config = yaml.safe_load(config_path.read_text())
-    route = config["platforms"]["webhook"]["extra"]["routes"]["crm-bot-pr"]
-    route["events"] = [e for e in route["events"] if e != "check_run"]
-    config_path.write_text(yaml.safe_dump(config, sort_keys=True))
-    stale = PalReader(run.hermes)
+    stale = PalReader(run.hermes, held=held_copies("crm-bot", lambda route: route.update(events=[e for e in route["events"] if e != "check_run"])))
     status = host_status(run, stale)
     row = next(r for r in status["data"]["projects"] if r["project"] == "crm")
     restarts = stale.restarts()
@@ -486,11 +483,7 @@ def events_scenario(run: Run, machine_yaml: str) -> None:
              row["event_layers"]["check_run"]["gateway"] == "not delivered" and row["event_layers"]["push"]["gateway"] == "delivered"
              and code == 0 and stale.restarts() == restarts + 1 and "faker-kit: webhook" not in err, err.strip()[:300])
 
-    config = yaml.safe_load(config_path.read_text())
-    route = config["platforms"]["webhook"]["extra"]["routes"]["crm-bot-pr"]
-    route["events"], route["filters"] = list(PR_EVENTS), []
-    config_path.write_text(yaml.safe_dump(config, sort_keys=True))
-    old = PalReader(run.hermes)
+    old = PalReader(run.hermes, held=held_copies("crm-bot", lambda route: route.update(events=list(PR_EVENTS), filters=[])))
     status = host_status(run, old)
     row = next(r for r in status["data"]["projects"] if r["project"] == "crm")
     restarts = old.restarts()
@@ -511,3 +504,111 @@ def delivery_of(reader: PalReader, secret: str, event: str, payload: dict, deliv
 def host_status(run: Run, reader: PalReader) -> dict:
     _code, out, _err = run.kit("host", "status", bot=None, post=reader)
     return json.loads(out)
+
+
+def upgrade_scenario(run: Run, machine_yaml: str, agent_turn: dict[str, str], bootstrap: str) -> None:
+    bots = (("crm-bot", "crm", "acme/crm"), ("outlet-bot", "outlet", "acme/outlet"))
+    listed = "".join(f"  - bot: {bot}\n    project: {project}\n    repo: {repo}\n" for bot, project, repo in bots)
+    machine = re.sub(r"projects:\n(?:  .*\n)+", "projects:\n" + listed, machine_yaml)
+    machine_file = run.team / "machine.yaml"
+    machine_file.write_text(machine)
+    config_path, store = run.hermes / "config.yaml", run.hermes / SUBSCRIPTIONS
+    operator = {"deploy-route": {"events": ["push"], "secret": "operator-secret", "profile": "default", "cron_job": "deploys", "deliver": "log", "prompt": "deploy", "filters": []}}
+    refused = {"E2E_GATEWAY_FAIL": REFUSAL}
+
+    def install(post: PalReader, env: dict[str, str] | None = None, bot: str | None = None) -> tuple[int, str, str]:
+        return run.kit("install", "--config", str(machine_file), bot=bot, env=env, post=post)
+
+    def restart_calls() -> int:
+        return sum(1 for call in calls_of(run) if call == RESTART)
+
+    def serve_both(state: dict) -> None:
+        twin = copy.deepcopy({key: value for key, value in state.items() if key != "alt"})
+        twin["repo"] = "acme/outlet"
+        state.update(repo="acme/crm", alt={"acme/outlet": twin})
+
+    run.update_gh(serve_both)
+    for bot, project, repo in bots:
+        code, _, err = run.kit("add-project", repo, "--bot", bot, "--project", project, bot=None, post=PalReader(run.hermes))
+        assert code == 0, err
+    secrets = {bot: read_env(run.hermes)[secret_env(bot)] for bot, _, _ in bots}
+    predecessor = {bot: held_copies(bot, lambda route: route.update(events=github_events(route))) for bot, _, _ in bots}
+    config = yaml.safe_load(config_path.read_text())
+    config["platforms"]["webhook"]["extra"]["routes"] = {**{name: route for bot in predecessor for name, route in predecessor[bot].items()}, **operator}
+    config_path.write_text(yaml.safe_dump(config, sort_keys=True))
+    store.write_text(json.dumps({name: {**route, "secret": secrets[bot], "managed_by": "faker-kit"} for bot in predecessor for name, route in predecessor[bot].items()}, indent=2) + "\n")
+    store.chmod(0o600)
+    names = [name for bot in predecessor for name in predecessor[bot]]
+
+    gateway = PalReader(run.hermes, refuses_restart=True)
+    before = restart_calls()
+    code, out, err = install(gateway, refused)
+    current = json.loads(store.read_text())
+    config_now = yaml.safe_load(config_path.read_text())["platforms"]["webhook"]
+    pending = [line for line in err.splitlines() if line.startswith(PENDING_LINE)]
+    run.step("upgrade: a gateway that still holds the old static copies and refuses to restart gets one restart attempt for two projects, and install exits 0 with one line per machine"
+             " that says the routes become current at the next restart, why none happened, and the one command to run",
+             code == 0 and restart_calls() == before + 1 and len(pending) == 1 and "become current at its next restart" in pending[0] and REFUSAL in pending[0]
+             and "faker-kit gateway restart" in pending[0] and "hook_failures" not in out and "faker-kit: webhook " not in err.replace(pending[0], ""),
+             json.dumps([code, restart_calls() - before, pending, err.strip()[-300:]]))
+
+    identities = {identity_event(routes(bot)[f"{bot}-pr"]) for bot, _, _ in bots}
+    probed = {event for path, event in gateway.sent if path.endswith("-pr") and event != "ping"}
+    run.step("upgrade: while it holds the old copies the gateway is asked only each pr route's identity event, so no pull request event is probed and no babysit run starts",
+             gateway.fired == [] and not gateway.dropped and probed == identities, json.dumps(sorted(probed)))
+
+    logs = "".join(path.read_text() for path in (run.gh_log, run.hermes / "hermes-calls.log") if path.exists())
+    run.step("upgrade: the kit's routes now live only in the subscriptions file at the current definition, config.yaml keeps the platform enabled with its host and port"
+             " and the operator's own route byte for byte, and no secret reached config.yaml, the output or the logs",
+             sorted(current) == sorted(names) and all(current[name]["events"] == routes(bot)[name]["events"] for bot in predecessor for name in predecessor[bot])
+             and stat.S_IMODE(store.stat().st_mode) == 0o600 and config_now["enabled"] is True and config_now["extra"].get("host") and config_now["extra"].get("port")
+             and config_now["extra"]["routes"] == operator and not any(secret in config_path.read_text() + out + err + logs for secret in secrets.values()),
+             json.dumps([sorted(config_now["extra"]), sorted(config_now["extra"].get("routes", {}))]))
+
+    settled = (config_path.read_bytes(), stamp(store))
+    calls_before = len(calls_of(run))
+    code, _, err = install(gateway, refused)
+    config_calls = [call for call in calls_of(run)[calls_before:] if call[:3] == ["-p", "default", "config"]]
+    run.step("upgrade: a second run changes no byte of config.yaml or the subscriptions file, makes no config call, and still reports the one line while the gateway holds its old copies",
+             code == 0 and settled == (config_path.read_bytes(), stamp(store)) and config_calls == [] and err.count(PENDING_LINE) == 1, json.dumps([code, config_calls, err.strip()[-200:]]))
+
+    before = restart_calls()
+    code, out, err = run.kit("add-project", "acme/crm", "--bot", "crm-bot", "--project", "crm", bot=bootstrap, env=agent_turn, post=gateway)
+    run.step("upgrade: add-project from a bot's turn in the same state makes no restart attempt, names that reason in the one line, and exits 0",
+             code == 0 and restart_calls() == before and err.count(PENDING_LINE) == 1 and "a bot's turn never restarts the gateway" in err, err.strip()[-300:])
+
+    wiring = {"monotonic": lambda: run.clock, "process_rows": lambda: ""}
+
+    def spawn(run_id: str, drain: int) -> None:
+        run.kit("gateway", "restart", "--worker", "--run-id", run_id, "--drain", str(drain), bot=bootstrap, env=agent_turn, post=gateway, wiring=wiring)
+
+    before = restart_calls()
+    code, line, err = run.kit("gateway", "restart", "--drain", "0", bot=bootstrap, env=agent_turn, post=gateway, wiring={**wiring, "gateway_spawn": spawn})
+    restarted = PalReader(run.hermes)
+    code_after, out, err_after = install(restarted)
+    run.step("upgrade: the one named step, faker-kit gateway restart, restarts the gateway, after which every route of every project is current and refresh is quiet with no further restart",
+             code == 0 and line.startswith("gateway restart ok") and code_after == 0 and err_after == "" and restart_calls() == before + 1
+             and restarted.static.keys() == operator.keys() and restarted.fired == [], json.dumps([line.strip()[:120], err_after.strip()[:200]]))
+
+    def older(name: str, entry: dict) -> dict:
+        if not name.endswith("-pr"):
+            return entry
+        return {**entry, "events": [event for event in entry["events"] if event not in ("pull_request", identity_event(entry))], "filters": []}
+
+    live = PalReader(run.hermes)
+    stored = json.loads(store.read_text())
+    store.write_text(json.dumps({name: older(name, entry) for name, entry in stored.items()}, indent=2) + "\n")
+    closed = {"action": "closed", "pull_request": {"number": 9, "merged": True}, "repository": {"full_name": "acme/crm"}}
+    unseen = delivery(live, "crm-bot", secrets["crm-bot"], "pull_request", closed, "before-definition-change")
+    before = restart_calls()
+    code, out, err = install(live)
+    seen = delivery(live, "crm-bot", secrets["crm-bot"], "pull_request", closed, "after-definition-change")
+    run.step("upgrade: with the routes in the subscriptions file only, a change of the kit's route definition is live at the next event with zero restarts: the old definition ignored"
+             " a pull request event, the refresh rewrites it, the gateway then accepts the event and wakes the bot, and install exits 0 with nothing left to do",
+             unseen == 200 and code == 0 and err == "" and restart_calls() == before and seen == 202 and live.fired[-1][0] == "crm-bot"
+             and json.loads(store.read_text())["crm-bot-pr"]["events"] == routes("crm-bot")["crm-bot-pr"]["events"], json.dumps([unseen, seen, err.strip()[:200]]))
+
+    final = (config_path.read_bytes(), stamp(store))
+    code, _, err = install(live)
+    run.step("upgrade: a run with nothing to change writes nothing and restarts nothing",
+             code == 0 and final == (config_path.read_bytes(), stamp(store)) and restart_calls() == before and err == "", err.strip()[:200])
