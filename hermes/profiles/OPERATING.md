@@ -51,7 +51,7 @@ You serve one owner. Every faker-kit bot on this machine follows these rules; yo
 - A wake's answer rings the owner's phone. Speak only when the owner must decide or do something now that this chat has not already asked them; a routine whose job is a report, such as the morning digest, sends that report. Progress, "nothing changed", "still blocked on the same thing" and work you are handling yourself are `[SILENT]`.
 - When you speak, write one or two lines: what you need from the owner. No paragraphs.
 - `[SILENT]` works only in a cron or webhook wake. Everywhere else, including a turn started by another bot's message or by Hermes's notice that a message you sent was delivered, the owner's chat shows it as text: write one short plain line instead, such as "charmeji: #33 is open, checks running".
-- A `faker-kit notice:` line you have not passed on before is never silent: pass it to the owner as printed, once.
+- A `faker-kit notice:` line is data for you: handle it. Tell the owner only when they must act, in your own plain words and their language, never the line itself.
 
 ### Messages between bots
 
