@@ -232,9 +232,10 @@ class Profiles:
             fcntl.flock(handle, fcntl.LOCK_EX)
             yield
 
-    def ensure_jobs(self, bot: str, spec: str, intervals: dict[str, str], slack_channel: str | None, enabled: bool, chief: str | None = None) -> JobChanges:
+    def ensure_jobs(self, bot: str, spec: str, intervals: dict[str, str], slack_channel: str | None, enabled: bool, chief: str | None = None,
+                    features: frozenset[str] = frozenset()) -> JobChanges:
         with self.job_lock(bot):
-            return self.register_jobs(bot, spec, intervals, slack_channel, enabled, chief)
+            return self.register_jobs(bot, spec, intervals, slack_channel, enabled, chief, features)
 
     def keep_one(self, bot: str, copies: dict[str, list[dict]], wanted: set[str], records: dict[str, dict]) -> tuple[dict[str, dict], list[str]]:
         kept: dict[str, dict] = {}
@@ -261,8 +262,11 @@ class Profiles:
                 named.setdefault(kit_name, []).append({**copy, "misnamed": True} if kit_name != name else copy)
         return {name: sorted(found, key=lambda c: "misnamed" in c) for name, found in named.items()}
 
-    def register_jobs(self, bot: str, spec: str, intervals: dict[str, str], slack_channel: str | None, enabled: bool, chief: str | None = None) -> JobChanges:
-        jobs = cron_spec(self.pkg / "cron" / spec, bot, chief)
+    def register_jobs(self, bot: str, spec: str, intervals: dict[str, str], slack_channel: str | None, enabled: bool, chief: str | None = None,
+                      features: frozenset[str] = frozenset()) -> JobChanges:
+        listed = cron_spec(self.pkg / "cron" / spec, bot, chief)
+        jobs = [job for job in listed if job["needs"] is None or job["needs"] in features]
+        unwanted = tuple(job["name"] for job in listed if job not in jobs)
         records = self.job_records(bot)
         existing, duplicates = self.keep_one(bot, self.by_kit_name(cron_copies(hermes("-p", bot, "cron", "list", "--all")), jobs), {job["name"] for job in jobs}, records)
         scripts = {job["name"]: self.job_script(bot, self.pkg / "cron" / "scripts" / job["script"]) for job in jobs if job["script"]}
@@ -305,7 +309,7 @@ class Profiles:
             if enabled and not current["enabled"] and (records.get(job["name"]) or {}).get("awaiting_login") is True:
                 hermes("-p", bot, "cron", "resume", current["id"])
                 edited = True
-        removed = self.retire_jobs(bot, RETIRED_JOBS.get(spec, ()), existing, {target.name for target, _ in scripts.values()})
+        removed = self.retire_jobs(bot, (*RETIRED_JOBS.get(spec, ()), *unwanted), existing, {target.name for target, _ in scripts.values()})
         if created or edited or removed or duplicates:
             waiting = set() if enabled else {*created, *(name for name, record in records.items() if record.get("awaiting_login") is True)}
             self.record_jobs(bot, digests, waiting)

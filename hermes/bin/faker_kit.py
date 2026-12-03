@@ -39,6 +39,7 @@ from faker_kit_asks import finished_units, owner_asks
 from faker_kit_attempts import MergedCheck, Verdict, earlier_attempts, judge, merged_answer, merged_of, named_elsewhere, owner_of, replacement_of, unit_pulls_of, work_owners
 from faker_kit_backfill import backfill, backfill_refs
 from faker_kit_batch import HeldRunners, read_steps, run_steps
+from faker_kit_canary import Canary, GithubWorld, Plan, Said, quota_held
 from faker_kit_card_watch import (
     LAUNCH_RUN,
     STALE_LAUNCH_REASON,
@@ -118,7 +119,7 @@ from faker_kit_incidents import FetchStatus, IncidentStore, Watch, fetch_status
 from faker_kit_issues import LABELS, IssueStore, Reports
 from faker_kit_item_scan import Scan, find_item, item_listing, run_scan
 from faker_kit_items import OWNER_QUESTION, SOURCE_SUMMARY, blocking, quoted, with_close
-from faker_kit_kanban import CLAIM_TTL, EXTERNAL, Card, Kanban, KanbanError, KanbanRunner, cutover, hermes_runner
+from faker_kit_kanban import CLAIM_TTL, EXTERNAL, Card, Kanban, KanbanError, KanbanRunner, Visible, cutover, hermes_runner
 from faker_kit_landing import APPROVED, REJECTED, VERIFICATION_LIMIT, Land, ReviewFact, Verification, Verify, landing_verdict, refusal_text, standing_approvals
 from faker_kit_landing import Facts as LandingFacts
 from faker_kit_landing import Hold as LandingHold
@@ -303,9 +304,10 @@ LOOP_ACTIONS = {"chief": ("show", "set", "digest", "migrate", "reconcile", "back
 ROLE_COMMANDS = {
     "project": {"launch", "merge", "status", "andon", "incidents", "issues", "loop", "news", "session", "item", "pickup", "host", "packet", "gateway", "batch"},
     "bootstrap": {"add-project", "launch", "status", "andon", "refresh", "import", "gateway", "webhooks"},
-    "chief": {"status", "handoff", "packet", "loop", "item", "add-project", "merge", "refresh", "pickup", "host", "gateway", "webhooks"},
+    "chief": {"status", "handoff", "packet", "loop", "item", "add-project", "merge", "refresh", "pickup", "host", "gateway", "webhooks", "canary"},
 }
 HOST_BOT_ROLES = ("chief", "project")
+CANARY_FEATURE = "canary"
 OWNER_ONLY = {"install", "runner", "projects", "host"}
 OWNER_SHELL_ONLY = OWNER_ONLY | {"metrics"}
 SECRET_COMMANDS = {"install", "projects", "host"}
@@ -1626,8 +1628,10 @@ class Kit:
         if everything or caller is None or caller.role != "project":
             machine = self.andon.read(MACHINE)
             lines = [f"ANDON for the machine: {machine.reason}. Nothing new starts in any project."] if machine else []
+            hidden = self.hidden_projects()
             for bot in sorted(policy.projects().values(), key=lambda b: b.project or ""):
-                lines.append(self.project_line(bot))
+                if bot.project not in hidden:
+                    lines.append(self.project_line(bot))
             return lines or ["no projects"]
         gh = Gh(self.home, caller.name, str(caller.repo), self.run)
         default = gh.default_branch()
@@ -1672,9 +1676,22 @@ class Kit:
         chief = next((b.name for b in self.policy().bots.values() if b.role == "chief"), None)
         return {"chief": chief, "tracked": tracked, "asks": owner_asks(self.review_cards(bot), {str(bot.project): str(bot.repo)}, bot.name)}
 
+    def hidden_projects(self) -> frozenset[str]:
+        try:
+            machine = self.kept_machine()
+        except MachineError:
+            return frozenset()
+        setting = machine.canary if machine is not None else None
+        return frozenset(p.project for p in machine.projects if p.bot == setting.bot) if machine is not None and setting is not None else frozenset()
+
+    def visible_kanban(self, caller: Bot, shared: bool = False) -> Kanban:
+        kanban = self.pass_kanban(caller) if shared else self.kanban(caller)
+        hidden = self.hidden_projects() if caller.role == "chief" else frozenset()
+        return Visible(kanban.run, hidden) if hidden else kanban
+
     def review_cards(self, bot: Bot) -> list[Card]:
         try:
-            return self.kanban(bot).cards(False) if cutover(self.home) else []
+            return self.visible_kanban(bot).cards(False) if cutover(self.home) else []
         except KanbanError:
             return []
 
@@ -1897,9 +1914,10 @@ class Kit:
             raise Refused(f"loop {action} takes no part id or changes; use loop set <id>")
         if action == "digest":
             checked = self.loop_check(caller, budget=budget)
-            return {**cards.digest(self.now()), **reconciled, "check": checked["lines"], "finished": finished_units(self.review_cards(caller)),
+            digest = CardLoop(self.visible_kanban(caller), self.home, caller.name, self.role_repos(caller)).digest(self.now())
+            return {**digest, **reconciled, "check": checked["lines"], "finished": finished_units(self.review_cards(caller)),
                     "partial": bool(reconciled["reconcile"]["partial"] or checked["partial"]), "check_unreached": checked["unreached"]}
-        return cards.show(everything)
+        return CardLoop(self.visible_kanban(caller), self.home, caller.name, self.role_repos(caller)).show(everything)
 
     def unit_evidence(self, caller: Bot, target: int | str, state: str | None, prs: list[int], waits_on: str | None, reported: bool, evidence: list[str] | None) -> dict:
         if state or prs or waits_on or reported:
@@ -1939,8 +1957,8 @@ class Kit:
         if not cutover(self.home):
             return {"findings": [], "lines": [], "ok": True, "needs_action": False, "cutover": False, "partial": False, "unreached": [], "causes": cause_view({})}
         pickup = read_pickup(self.home).enabled
-        return check_cards(self.pass_kanban(caller), caller.role, caller.project, self.open_units(caller), self.now(), caller.name, evidence, self.summary_time(caller),
-                           budget or Budget.start(self.monotonic), Checkpoint(self.home, caller.name, "check"),
+        return check_cards(self.visible_kanban(caller, True), caller.role, caller.project, self.open_units(caller), self.now(), caller.name, evidence,
+                           self.summary_time(caller), budget or Budget.start(self.monotonic), Checkpoint(self.home, caller.name, "check"),
                            (lambda cards, project: self.slots_for(cards, project).free) if pickup else None)
 
     def summary_time(self, caller: Bot) -> Callable[[dict], float | None]:
@@ -2979,7 +2997,7 @@ class Kit:
         self.andon.drop(name)
         return {"stopped": False, "closed": closed}
 
-    def sync_bot(self, bot: Bot, model: str | None, config_dir: str | None, provider: str | None = None) -> dict:
+    def sync_bot(self, bot: Bot, model: str | None, config_dir: str | None, provider: str | None = None, machine: Machine | None = None) -> dict:
         home = self.profiles.refresh(bot.name, bot.role, model, config_dir, provider)
         out: dict = {"bot": bot.name, "role": bot.role}
         (self.home / "briefs" / bot.name).mkdir(parents=True, exist_ok=True)
@@ -2996,7 +3014,8 @@ class Kit:
             out["jobs_active"] = active
         if bot.role == "chief":
             active = self.profiles.github_login(home, self.machine_login())
-            changes = self.profiles.ensure_jobs(bot.name, "chief-jobs.md", {}, None, active)
+            machine = machine or self.kept_machine()
+            changes = self.profiles.ensure_jobs(bot.name, "chief-jobs.md", {}, None, active, features=frozenset({CANARY_FEATURE}) if machine is not None and machine.canary else frozenset())
             out["jobs_created"], out["jobs_removed"] = changes.created, changes.removed
             if changes.duplicates:
                 out["jobs_duplicates_removed"] = changes.duplicates
@@ -3210,6 +3229,30 @@ class Kit:
         if result.get("state") not in ("ok", "joined", "requested", "running"):
             raise Refused(str(result.get("line")))
         return [str(result.get("line"))]
+
+    def canary_check(self) -> Canary | None:
+        machine = self.kept_machine()
+        setting = machine.canary if machine is not None else None
+        if setting is None:
+            return None
+        project = next(p for p in (machine.projects if machine else ()) if p.bot == setting.bot)
+        profiles = [self.profiles.home(name) for name in dict.fromkeys((setting.bot, *([machine.chief] if machine and machine.chief else [])))]
+        world = GithubWorld(Gh(self.home, "canary", project.repo, self.run), SessionReports(self.home, setting.bot, self.now), lambda: quota_held(profiles, self.now()))
+        return Canary(self.home, Plan(setting.bot, project.project, project.repo, setting.at), world, self.now)
+
+    def canary_command(self, action: str, as_json: bool) -> object:
+        canary = self.canary_check()
+        if action == "tick":
+            said = canary.tick() if canary is not None else Said()
+            return {"kind": said.kind, "text": said.text, "stage": said.stage}
+        if canary is None:
+            return {"configured": False} if as_json else ["no canary is set in the machine config"]
+        view = canary.view()
+        if as_json:
+            return view
+        shown = ", ".join(f"{stage} {seconds}s" for stage, seconds in view["durations"].items()) or "no stage finished yet"
+        days = (f"{row['day']}: " + ("ok" if row["ok"] else f"failed at {row['failed_stage']}") for row in view["history"][-7:])
+        return [f"canary {view['project']}: {view['stage']}, daily at {view['at']}; this run: {shown}", *days]
 
     def webhooks_command(self, as_json: bool) -> object:
         report = heal_webhooks(self)
@@ -3654,7 +3697,7 @@ class Kit:
         for bot in sorted(policy.bots.values(), key=lambda b: b.name):
             if bot.name not in done:
                 bot_model, bot_provider = chosen.get(bot.name, (None, None))
-                synced = self.sync_bot(bot, bot_model, config_dir, bot_provider)
+                synced = self.sync_bot(bot, bot_model, config_dir, bot_provider, machine)
                 if bot.role == "project":
                     synced["labels"] = self.sync_labels(bot)
                 refreshed.append(synced)
@@ -3910,6 +3953,10 @@ def parser() -> argparse.ArgumentParser:
                          "a failed babysit run. Prints nothing unless the owner has something to do")
     cmd.add_argument("action", choices=("heal",))
     cmd.add_argument("--json", action="store_true")
+    cmd = sub.add_parser("canary", description="The daily check that the whole coding flow works on a test repository: without an action it prints the check's state and each step's "
+                         "recent durations; tick (the kit's job) advances it and prints the one line to say, if any")
+    cmd.add_argument("action", nargs="?", choices=("status", "tick"), default="status")
+    cmd.add_argument("--json", action="store_true")
     cmd = sub.add_parser("host")
     cmd.add_argument("action", choices=HOST_ACTIONS)
     cmd.add_argument("--json", action="store_true", default=True, help="accepted and always on: host prints one JSON envelope for the Pal app")
@@ -4062,7 +4109,9 @@ def metrics_command(args: argparse.Namespace, kit: Kit) -> object:
     until = parse_moment(args.until) if args.until else kit.now()
     since = parse_moment(args.since) if args.since else until - args.days * 86400
     options = MetricsOptions(since, until, tuple(r for r in args.repos.split(",") if r), args.only_repos, args.pi, args.pi_days, args.reference, args.platform_rules)
-    report = run_metrics(options, home=kit.home, run=kit.run, tool=kit.tool, now=kit.now, policy_repos=lambda: kit.policy().all_repos(), local_home=kit.root,
+    hidden = kit.hidden_projects()
+    report = run_metrics(options, home=kit.home, run=kit.run, tool=kit.tool, now=kit.now, local_home=kit.root,
+                         policy_repos=lambda: [repo for b in kit.policy().bots.values() if b.project not in hidden for repo in b.repos],
                          progress=lambda line: print(f"faker-kit metrics: {line}", file=sys.stderr, flush=True))
     if args.out:
         kit.write_private(args.out, json.dumps(report, indent=2, sort_keys=True) + "\n")
@@ -4095,6 +4144,10 @@ def run_command(args: argparse.Namespace, kit: Kit, who: str, stdin: IO[bytes]) 
         return kit.project_names()
     if args.command == "webhooks":
         return kit.webhooks_command(args.json)
+    if args.command == "canary":
+        if args.action == "tick" and caller is not None and caller.role != "chief":
+            raise Refused("canary tick runs in the chief of staff's job")
+        return kit.canary_command(args.action, args.json)
     if args.command == "host":
         return {"status": kit.host_status, "update": kit.host_update, "reload": kit.host_reload, "rotate": kit.host_rotate}[args.action]()
     if args.command == "add-project":

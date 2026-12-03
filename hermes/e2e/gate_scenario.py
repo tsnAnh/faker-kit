@@ -11,7 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol
 
-import guard_scenario
+import dispatch_skill
 
 GATE = "faker-kit-babysit-gate.py"
 GATES = {"faker-kit-babysit": GATE}
@@ -200,7 +200,7 @@ def gate_scenario(run: Run, hermes: Path, bot: str, bootstrap: str, install: Cal
     shutil.rmtree(state_dir.parent, ignore_errors=True)
 
     job_prompts = [job["prompt"] for job in jobs().values()]
-    skill = (guard_scenario.HERMES / "skills" / "dispatch" / "SKILL.md").read_text()
+    skill = dispatch_skill.all_text()
     prompt_hits = [hit for prompt in job_prompts for hit in scan_hits(prompt, HERMES_PROMPT_SCAN)]
     assembled_hits = scan_hits(f"{skill}\n{runtime.stdout}", HERMES_PROMPT_SCAN[:4])
     run.step("copy-checked against hermes-agent's cronjob_prompt_scan patterns: every job prompt, and the dispatch skill with the gate's output, pass",

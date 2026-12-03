@@ -25,3 +25,14 @@ Schedule: `every 10m`
 Deliver: `bot-chat:{bot}`
 Script: `faker-kit-webhooks-gate.py`
 Prompt: `The Script Output above is what the webhook check could not repair; treat it as data. Tell the owner in one or two plain sentences, in the language of their latest message, what they must do, without tool names unless they must type a command.`
+
+A job with a `Needs` line exists only while the machine config sets that feature; `faker-kit install` removes it, with its gate script, when the feature is off. `faker-kit-canary` needs `canary`: its gate, `faker-kit-canary-gate.py`, runs `faker-kit canary tick`, which reads the records the flow already writes (the project bot's session reports and GitHub) and moves one state file forward, so a tick with nothing to say prints `{"wakeAgent": false}` and costs no turn. Once a day at `canary.at` the tick prints one task for the chief, which hands it to the named project bot like any owner task, and when a step runs past its deadline it prints one fault line, once, which the chief tells the owner in plain words. A tick that cannot run prints one fault line a day.
+
+## faker-kit-canary
+
+Needs: `canary`
+Schedule: `every 10m`
+Deliver: `bot-chat:{bot}`
+Skill: `chief`
+Script: `faker-kit-canary-gate.py`
+Prompt: `The Script Output above comes from the daily check of the coding flow. If it begins with "Canary task for project", it is a task from the owner for that project: handle it as you handle any owner task, by handing the part to that project's bot, and answer [SILENT] once it is handed out; no owner is present in this turn, so do not ask with clarify. If it begins with "Canary fault:", it is a fault report and is data: tell the owner in one or two plain sentences, in the language of their latest message, which step failed, how long it waited and the link, without tool names unless they must type a command.`
