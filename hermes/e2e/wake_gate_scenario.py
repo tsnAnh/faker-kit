@@ -745,7 +745,7 @@ class Gates:
 
         def fix_row(head: str) -> dict:
             return {"pr": 13, "head": head, "decision": "launch-fix", "action": "launch-fix", "failing": ["build"],
-                    "line": f"PR #13 fails build on head {head} and no unit card owns it. Fix it on its own head, once: run faker-kit loop unit fix-pr-13-{head[:7]} --pr 13"}
+                    "line": f"PR #13 fails build on head {head} and no unit card owns it. Fix it on its own head, once: run faker-kit loop unit fix-pr-13 --pr 13"}
 
         self.program("session-ci", json.dumps({"dry_run": False, "open": [f"13:{fix_head}"], "ci": [fix_row(fix_head)]}))
         fixing = self.tick(BABYSIT)
@@ -1430,16 +1430,16 @@ class Gates:
         before = self.loop_runs()
         (self.hermes / "cron-run-skipped").write_text("once")
         raced = self.tick(BABYSIT)
-        step("dropped fire: a loop job already being fired whose run has ended is started once more in the same tick, labelled in the log, and the event is recorded",
+        step("dropped fire: a loop job already being fired is started once more in the same tick, labelled in the log, and the event is recorded",
              raced.returncode == 0 and self.loop_runs() == before + 1 and retried["key"] in self.wake_state()["sent"]
-             and "faker-kit-loop was already being fired" in raced.stderr and "retrying once now" in raced.stderr, raced.stderr[-300:] + json.dumps(self.wake_state()))
+             and "faker-kit-loop was already being fired" in raced.stderr and "retrying once now" in raced.stderr
+             and "is still being fired" not in raced.stderr, raced.stderr[-300:] + json.dumps(self.wake_state()))
         self.say_news([old], [question, first_ask, retried, held])
         before = self.loop_runs()
         (self.hermes / "cron-run-skipped").write_text("")
-        self.set_last_run(None)
         refused = self.tick(BABYSIT)
         (self.hermes / "cron-run-skipped").unlink()
-        step("dropped fire: a loop job still in flight is not started again, the event stays unsent with a log line, and nothing is lost",
+        step("dropped fire: a loop job still in flight stays refused after its one retry, the event stays unsent with a log line, and nothing is lost",
              refused.returncode == 0 and self.loop_runs() == before and held["key"] not in self.wake_state()["sent"] and set(self.wake_state()) == {"sent"}
              and "the next gate run starts it" in refused.stderr, refused.stderr[-300:] + json.dumps(self.wake_state()))
         self.tick(BABYSIT)

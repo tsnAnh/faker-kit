@@ -67,11 +67,10 @@ def replace_line(facts: Facts, unit: str, branch: str, names: list[str]) -> str:
 
 FIX_ACTION = "launch-fix"
 FIX_UNIT_PREFIX = "fix-pr-"
-HEAD_CHARS = 7
 
 
-def fix_unit(number: int, head: str) -> str:
-    return f"{FIX_UNIT_PREFIX}{number}-{head[:HEAD_CHARS]}"
+def fix_unit(number: int) -> str:
+    return f"{FIX_UNIT_PREFIX}{number}"
 
 
 def fix_line(number: int, head: str, unit: str, branch: str, names: list[str]) -> str:
@@ -79,4 +78,5 @@ def fix_line(number: int, head: str, unit: str, branch: str, names: list[str]) -
     listed = ", ".join(names) or "its checks"
     return (f"PR #{number} fails {listed} on head {head} and no unit card owns it. Fix it on its own head, once: run faker-kit loop unit {unit} --title \"<what the fix changes>\" --pr {number}, "
             f"write its brief (CHANGES: repository: fix the failing checks of PR #{number}; continue branch {target}, open no new pull request, name {listed}) and launch it with faker-kit launch. "
-            "Launch one session only (the launch refuses a second while a card or claim for the pull request exists), never merge, never open a second pull request, and do not ask the owner")
+            "Launch one session only (the same unit id is the same card, and launch refuses a card that already has a session or a launch claim), "
+            "never merge, never open a second pull request, and do not ask the owner")

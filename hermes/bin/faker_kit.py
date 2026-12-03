@@ -2779,8 +2779,8 @@ class Kit:
         if state.kind != "failed":
             return {**row, "reason": f"checks are {state.kind}, which starts nothing"}, True
         names = red.failed_checks(runs, statuses)
-        line = red.fix_line(number, head, unit or red.fix_unit(number, head), str((pull.get("head") or {}).get("ref") or ""), names)
-        return {**row, "decision": red.FIX_ACTION, "action": red.FIX_ACTION, "failing": names, "unit": unit or red.fix_unit(number, head), "line": line}, True
+        line = red.fix_line(number, head, unit or red.fix_unit(number), str((pull.get("head") or {}).get("ref") or ""), names)
+        return {**row, "decision": red.FIX_ACTION, "action": red.FIX_ACTION, "failing": names, "unit": unit or red.fix_unit(number), "line": line}, True
 
     def ci_action(self, caller: Bot, kanban: Kanban, card: Card, fact: Facts, replacement: bool, names: list[str], branch: str, dry_run: bool) -> dict:
         decision = red.decide(fact, replacement)

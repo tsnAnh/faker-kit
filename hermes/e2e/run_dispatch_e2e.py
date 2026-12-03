@@ -629,8 +629,6 @@ elif args[:1] == ["cron"]:
         if (root / "cron-run-skipped").exists():
             if (root / "cron-run-skipped").read_text() == "once":
                 (root / "cron-run-skipped").unlink()
-                job["last_run"] = f"{datetime.now().astimezone().isoformat(timespec='seconds')}  ok"
-                jobs_path.write_text(json.dumps(jobs))
             print(f"Triggered job: {job['name']} ({job['id']})\n  Job is already being fired by the scheduler; not run again.")
             sys.exit(0)
         with (root / "cron-runs.log").open("a") as log:

@@ -103,13 +103,8 @@ def start_loop(chief: str) -> str:
         return FAILED
     answer = fire(chief, job["id"])
     if answer == BUSY:
-        again = loop_job(chief)
-        last = cron_list.last_run(again) if again is not None else None
-        ended = again is not None and last is not None and last.finished
-        sys.stderr.write(f"faker-kit gate: {LOOP_JOB} was already being fired, so its event stays unsent"
-                         f"{'; its in-flight run has ended, retrying once now' if ended else ''}\n")
-        if again is not None and ended:
-            answer = fire(chief, again["id"])
+        sys.stderr.write(f"faker-kit gate: {LOOP_JOB} was already being fired, so its event stays unsent; retrying once now\n")
+        answer = fire(chief, job["id"])
         if answer == BUSY:
             sys.stderr.write(f"faker-kit gate: {LOOP_JOB} is still being fired; the event stays unsent and the next gate run starts it\n")
     return answer

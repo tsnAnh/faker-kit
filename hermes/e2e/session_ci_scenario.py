@@ -198,7 +198,7 @@ def ci_scenario(run: Run, check_run: Callable[..., dict], workflow_run: Callable
     mutations, before_claude, before_writes = board.mutations(), claude_calls(run), len(writes(run))
     bare = pass_over()
     fix = bare[80]
-    unit80 = f"fix-pr-80-{sha(80)[:7]}"
+    unit80 = "fix-pr-80"
     run.step("session ci: a labeled red pull request of this machine's login with no unit and no card gets one fix line naming its own branch, failing checks, the unit to create with --pr, "
              "and the rules never to merge or open a second pull request",
              fix["action"] == "launch-fix" and fix["failing"] == ["build"] and fix["unit"] == unit80 and f"faker-kit loop unit {unit80} --title" in fix["line"] and "--pr 80" in fix["line"]
@@ -212,6 +212,9 @@ def ci_scenario(run: Run, check_run: Callable[..., dict], workflow_run: Callable
              claude_calls(run) == before_claude and board.mutations() == mutations and len(writes(run)) == before_writes
              and pass_over()[80]["line"] == fix["line"], f"calls={claude_calls(run) - before_claude}")
     assert project("loop", "unit", unit80, "--title", "Visitors see change 80", "--pr", "80")[0] == 0
+    again_unit = json.loads(project("loop", "unit", unit80, "--title", "Visitors see change 80", "--pr", "80")[1])
+    run.step("session ci: the unit id in the fix line is one per pull request, so running its loop unit command again names the same card and creates no second one",
+             again_unit["created"] is False and again_unit["prs"] == [80], json.dumps(again_unit)[:300])
     waiting = pass_over()[80]
     run.step("session ci: once the bot created the unit card for the pull request and before its session starts, nothing is asked of the bot again and no session is touched",
              waiting["action"] == "none" and "waits for its launch" in waiting["reason"] and claude_calls(run) == before_claude, json.dumps(waiting))
@@ -222,8 +225,8 @@ def ci_scenario(run: Run, check_run: Callable[..., dict], workflow_run: Callable
     new_head = "9f8e7d6" + sha(84, 1)[7:]
     run.update_gh(lambda gh: (next(p for p in gh["pulls"] if p["number"] == 84).update(head=new_head), put(gh, 84, new_head, [failing(84)])))
     moved = pass_over()[84]
-    run.step("session ci: a new red head of a pull request still with no card gets a new fix line with its own head and unit id",
-             moved["action"] == "launch-fix" and moved["head"] == new_head and moved["unit"] == "fix-pr-84-9f8e7d6" and moved["unit"] != bare[84]["unit"], json.dumps(moved)[:300])
+    run.step("session ci: a new red head of a pull request still with no card gets a new fix line for its own head and the same unit id",
+             moved["action"] == "launch-fix" and moved["head"] == new_head and moved["unit"] == bare[84]["unit"] == "fix-pr-84" and moved["line"] != bare[84]["line"], json.dumps(moved)[:300])
 
     def draft(number: int, unit: str, green: bool) -> None:
         head = sha(number, 5)
