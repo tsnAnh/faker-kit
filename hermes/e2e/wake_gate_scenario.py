@@ -873,7 +873,7 @@ class Gates:
         self.program("loop-reconcile", held_back)
         alone = self.tick(BABYSIT)
         kept_alone = self.state_of("pending")
-        self.serve([*STATUS[:1], STATUS[1].replace("conflicts", "mergeable")])
+        self.serve([*STATUS[:1], STATUS[1].replace("0 failed, 1 pending", "1 failed, 0 pending")])
         self.program("loop-reconcile", held_back)
         loud = self.tick(BABYSIT)
         notices = [row for row in loud.stdout.splitlines() if row.startswith("Notice, not a blocker:")]
@@ -925,7 +925,7 @@ class Gates:
         self.set_woke_at(BABYSIT, time.time() - HEARTBEAT - 3600)
         kept = self.snapshot(BABYSIT)
         late_again = self.tick(BABYSIT)
-        step("seven hours after the last-pull-request wake with still none open the gate stays quiet and writes nothing",
+        step("a day after the last-pull-request wake with still none open the gate stays quiet and writes nothing",
              self.silent(late_again) and self.snapshot(BABYSIT) == kept, self.say(late_again))
         self.serve([STATUS[0], STATUS[1]])
         self.tick(BABYSIT)
