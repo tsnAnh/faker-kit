@@ -141,7 +141,8 @@ def ci_scenario(run: Run, check_run: Callable[..., dict], workflow_run: Callable
     text = steers[0]["argv"][3]
     run.step("session ci: the message names the pull request and its failing checks, says fix on the existing branch, rerun and push, opens nothing new, and carries no pull request text",
              text == ("PR #51 has failing checks: build. If main is ahead of your branch, merge it first (it may hold the fix). Read the failing logs, fix the cause on your existing branch, "
-                      "run the same commands CI runs and push. Do not open a new pull request or branch.")
+                      "run the same commands CI runs and push. If you cannot run the checks here, push the fix from the logs anyway and say what was not run. "
+                      "Do not open a new pull request or branch.")
              and "Change for" not in text, text[:200])
     t3 = live[57]
     run.step("session ci: a T3 unit is steered with its thread message path, recorded once, and no claude session is touched for it",

@@ -9,6 +9,18 @@ from faker_kit_coding_rule import SESSION_CODING_FOOTER, SESSION_CODING_RULE
 BRIEF_NOTICE_CHARS = 6_000
 BRIEF_NOTICE = "brief is {chars} chars; the usual brief is under 3,000: cut recited rules and hypotheses"
 CHARS_PER_TOKEN = 4
+CI_WAIT_NOTICE = (
+    "the brief tells the session to wait for, watch or reach green CI: it never waits for CI (the kit and you watch it) and ends after its push; "
+    "ask for the repository's local checks to pass and be named instead"
+)
+CI_WAIT = re.compile(
+    r"\b(?:(?:wait|watch|poll|monitor|babysit)\b[^.\n]{0,40}?\b(?:CI|checks?|workflows?|pipelines?|builds?|green)"
+    r"|(?:until|till|get|make|keep|reach)\b[^.\n]{0,40}?\bgreen"
+    r"|green\s+(?:CI|builds?|checks?|pipelines?|tests?))\b",
+    re.I,
+)
+NEGATION = re.compile(r"\b(?:never|not|no|nor|without)\b|n't", re.I)
+NEGATION_REACH = 30
 
 ANDON_FOOTER = (
     "\n\nStop rule: before every push run `gh api 'repos/{repo}/issues?labels=agent:andon&state=open' --jq length`; "
@@ -19,19 +31,18 @@ ANDON_FOOTER = (
 )
 SUMMARY_FOOTER = (
     "\nClosing summary rule: before ending, post a pull request comment starting `Closing summary:` with Done, Skipped, Open questions, Blockers. "
-    "Open the pull request ready, or if you cannot finish a draft whose body begins `Unit: <unit-id>` with that summary. "
+    "Open the pull request ready, or a draft with that summary if you cannot finish. "
     "Whatever the brief says, the pull request body's first line is `Unit: <unit-id>`. "
     "Never guess an open requirement: copy the existing pattern or leave it out, and list it under Open questions. "
-    "No hosted CI (not started, billing, queued): keep working, run the local checks, name them and their result, "
-    "write `hosted CI evidence missing: <cause>`, never claim CI passed.\n"
+    "A check you could not run starts Blockers: `local checks not run: <check>, <why>`.\n"
 )
 SUMMARY_RULE = SUMMARY_FOOTER.strip().removeprefix("Closing summary rule: ")
 STATUS_COMMAND = ("curl -sS -m 20 --retry 3 '{url}' -H 'X-Gitlab-Token: {token}' -d 'unit={unit}&launch={nonce}&key={key}&state=STATE' "
                   '--data-urlencode "note=ONE LINE"')
 STATUS_FOOTER = (
     "\nStatus rule: run this to say where you are, and never print or commit its token: `{command}`. STATE: `working` when you start and before a long build, "
-    "`blocked` when only an answer lets you go on (note: the question and the options; then end your turn, the answer comes as a message), "
-    "`done` once the pull request is open or updated and your summary is posted, `failed` when you cannot deliver (note: why). If it fails, go on.\n"
+    "`blocked` only for a missing credential or service (note: which), never a question: list it under Open questions, "
+    "`done` once the pull request is open or updated, your summary is posted and each check ran or is named as not run, `failed` when you cannot deliver (note: why). If it fails, go on.\n"
 )
 STATUS_PLACEHOLDERS = {"token": "<token>", "nonce": "<launch>", "key": "<key>"}
 UNIT_PLACEHOLDER = "<unit-id>"
@@ -96,3 +107,11 @@ def describe(brief: str, repo: str, unit: str | None = None, previous: str | Non
 
 def brief_notice(brief: str) -> str | None:
     return BRIEF_NOTICE.format(chars=len(brief)) if len(brief) > BRIEF_NOTICE_CHARS else None
+
+
+def ci_wait_notice(brief: str) -> str | None:
+    own = brief.replace(CI_RULE, "").replace(SUMMARY_RULE, "")
+    for found in CI_WAIT.finditer(own):
+        if not NEGATION.search(own[max(0, found.start() - NEGATION_REACH):found.start()]):
+            return CI_WAIT_NOTICE
+    return None
