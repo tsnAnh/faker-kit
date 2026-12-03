@@ -7,6 +7,7 @@ import copy
 import hashlib
 import hmac
 import http.client
+import io
 import json
 import os
 import platform
@@ -37,6 +38,7 @@ from faker_kit_andon import LABEL, MACHINE, Andon, AndonError, Cord, clean_reaso
 from faker_kit_asks import finished_units, owner_asks
 from faker_kit_attempts import MergedCheck, Verdict, earlier_attempts, judge, merged_answer, merged_of, named_elsewhere, owner_of, replacement_of, unit_pulls_of, work_owners
 from faker_kit_backfill import backfill, backfill_refs
+from faker_kit_batch import HeldRunners, read_steps, run_steps
 from faker_kit_card_watch import (
     LAUNCH_RUN,
     STALE_LAUNCH_REASON,
@@ -91,7 +93,7 @@ from faker_kit_conflicts import decide as decide_conflict
 from faker_kit_cron_list import cron_copies, cron_jobs
 from faker_kit_env import CLAUDE_CONFIG_DIR, EnvFileError, parse_env_file, set_env, use_bot_env
 from faker_kit_gateway import DRAIN_DEFAULT, DRAIN_MAX, GatewayRestart, last_line, process_listing
-from faker_kit_gh import NAME, Coded, Gh, Refused, Runner, credential_problem, credential_state, fix_git_protocol, run_gh, scrub
+from faker_kit_gh import NAME, Coded, Gh, Refused, Runner, SharedReads, credential_problem, credential_state, fix_git_protocol, run_gh, scrub
 from faker_kit_guard.policy import (
     DEFAULT_HEARTBEAT_EVERY,
     INTERVAL,
@@ -299,7 +301,7 @@ UPDATED_AT = re.compile(r"\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z")
 LOOP_ACTIONS = {"chief": ("show", "set", "digest", "migrate", "reconcile", "backfill", "close", "check", "align", "title", "ci", "asks"),
                 "project": ("show", "set", "migrate", "unit", "reconcile", "ready", "land", "backfill", "close", "check", "title", "thread")}
 ROLE_COMMANDS = {
-    "project": {"launch", "merge", "status", "andon", "incidents", "issues", "loop", "news", "session", "item", "pickup", "host", "packet", "gateway"},
+    "project": {"launch", "merge", "status", "andon", "incidents", "issues", "loop", "news", "session", "item", "pickup", "host", "packet", "gateway", "batch"},
     "bootstrap": {"add-project", "launch", "status", "andon", "refresh", "import", "gateway", "webhooks"},
     "chief": {"status", "handoff", "packet", "loop", "item", "add-project", "merge", "refresh", "pickup", "host", "gateway", "webhooks"},
 }
@@ -4020,6 +4022,7 @@ def parser() -> argparse.ArgumentParser:
     cmd.add_argument("--reason", help="waive: the owner's reason, from the chief of staff only")
     cmd.add_argument("--resolution", help="close: what was done or decided, for an item a closing summary left open")
     cmd.add_argument("--dry-run", action="store_true", help="scan: show what would be created, closed or steered; writes and sends nothing")
+    sub.add_parser("batch")
     cmd = sub.add_parser("pickup")
     cmd.add_argument("action", nargs="?", choices=["status", "on", "off"], default="status")
     cmd.add_argument("--no-job", action="store_true", help="status: skip reading the babysit job's next run (the wake gate uses this)")
@@ -4170,11 +4173,31 @@ def run_command(args: argparse.Namespace, kit: Kit, who: str, stdin: IO[bytes]) 
         return kit.item_command(caller, args.action, args.ref, args.reason, args.dry_run, args.resolution)
     if args.command == "pickup":
         return kit.pickup_command(caller, args.action, not args.no_job)
+    if args.command == "batch":
+        if caller is None or caller.role != "project":
+            raise Refused("batch runs in a project bot's job")
+        return run_batch_command(kit, caller.name, stdin)
     if args.command == "gateway":
         return kit.gateway_command(args.action, args.drain, args.run_id or "worker" if args.worker else None)
     if args.command == "andon":
         return kit.andon_command(caller, args.action, args.reason)
     return run_runner(args)
+
+
+def run_batch_command(kit: Kit, who: str, stdin: IO[bytes]) -> list[str]:
+    steps = read_steps(stdin)
+    reads, held = SharedReads(kit.run), HeldRunners(kit.kanban_runner)
+    if cutover(kit.home):
+        held.warm(who)
+
+    def one(argv: list[str]) -> int:
+        return main(argv, reads, kit.cloud, who, kit.now, kit.fetch_api, kit.fetch_url, kit.sleep, kit.post, kit.tool, kit.refresher, io.BytesIO(), kit.claude_state, held,
+                    kit.monotonic, kit.gateway_spawn, kit.process_rows, kit.spawn, contained=True)
+    try:
+        run_steps(steps, one, lambda line: print(line, flush=True))
+    finally:
+        held.close()
+    return []
 
 
 def failure_envelope(err: BaseException, secrets: tuple[str, ...]) -> dict:
@@ -4192,7 +4215,7 @@ def main(argv: list[str] | None = None, run: Runner = run_gh, cloud: Cloud | Non
          sleep: Callable[[float], None] = time.sleep, post: Poster = post_ping, tool: Tool = run_tool, refresher: Refresher = refresh,
          stdin: IO[bytes] | None = None, claude_state: ClaudeState = claude_cli_state, kanban_runner: Callable[[str], KanbanRunner] = hermes_runner,
          monotonic: Callable[[], float] = time.monotonic, gateway_spawn: Callable[[str, int], None] | None = None,
-         process_rows: Callable[[], str] = process_listing, spawn: Spawner = spawn_detached) -> int:
+         process_rows: Callable[[], str] = process_listing, spawn: Spawner = spawn_detached, contained: bool = False) -> int:
     given = sys.argv[1:] if argv is None else argv
     try:
         args = parser().parse_args(argv)
@@ -4219,9 +4242,9 @@ def main(argv: list[str] | None = None, run: Runner = run_gh, cloud: Cloud | Non
             report = failure_envelope(err, kit.secrets_known() if kit else ())
             print(json.dumps(report, ensure_ascii=False))
             return EXIT_REFUSED
-        if not isinstance(err, known):
+        if not isinstance(err, known) and not contained:
             raise
-        print(f"faker-kit: refused: {err}", file=sys.stderr)
+        print(f"faker-kit: refused: {err if isinstance(err, known) else f'unexpected {type(err).__name__}; nothing more was done'}", file=sys.stderr)
         return EXIT_REFUSED
     finally:
         if kit is not None:
@@ -4229,7 +4252,7 @@ def main(argv: list[str] | None = None, run: Runner = run_gh, cloud: Cloud | Non
     if wants_json and isinstance(out, dict) and "ok" in out and "code" in out:
         print(json.dumps(out, ensure_ascii=False))
         return 0 if out["ok"] else EXIT_REFUSED
-    if out != [] or args.command != "webhooks":
+    if out != [] or args.command not in ("webhooks", "batch"):
         print("\n".join(out) if isinstance(out, list) else json.dumps(out, ensure_ascii=False))
     if isinstance(out, dict) and out.get("failed_projects"):
         print("faker-kit: install finished, but " + "; ".join(f"project {f['project']} ({f['repo']}): {f['error']}" for f in out["failed_projects"]), file=sys.stderr)

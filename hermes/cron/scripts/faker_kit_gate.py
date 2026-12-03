@@ -21,6 +21,7 @@ KIT_HOME = "@FAKER_KIT_HOME@"
 PATH = "@PATH@"
 SYSTEM_PATH = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")
 TIMEOUT_SECONDS = 240
+BATCH_SECONDS = 1800
 HERMES_TIMEOUT_SECONDS = 60
 STDERR_TAIL = 400
 HEARTBEAT_SECONDS = 24 * 60 * 60
@@ -102,9 +103,64 @@ def run_kit(*argv: str) -> subprocess.CompletedProcess[str]:
         done = subprocess.run([WRAPPER, *argv], env=child_env(), capture_output=True, text=True, timeout=TIMEOUT_SECONDS, check=False)
     except (OSError, subprocess.SubprocessError) as err:
         fail(f"faker-kit {command} did not run: {type(err).__name__}")
+    return require(done, command)
+
+
+def require(done: subprocess.CompletedProcess[str], command: str) -> subprocess.CompletedProcess[str]:
     if done.returncode != 0:
         fail(f"faker-kit {command} exited {done.returncode}", done.stderr)
     return done
+
+
+@dataclass(frozen=True)
+class Answers:
+    found: dict[tuple[str, ...], subprocess.CompletedProcess[str]]
+    reason: str
+    stderr: str
+
+    def of(self, *argv: str) -> subprocess.CompletedProcess[str]:
+        return self.found.get(argv) or subprocess.CompletedProcess(list(argv), 1, "", self.stderr)
+
+    def required(self, *argv: str) -> subprocess.CompletedProcess[str]:
+        command = " ".join(argv)
+        done = self.found.get(argv)
+        if done is None:
+            fail(f"faker-kit {command} did not run: {self.reason}", self.stderr)
+        return require(done, command)
+
+
+def answer_line(line: str) -> tuple[tuple[str, ...], subprocess.CompletedProcess[str]] | None:
+    try:
+        row = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(row, dict) or not isinstance(row.get("argv"), list) or not isinstance(row.get("code"), int) or not isinstance(row.get("stdout"), str) or not isinstance(row.get("stderr"), str):
+        return None
+    argv = tuple(str(part) for part in row["argv"])
+    return argv, subprocess.CompletedProcess(list(argv), row["code"], row["stdout"], row["stderr"])
+
+
+def run_batch(steps: list[tuple[tuple[str, ...], bool]]) -> Answers:
+    request = json.dumps([{"argv": list(argv), "required": required} for argv, required in steps])
+    out, stderr, reason = "", "", "it gave no answer"
+    try:
+        done = subprocess.run([WRAPPER, "batch"], input=request, env=child_env(), capture_output=True, text=True, timeout=BATCH_SECONDS, check=False)
+        out, stderr, reason = done.stdout, done.stderr, f"faker-kit batch exited {done.returncode}"
+    except subprocess.TimeoutExpired as err:
+        out, reason = err.stdout.decode(errors="replace") if isinstance(err.stdout, bytes) else err.stdout or "", type(err).__name__
+    except (OSError, subprocess.SubprocessError) as err:
+        reason = type(err).__name__
+    answered = (answer_line(line) for line in out.splitlines())
+    return Answers(dict(row for row in answered if row is not None), reason, " ".join(stderr.split())[-STDERR_TAIL:])
+
+
+def report_of(done: subprocess.CompletedProcess[str]) -> object | None:
+    if done.returncode != 0:
+        return None
+    try:
+        return json.loads(done.stdout)
+    except ValueError:
+        return None
 
 
 def parse_json(done: subprocess.CompletedProcess[str], command: str) -> object:
@@ -114,8 +170,7 @@ def parse_json(done: subprocess.CompletedProcess[str], command: str) -> object:
         fail(f"faker-kit {command} printed no JSON", done.stderr)
 
 
-def status_lines() -> list[str]:
-    done = run_kit("status")
+def status_lines(done: subprocess.CompletedProcess[str]) -> list[str]:
     lines = [line.strip() for line in done.stdout.splitlines() if line.strip()]
     if not lines:
         fail("faker-kit status printed nothing", done.stderr)
@@ -309,14 +364,25 @@ def fingerprint(lines: list[str]) -> str:
     return digest_of("\n".join(lines))
 
 
-def failed_run_reason(job: str, since: float) -> str | None:
+def listed_last_run(job: str) -> cron_list.LastRun | None:
     try:
         done = subprocess.run(["hermes", "-p", profile_name(), "cron", "list", "--all"], env=child_env(), capture_output=True, text=True,
                               timeout=HERMES_TIMEOUT_SECONDS, check=False)
     except (OSError, subprocess.SubprocessError):
         return None
     entry = cron_list.cron_jobs(done.stdout).get(job) if done.returncode == 0 else None
-    last = cron_list.last_run(entry) if entry is not None else None
+    return cron_list.last_run(entry) if entry is not None else None
+
+
+def last_run_of(job: str) -> cron_list.LastRun | None:
+    try:
+        return cron_list.stored_last_run(Path(os.environ.get("HERMES_HOME") or HERMES_HOME) / "cron" / "jobs.json", job)
+    except cron_list.StoreUnreadable:
+        return listed_last_run(job)
+
+
+def failed_run_reason(job: str, since: float) -> str | None:
+    last = last_run_of(job)
     if last is None:
         return None
     try:

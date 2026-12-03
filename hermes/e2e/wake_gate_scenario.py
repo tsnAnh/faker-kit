@@ -55,6 +55,42 @@ RECONCILE_QUIET = {"mode": "apply", "read": 0, "entries": {"merged": [], "closed
                                                            "completion_pending": [], "stale_blocked": []}}
 
 
+FAKE_WRAPPER = """#!{python}
+import json
+import sys
+from pathlib import Path
+
+folder = Path({folder!r})
+
+
+def serve(argv):
+    with (folder / "calls.log").open("a") as log:
+        log.write(" ".join(argv) + "\\n")
+    first, second = argv[0], argv[1] if len(argv) > 1 else ""
+    both = folder / f"{{first}}-{{second}}.out"
+    if both.is_file():
+        return both.read_text(), "", 0
+    out, err, code = (folder / f"{{first}}.{{kind}}" for kind in ("out", "err", "code"))
+    return out.read_text() if out.is_file() else "", err.read_text() if err.is_file() else "", int(code.read_text()) if code.is_file() else 0
+
+
+if sys.argv[1:] == ["batch"]:
+    with (folder / "processes.log").open("a") as log:
+        log.write("batch\\n")
+    for step in json.loads(sys.stdin.read()):
+        out, err, code = serve(step["argv"])
+        print(json.dumps({{"argv": step["argv"], "code": code, "stdout": out, "stderr": err}}), flush=True)
+        if code and step["required"]:
+            break
+else:
+    out, err, code = serve(sys.argv[1:])
+    sys.stdout.write(out)
+    sys.stderr.write(err)
+    sys.exit(code)
+"""
+STORED_ENDINGS = (("finished;", "delivery_queued"), ("ran, but", "delivery_failed"))
+
+
 class Run(Protocol):
     def gh_now(self) -> dict: ...
     def update_gh(self, change: Callable[[dict], object]) -> None: ...
@@ -102,6 +138,7 @@ class Gates:
         self.scripts = {BABYSIT: self.profile / "scripts" / "faker-kit-babysit-gate.py", LOOP: self.chief_profile / "scripts" / "faker-kit-loop-gate.py"}
         self.states = {BABYSIT: self.gates / bot / f"{BABYSIT}.json"}
         self.jobs_file = self.profile / "jobs.json"
+        self.store = self.profile / "cron" / "jobs.json"
         self.hermes_bins = [Path(folder) / "hermes" for folder in env["PATH"].split(":") if (Path(folder) / "hermes").is_file()]
         self.fake = work / "wake-fake"
         self.fake.mkdir()
@@ -122,12 +159,22 @@ class Gates:
 
     def set_last_run(self, outcome: str | None, at: float | None = None) -> None:
         jobs = json.loads(self.jobs_file.read_text())
+        moment = iso(at if at is not None else time.time())
         for job in jobs:
             if job["name"] == BABYSIT:
                 job.pop("last_run", None)
                 if outcome is not None:
-                    job["last_run"] = f"{iso(at if at is not None else time.time())}  {outcome}"
+                    job["last_run"] = f"{moment}  {outcome}"
         self.jobs_file.write_text(json.dumps(jobs, sort_keys=True))
+        self.write_store(outcome, moment)
+
+    def write_store(self, outcome: str | None, moment: str, name: str = BABYSIT) -> None:
+        status, _, error = (outcome or "").partition(": ")
+        status = next((stored for ending, stored in STORED_ENDINGS if (outcome or "").startswith(ending)), status)
+        record = {"id": "job-0", "name": name, "enabled": True, **({"last_run_at": moment, "last_status": status, "last_error": error or None} if outcome is not None else {})}
+        self.store.parent.mkdir(parents=True, exist_ok=True)
+        self.store.write_text(json.dumps({"jobs": [{"id": "job-9", "name": "other-job", "last_status": "error", "last_run_at": moment, "last_error": "not this job"}, record],
+                                          "updated_at": moment}, sort_keys=True))
 
     def hermes_lists(self) -> int:
         log = self.hermes / "hermes-calls.log"
@@ -179,14 +226,16 @@ class Gates:
         log = self.fake / "calls.log"
         return log.read_text().splitlines() if log.is_file() else []
 
+    def processes(self) -> list[str]:
+        log = self.fake / "processes.log"
+        return log.read_text().splitlines() if log.is_file() else []
+
     @contextmanager
     def fake_wrapper(self) -> Iterator[None]:
         original, mode = self.wrapper.read_bytes(), self.wrapper.stat().st_mode
         (self.fake / "calls.log").unlink(missing_ok=True)
-        self.wrapper.write_text("\n".join([
-            "#!/bin/sh", f"d={self.fake}", 'printf "%s\\n" "$*" >> "$d/calls.log"',
-            '[ -f "$d/$1-$2.out" ] && { cat "$d/$1-$2.out"; exit 0; }', '[ -f "$d/$1.err" ] && cat "$d/$1.err" >&2', '[ -f "$d/$1.out" ] && cat "$d/$1.out"',
-            '[ -f "$d/$1.code" ] && exit "$(cat "$d/$1.code")"', "exit 0", ""]))
+        (self.fake / "processes.log").unlink(missing_ok=True)
+        self.wrapper.write_text(FAKE_WRAPPER.format(python=sys.executable, folder=str(self.fake)))
         self.wrapper.chmod(mode)
         try:
             yield
@@ -207,8 +256,8 @@ class Gates:
              and " | updated 20" in first.stdout and " | head " in first.stdout and bool(FINGERPRINT.match(str(stored.get("fingerprint")))), self.say(first))
         lists = self.hermes_lists()
         again = self.tick(BABYSIT)
-        step("the real status prints the same lines on the next tick, so the gate skips it after reading the job's last run once from hermes cron list",
-             self.silent(again) and self.hermes_lists() == lists + 1, self.say(again))
+        step("the real status prints the same lines on the next tick, so the gate skips it after reading the job's last run from the job store, with no hermes process for it",
+             self.silent(again) and self.hermes_lists() == lists, self.say(again))
         shown = next(pull for pull in now()["pulls"] if pull["state"] == "open")
 
         def mark(**fields: object) -> Callable[[dict], object]:
@@ -298,12 +347,12 @@ class Gates:
         first = self.tick(BABYSIT)
         stored = self.state(BABYSIT) if self.states[BABYSIT].is_file() else {}
         folder = self.states[BABYSIT].parent
-        step("the babysit gate's first tick with a pull request open wakes the agent with the issues JSON and the status lines as its Script Output, after one faker-kit issues and one status",
+        step("the babysit gate's first tick with a pull request open wakes the agent with the issues JSON and the status lines as its Script Output, from one faker-kit process",
              self.woke(first, NOT_RECORDED) and first.stdout.splitlines()[1:6] == ["faker-kit issues:", issues_json([]), "faker-kit status:", *STATUS]
              and first.stdout.splitlines()[6].startswith("Closing summaries to read: unit csv (#1, head aaaaaaa, ready)") and len(first.stdout.splitlines()) == 7
              and self.calls() == ["issues", "merge --pending", "item summaries", "loop reconcile", "loop ready", "session conflicts", "session ci", "item scan",
                                   "loop land", "pickup status --no-job", "status", "news",
-                                  "loop check"], self.say(first))
+                                  "loop check"] and self.processes() == ["batch"], self.say(first))
         step("it stores the status fingerprint and the wake time as an owner-only file, with no temp file left beside it",
              set(stored) == {"fingerprint", "woke_at", "retries", "pulls", "asked", "units", "stuck"} and stored["asked"] == [f"csv|{'a' * 40}|ready"]
              and stored["retries"] == 0 and stored["stuck"] == []
@@ -313,10 +362,10 @@ class Gates:
              and stat.S_IMODE(folder.stat().st_mode) == 0o700 and [p.name for p in folder.iterdir()] == [self.states[BABYSIT].name], json.dumps(stored))
 
         kept = self.snapshot(BABYSIT)
-        lists = self.hermes_lists()
+        lists, started = self.hermes_lists(), len(self.processes())
         unchanged = self.tick(BABYSIT)
-        step("an unchanged status prints the skip gate as its last line, exits 0, and writes nothing, after reading the job's last run once",
-             self.silent(unchanged) and self.snapshot(BABYSIT) == kept and self.hermes_lists() == lists + 1, self.say(unchanged))
+        step("an unchanged status prints the skip gate as its last line, exits 0, and writes nothing, after reading the last run from the job store, in one faker-kit process",
+             self.silent(unchanged) and self.snapshot(BABYSIT) == kept and self.hermes_lists() == lists and len(self.processes()) == started + 1, self.say(unchanged))
         self.serve("\n\n" + "\n".join(f"  {line}   " for line in STATUS) + "\n\n")
         spaced = self.tick(BABYSIT)
         step("a status that differs only in blank lines and surrounding spaces is the same signal and stays quiet", self.silent(spaced) and self.snapshot(BABYSIT) == kept, self.say(spaced))
@@ -1060,12 +1109,24 @@ class Gates:
              self.silent(capped) and self.snapshot(BABYSIT) == kept and self.hermes_lists() == lists, self.say(capped))
         self.reset_after_cap(lines)
 
+        self.reset()
+        self.serve(lines)
+        self.tick(BABYSIT)
+        self.set_woke_at(BABYSIT, time.time() - 600, retries=0)
+        self.set_last_run("error: the model refused the turn", recent)
+        self.lose_store()
+        listed = self.hermes_lists()
+        fallen = self.tick(BABYSIT)
+        step("a job store the gate cannot read sends it to hermes cron list for the last run, and a failed run still wakes the agent",
+             self.woke(fallen, RUN_FAILED) and self.hermes_lists() == listed + 1, self.say(fallen))
+        self.set_last_run(None)
+
         flag = self.hermes / "cron-list-fails"
         unreadable: dict[str, Callable[[], object]] = {
-            "hermes cron list exits non-zero": lambda: flag.write_text("x"),
-            "the job is missing from the list": lambda: self.set_job_name("faker-kit-other"),
+            "the job store and hermes cron list are both unreadable": lambda: (self.lose_store(), flag.write_text("x")),
+            "the job is missing from the store": lambda: self.set_job_name("faker-kit-other"),
             "the last run time is not a time": self.corrupt_last_run,
-            "the hermes executable is missing": lambda: [path.rename(path.with_name("hermes.aside")) for path in self.hermes_bins],
+            "the job store is unreadable and the hermes executable is missing": lambda: (self.lose_store(), [path.rename(path.with_name("hermes.aside")) for path in self.hermes_bins]),
         }
         outcome = {}
         for label, arrange in unreadable.items():
@@ -1081,9 +1142,9 @@ class Gates:
             for path in self.hermes_bins:
                 if path.with_name("hermes.aside").exists():
                     path.with_name("hermes.aside").rename(path)
-            self.set_job_name(BABYSIT)
             self.set_last_run(None)
-        step("when the last run cannot be read (listing fails, job absent, unreadable time, no hermes) the gate stays quiet, writes nothing, and prints nothing on stderr",
+            self.set_job_name(BABYSIT)
+        step("when the last run cannot be read (store and listing both fail, job absent, unreadable time, store and hermes gone) the gate stays quiet and writes and prints nothing",
              all(outcome.values()), json.dumps(outcome))
         self.reset()
 
@@ -1122,6 +1183,12 @@ class Gates:
             if job["name"] in (BABYSIT, "faker-kit-other"):
                 job["name"] = name
         self.jobs_file.write_text(json.dumps(jobs, sort_keys=True))
+        if self.store.is_file():
+            stored = json.loads(self.store.read_text())
+            for job in stored["jobs"]:
+                if job["name"] in (BABYSIT, "faker-kit-other"):
+                    job["name"] = name
+            self.store.write_text(json.dumps(stored, sort_keys=True))
 
     def corrupt_last_run(self) -> None:
         jobs = json.loads(self.jobs_file.read_text())
@@ -1129,6 +1196,10 @@ class Gates:
             if job["name"] == BABYSIT:
                 job["last_run"] = "yesterday-ish  ok"
         self.jobs_file.write_text(json.dumps(jobs, sort_keys=True))
+        self.write_store("ok", "yesterday-ish")
+
+    def lose_store(self) -> None:
+        self.store.write_text("{not json")
 
     def damaged_state(self) -> None:
         step = self.run.step
@@ -1185,6 +1256,7 @@ class Gates:
             "faker-kit issues prints a list": (lambda: self.program("issues", "[]"), "faker-kit issues printed an unexpected report shape"),
             "faker-kit issues prints issues that are not a list": (lambda: self.program("issues", json.dumps({"issues": "none"})), "faker-kit issues printed an unexpected report shape"),
         }
+        stops = {"faker-kit status exits non-zero": "status", "faker-kit issues exits non-zero": "issues"}
         outcome = {}
         for label, (arrange, message) in arranged.items():
             self.reset()
@@ -1197,9 +1269,13 @@ class Gates:
             stale = self.tick(BABYSIT)
             outcome[f"{label}, with the heartbeat due"] = self.failed(stale, message) and self.snapshot(BABYSIT) == kept
             self.reset()
+            seen = len(self.calls())
             fresh = self.tick(BABYSIT)
             outcome[f"{label}, with no state"] = self.failed(fresh, message) and not self.gates.exists()
-        step("when faker-kit status or issues fails or prints an unexpected shape the gate exits non-zero with a short message and nothing on stdout, and writes no state, heartbeat due or not",
+            if label in stops:
+                outcome[f"{label}, so no later step runs"] = self.calls()[seen:][-1:] == [stops[label]]
+        step("when faker-kit status or issues fails or prints an unexpected shape the gate exits non-zero with a short message and nothing on stdout, and writes no state, heartbeat due or not; "
+             "a failed status or issues also stops the steps after it",
              all(outcome.values()), json.dumps(outcome))
         aside = self.wrapper.with_name("faker-kit.aside")
         self.reset()
