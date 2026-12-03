@@ -244,6 +244,12 @@ class Gh:
     def commit(self, sha: str) -> dict:
         return self.json(f"repos/{self.repo}/commits/{sha}")
 
+    def merge_base(self, base: str, head: str) -> str:
+        return str((self.json(f"repos/{self.repo}/compare/{base}...{head}").get("merge_base_commit") or {}).get("sha") or "")
+
+    def update_branch(self, number: int, head: str) -> None:
+        self.run(["api", "-X", "PUT", f"repos/{self.repo}/pulls/{int(number)}/update-branch", "-f", f"expected_head_sha={head}"])
+
     def mark_ready(self, node_id: str) -> None:
         text = self.run(["api", "graphql", "-f", f"query={READY_MUTATION}", "-f", f"id={node_id}"])
         try:

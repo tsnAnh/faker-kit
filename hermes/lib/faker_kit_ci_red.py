@@ -27,6 +27,7 @@ FIX_ACTION = "launch-fix"
 FIX_UNIT_PREFIX = "fix-pr-"
 MAIN_ACTION = "launch-main-fix"
 MAIN_UNIT_PREFIX = "fix-main-"
+UPDATE_ACTION = "update-branch"
 
 
 def fix_unit(number: int) -> str:
@@ -68,9 +69,13 @@ def decide(facts: Facts, next_unit: str | None, wait: float = RED_WINDOW_SECONDS
     return TELL_OWNER if len(facts.followups) >= MAX_STEERS else STEER
 
 
-def failed_names(runs: list[dict], statuses: list[dict]) -> list[str]:
-    names = [check.name for check in parse_checks(runs, statuses) if check.outcome is Outcome.FAILED]
+def shown_names(runs: list[dict], statuses: list[dict], outcome: Outcome) -> list[str]:
+    names = [check.name for check in parse_checks(runs, statuses) if check.outcome is outcome]
     return list(dict.fromkeys(UNSAFE_NAME.sub("?", " ".join(name.split()))[:NAME_CHARS] for name in names))
+
+
+def failed_names(runs: list[dict], statuses: list[dict]) -> list[str]:
+    return shown_names(runs, statuses, Outcome.FAILED)
 
 
 def short(shown: list[str]) -> list[str]:
@@ -143,6 +148,27 @@ class BaseRed:
             except Refused:
                 self.failing[branch] = frozenset()
         return [name for name in names if name in self.failing[branch]]
+
+    def update(self, pull: dict, names: list[str], dry_run: bool) -> dict | None:
+        number, head = int(pull["number"]), str((pull.get("head") or {}).get("sha") or "")
+        branch = str((pull.get("base") or {}).get("ref") or "")
+        if not names or not BRANCH.match(branch) or "/" in branch or self.also_failing(pull, names):
+            return None
+        row = {"pr": number, "head": head, "decision": UPDATE_ACTION, "action": "none", "failing": short(names)}
+        try:
+            start = self.gh.merge_base(branch, head)
+            if not start or not set(names) <= set(failed_names(self.gh.check_runs(start), self.gh.statuses(start))):
+                return None
+            runs, statuses = self.gh.check_runs(branch), self.gh.statuses(branch)
+            if set(names) & set(shown_names(runs, statuses, Outcome.PENDING)):
+                return {**row, "reason": f"{branch} still runs the checks it failed when this branch started"}
+            if not set(names) <= set(shown_names(runs, statuses, Outcome.PASSED)):
+                return None
+            if not dry_run:
+                self.gh.update_branch(number, head)
+        except Refused as err:
+            return {**row, "reason": "its head just moved"} if "expected head sha" in str(err).lower() else None
+        return {**row, "action": f"would {UPDATE_ACTION}" if dry_run else "updated", "reason": f"{branch} fixed these checks after this branch started, so {branch} was merged in"}
 
     def row(self, pull: dict, names: list[str]) -> dict:
         number, branch = int(pull["number"]), str((pull.get("base") or {}).get("ref") or "")
