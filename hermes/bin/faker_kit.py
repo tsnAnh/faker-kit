@@ -2716,6 +2716,8 @@ class Kit:
         rows: dict[int, dict] = {}
         opened: list[str] = []
         logins: list[str] = []
+        reports = SessionReports(self.home, caller.name, self.now)
+        base = red.BaseRed(gh, next((c.slug for c in cards.values() if c.slug.startswith(red.MAIN_UNIT_PREFIX) and self.open_unit(c, caller)), None))
         for pull in gh.open_pulls():
             number, unit = int(pull["number"]), unit_of(pull)
             head = str((pull.get("head") or {}).get("sha") or "")
@@ -2728,7 +2730,7 @@ class Kit:
                     rows[number] = {"pr": number, "head": head, "decision": red.NO_ACTION, "action": "none", "reason": f"unit {card.slug} owns it and waits for its launch"}
                     continue
             if card is None:
-                rows[number], eligible = self.unbound_ci_row(gh, caller, pull, unit, logins)
+                rows[number], eligible = self.unbound_ci_row(gh, caller, pull, unit, logins, base)
                 if eligible:
                     opened.append(told_key(number, head))
                 continue
@@ -2736,8 +2738,9 @@ class Kit:
                          followup_times(ci_followups(card.header)) if card.header else (), self.now())
             if not_ours(fact) is None:
                 opened.append(told_key(number, head))
-            replacement = card.slug.endswith(red.REPLACEMENT_SUFFIX)
-            if red.decide(fact, replacement) == red.NO_ACTION:
+            next_unit = red.successor(card.slug, number)
+            wait = red.window(fact.followups, head, reports.rested_at(card.slug))
+            if red.decide(fact, next_unit, wait) == red.NO_ACTION:
                 rows[number] = {"pr": number, "head": head, "decision": red.NO_ACTION, "action": "none", "reason": not_ours(fact) or "no failing checks are waiting on a follow-up"}
                 continue
             try:
@@ -2749,15 +2752,28 @@ class Kit:
             if state.kind != "failed":
                 rows[number] = {"pr": number, "head": head, "decision": red.NO_ACTION, "action": "none", "reason": f"checks are {state.kind}, which starts nothing"}
                 continue
-            rows[number] = self.ci_action(caller, kanban, card, fact, replacement, red.failed_checks(runs, statuses), str((pull.get("head") or {}).get("ref") or ""), dry_run)
+            if red.settling(runs, statuses, self.now()):
+                rows[number] = {"pr": number, "head": head, "decision": red.NO_ACTION, "action": "none", "reason": red.SETTLING}
+                continue
+            names = red.failed_names(runs, statuses)
+            inherited = [] if card.slug.startswith(red.MAIN_UNIT_PREFIX) else base.also_failing(pull, names)
+            if len(inherited) == len(names):
+                rows[number] = base.row(pull, names)
+                continue
+            own = red.short([name for name in names if name not in inherited])
+            rows[number] = self.ci_action(caller, kanban, card, fact, next_unit, wait, own, red.short(inherited), pull, dry_run)
         return {"dry_run": dry_run, "open": opened, "ci": [rows[n] for n in sorted(rows)]}
+
+    @staticmethod
+    def open_unit(card: Card, caller: Bot) -> bool:
+        return card.header is not None and not card.archived and card.status != "done" and card.assignee == caller.name and card.header.fields.get("Kind") == "unit"
 
     @staticmethod
     def header_bound_card(cards: dict[str, Card], caller: Bot, number: int) -> Card | None:
         return next((c for c in cards.values() if c.header is not None and not c.archived and c.status != "done" and c.assignee == caller.name
                      and c.header.fields.get("Kind") == "unit" and number in pull_numbers(c.header)), None)
 
-    def unbound_ci_row(self, gh: Gh, caller: Bot, pull: dict, unit: str | None, logins: list[str]) -> tuple[dict, bool]:
+    def unbound_ci_row(self, gh: Gh, caller: Bot, pull: dict, unit: str | None, logins: list[str], base: red.BaseRed) -> tuple[dict, bool]:
         number, head = int(pull["number"]), str((pull.get("head") or {}).get("sha") or "")
         row: dict[str, object] = {"pr": number, "head": head, "decision": red.NO_ACTION, "action": "none", "draft": bool(pull.get("draft"))}
         if from_fork(pull):
@@ -2778,12 +2794,19 @@ class Kit:
             return {**row, "action": "unreadable", "reason": str(err)[:160]}, True
         if state.kind != "failed":
             return {**row, "reason": f"checks are {state.kind}, which starts nothing"}, True
-        names = red.failed_checks(runs, statuses)
+        if red.settling(runs, statuses, self.now()):
+            return {**row, "reason": red.SETTLING}, True
+        failed = red.failed_names(runs, statuses)
+        inherited = base.also_failing(pull, failed)
+        if len(inherited) == len(failed):
+            return base.row(pull, failed), True
+        names = red.short([name for name in failed if name not in inherited])
         line = red.fix_line(number, head, unit or red.fix_unit(number), str((pull.get("head") or {}).get("ref") or ""), names)
         return {**row, "decision": red.FIX_ACTION, "action": red.FIX_ACTION, "failing": names, "unit": unit or red.fix_unit(number), "line": line}, True
 
-    def ci_action(self, caller: Bot, kanban: Kanban, card: Card, fact: Facts, replacement: bool, names: list[str], branch: str, dry_run: bool) -> dict:
-        decision = red.decide(fact, replacement)
+    def ci_action(self, caller: Bot, kanban: Kanban, card: Card, fact: Facts, next_unit: str | None, wait: float, names: list[str], on_base: list[str], pull: dict, dry_run: bool) -> dict:
+        decision = red.decide(fact, next_unit, wait)
+        branch = str((pull.get("head") or {}).get("ref") or "")
         row: dict[str, object] = {"pr": fact.number, "head": fact.head, "decision": decision, "action": "none", "draft": fact.draft, "failing": names}
         header = card.header
         assert header is not None
@@ -2795,7 +2818,7 @@ class Kit:
         if decision == red.STEER and ((t3 and not thread) or (not t3 and session is None)):
             return {**row, "action": red.TELL_OWNER, "line": red.owner_line(fact, "no-session")}
         if decision == red.REPLACE:
-            return {**row, "action": f"would {decision}" if dry_run else "replace", "unit": card.slug, "line": red.replace_line(fact, card.slug, branch, names)}
+            return {**row, "action": f"would {decision}" if dry_run else "replace", "unit": card.slug, "line": red.replace_line(fact, card.slug, str(next_unit), branch, names)}
         if dry_run:
             return {**row, "action": f"would {decision}"}
         with Loop(self.home, caller.name).locked():
@@ -2803,11 +2826,11 @@ class Kit:
             fresh = kanban.find_card(card.key or "")
             if fresh is None or fresh.header is None:
                 return {**row, "action": "none", "reason": "the unit card could not be read; nothing was done"}
-            if red.decide(replace(fact, followups=followup_times(ci_followups(fresh.header))), replacement) != decision:
+            if red.decide(replace(fact, followups=followup_times(ci_followups(fresh.header))), next_unit, wait) != decision:
                 return {**row, "action": "none", "reason": "this head was already handled"}
             if decision == red.STEER:
                 kanban.edit_body(fresh.id, with_ci_followup(fresh.header, fact.head, self.stamp()))
-                message = red.followup_message(fact.number, names)
+                message = red.followup_message(fact.number, names, on_base, str((pull.get("base") or {}).get("ref") or ""))
                 if t3:
                     call = {"tool": "mcp__t3code__t3_thread_send", "args": {"threadId": thread, "message": message}}
                     return {**row, "action": "steer-t3", "thread": thread, "call": call,
