@@ -24,6 +24,7 @@ THREADS_QUERY = ("query($owner: String!, $name: String!, $number: Int!, $after: 
                  "reviewThreads(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { id isResolved isOutdated path line "
                  "comments(first: 1) { nodes { databaseId url body createdAt author { login __typename } } } } } } } }")
 READY_MUTATION = "mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) { pullRequest { isDraft } } }"
+REVERT_MUTATION = "mutation($id: ID!) { revertPullRequest(input: {pullRequestId: $id}) { revertPullRequest { number } } }"
 
 
 class Refused(Exception):
@@ -293,6 +294,31 @@ class Gh:
             raise Refused("GitHub did not confirm the pull request was marked ready for review") from None
         if draft is not False:
             raise Refused("GitHub still reports the pull request as a draft after the ready request")
+
+    def revert_pull(self, node_id: str) -> int:
+        text = self.run(["api", "graphql", "-f", f"query={REVERT_MUTATION}", "-f", f"id={node_id}"])
+        try:
+            number = json.loads(text)["data"]["revertPullRequest"]["revertPullRequest"]["number"]
+        except (ValueError, KeyError, TypeError):
+            raise Refused("GitHub did not confirm the revert pull request") from None
+        if not isinstance(number, int) or number < 1:
+            raise Refused("GitHub did not confirm the revert pull request")
+        return number
+
+    def set_pull_body(self, number: int, body: str) -> None:
+        self.run(["api", "-X", "PATCH", f"repos/{self.repo}/pulls/{int(number)}", "-f", f"body={body}"])
+
+    def add_label(self, number: int, label: str) -> None:
+        self.run(["api", "-X", "POST", f"repos/{self.repo}/issues/{int(number)}/labels", "-f", f"labels[]={label}"])
+
+    def rerun_failed_jobs(self, run_id: int) -> None:
+        self.run(["api", "-X", "POST", f"repos/{self.repo}/actions/runs/{int(run_id)}/rerun-failed-jobs"])
+
+    def compare_files(self, base: str, head: str) -> list[dict]:
+        rows = self.json(f"repos/{self.repo}/compare/{base}...{head}").get("files")
+        if not isinstance(rows, list):
+            raise Refused(f"GitHub listed no files between {base[:12]} and {head[:12]}")
+        return [row for row in rows if isinstance(row, dict)]
 
     def open_pulls(self) -> list[dict]:
         return sorted(self.pages(f"repos/{self.repo}/pulls", {"state": "open"}), key=lambda p: int(p["number"]))

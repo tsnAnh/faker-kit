@@ -217,6 +217,11 @@ if args[0] == "api":
         state.setdefault("updated_branches", []).append([int(route.split("/")[-2]), next(a.partition("=")[2] for a in args if a.startswith("expected_head_sha="))])
         save()
         answer({"message": "Updating pull request branch."})
+    elif method == "PATCH" and route.startswith(prefix + "/pulls/"):
+        next(p for p in state["pulls"] if p["number"] == int(route.rsplit("/", 1)[-1]))["body"] = fields["body"]
+        state.setdefault("body_patches", []).append(int(route.rsplit("/", 1)[-1]))
+        save()
+        print("{}")
     elif method == "PUT" and route.startswith(prefix + "/pulls/") and route.endswith("/merge"):
         number = int(route.split("/")[-2])
         pull = next(p for p in state["pulls"] if p["number"] == number)
@@ -251,6 +256,21 @@ if args[0] == "api":
         read_fails("review_threads")
         answer({"data": {"repository": {"pullRequest": {"reviewThreads": {"pageInfo": {"hasNextPage": False, "endCursor": None},
                                                                           "nodes": state.get("threads", {}).get(fields.get("number", ""), [])}}}}})
+    elif route == "graphql" and "revertPullRequest" in fields.get("query", ""):
+        original = next((p for p in state["pulls"] if f"PR_{p['number']}" == fields.get("id")), None)
+        if original is None or original["number"] in state.get("revert_conflicts", []):
+            fail("gh: GraphQL: Pull request could not be reverted because of merge conflicts (HTTP 200)")
+        number = max(p["number"] for p in state["pulls"]) + 1
+        state["pulls"].append({"number": number, "head": f"{number:040x}", "branch": f"revert-{original['number']}-{original['branch']}", "author": state.get("login", "Codertocat"),
+                               "state": "open", "mergeable": True, "labels": [], "title": f"Revert \"{original.get('title', 'unit')}\"", "body": f"Reverts acme/shop#{original['number']}"})
+        state.setdefault("reverts", []).append({"of": original["number"], "number": number})
+        lost = original["number"] in state.get("revert_lost", [])
+        if lost:
+            state["revert_lost"].remove(original["number"])
+        save()
+        if lost:
+            fail("gh: Bad Gateway (HTTP 502)")
+        answer({"data": {"revertPullRequest": {"revertPullRequest": {"number": number}}}})
     elif route == "graphql":
         if "markPullRequestReadyForReview" not in fields.get("query", "") or state.get("ready_fail"):
             fail("gh: GraphQL: Resource not accessible by personal access token (HTTP 403)")
@@ -408,11 +428,24 @@ if args[0] == "api":
     elif route.startswith(prefix + "/commits/") and route.endswith("/statuses"):
         answer(state["statuses"].get(route.split("/")[-2], []))
     elif route.startswith(prefix + "/commits/") and route.count("/") == 4:
-        answer({"sha": route.split("/")[-1], "commit": {"committer": {"date": state.get("commit_dates", {}).get(route.split("/")[-1], "2026-10-01T00:00:00Z")}}})
+        sha_asked = route.split("/")[-1]
+        answer({"sha": sha_asked, "commit": {"committer": {"date": state.get("commit_dates", {}).get(sha_asked, "2026-10-01T00:00:00Z")}},
+                "parents": [{"sha": parent} for parent in state.get("commit_parents", {}).get(sha_asked, [])]})
     elif method == "POST" and route.startswith(prefix + "/issues/") and route.endswith("/comments"):
         state["comments"].append({"issue": int(route.split("/")[-2]), "body": json.loads(sys.stdin.read())["body"]})
         save()
         print(json.dumps({"id": len(state["comments"])}))
+    elif method == "POST" and route.startswith(prefix + "/actions/runs/") and route.endswith("/rerun-failed-jobs"):
+        if state.get("rerun_mode") == "refuse":
+            fail("gh: Resource not accessible by integration (HTTP 403)")
+        state.setdefault("reruns", []).append(int(route.split("/")[-2]))
+        save()
+        print("{}")
+    elif method == "POST" and route.startswith(prefix + "/issues/") and route.endswith("/labels"):
+        number = int(route.split("/")[-2])
+        next(p for p in state["pulls"] if p["number"] == number).setdefault("labels", []).append({"name": fields["labels[]"]})
+        save()
+        print("[]")
     else:
         fail(f"gh: Not Found (HTTP 404) {route}")
 elif args[:2] == ["auth", "status"]:
@@ -5184,6 +5217,7 @@ SCENARIOS: dict[str, Callable[[Ctx], None]] = {
     "session-ci": lambda c: session_ci_scenario.ci_scenario(c.run(), check_run, workflow_run, CI_PATH),
     "owner-story": lambda c: importlib.import_module("owner_story_scenario").owner_story_scenario(c.run(), check_run),
     "session-ci-base": lambda c: session_ci_scenario.base_excuse_scenario(c.run(), check_run, workflow_run, CI_PATH),
+    "aftermath": lambda c: importlib.import_module("aftermath_scenario").aftermath_scenario(c.run(), check_run, workflow_run, CI_PATH),
     "pending-merge": lambda c: pending_merge_scenario.pending_merge_scenario(c.run(), open_gates, OwnerBed),
     "merge-gate": lambda c: merge_verdict_scenario.merge_verdict_scenario(c.run(), open_gates, OwnerBed, add_review_noise),
     "merged-gates": lambda c: merged_gates_scenario.merged_gates_scenario(c.run(), open_gates),
