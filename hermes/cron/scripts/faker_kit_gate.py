@@ -23,7 +23,7 @@ SYSTEM_PATH = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")
 TIMEOUT_SECONDS = 240
 HERMES_TIMEOUT_SECONDS = 60
 STDERR_TAIL = 400
-HEARTBEAT_SECONDS = 6 * 60 * 60
+HEARTBEAT_SECONDS = 24 * 60 * 60
 LIVENESS_CLASSES = ("no_push", "silent_session", "replace", "never_started", "finished_no_output")
 MAX_ASKED = 200
 MAX_RUN_RETRIES = 3
@@ -36,7 +36,7 @@ NOT_RECORDED = "no earlier tick of this gate is recorded"
 NOTICE_REASON = "a faker-kit notice printed"
 CHANGED = "the status changed"
 LAST_GONE = "the last open pull request merged or closed"
-HEARTBEAT_REASON = "six hours passed since this gate last woke the agent while a pull request is open"
+HEARTBEAT_REASON = "a day passed since this gate last woke the agent while a pull request is open"
 STUCK_REASON = "a unit session shows no push or status past its expected time, or finished"
 RUN_FAILED = "the job's previous run after the last wake did not finish ok"
 
@@ -153,10 +153,16 @@ def collapse(lines: list[str]) -> list[str]:
 
 
 ELAPSED = re.compile(r"\b\d+ (?:min|h)\b")
+CHECKS_RUNNING = re.compile(r"blocked: checks have not all passed \(\d+ failed, [1-9]\d* pending\)")
 
 
 def digest_of(text: str) -> str:
-    return hashlib.sha256(ELAPSED.sub("elapsed", text).encode()).hexdigest()
+    return hashlib.sha256(ELAPSED.sub("elapsed", text).replace(" | mergeable unknown | ", " | mergeable | ").encode()).hexdigest()
+
+
+def checks_running(line: str) -> bool:
+    fields = pull_fields(line)
+    return fields is not None and CHECKS_RUNNING.fullmatch(fields[-1]) is not None
 
 
 def stable_line(fields: list[str]) -> str:
@@ -188,7 +194,7 @@ def changes_since(stored: GateState | None, lines: list[str]) -> Changes:
         if now is None:
             continue
         old = before.get(mark_key(line))
-        if old is not None and old.line == now.line:
+        if old is not None and (old.line == now.line or checks_running(line)):
             continue
         if old is not None and old.stable == now.stable and not old.blocked and not now.blocked:
             continue

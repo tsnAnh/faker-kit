@@ -19,12 +19,12 @@ from gate_scenario import QUIET, wakes
 
 BABYSIT = "faker-kit-babysit"
 LOOP = "faker-kit-loop"
-HEARTBEAT = 6 * 60 * 60
+HEARTBEAT = 24 * 60 * 60
 MARGIN = 120
 NOT_RECORDED = "no earlier tick of this gate is recorded"
 CHANGED = "the status changed"
 NOTICE_REASON = "a faker-kit notice printed"
-HEARTBEAT_REASON = "six hours passed since this gate last woke the agent while a pull request is open"
+HEARTBEAT_REASON = "a day passed since this gate last woke the agent while a pull request is open"
 LAST_GONE = "the last open pull request merged or closed"
 STUCK_REASON = "a unit session shows no push or status past its expected time, or finished"
 RUN_FAILED = "the job's previous run after the last wake did not finish ok"
@@ -241,7 +241,7 @@ class Gates:
         self.set_woke_at(BABYSIT, time.time() - HEARTBEAT - 3600)
         kept = self.snapshot(BABYSIT)
         late = self.tick(BABYSIT)
-        step("seven hours later with still no pull request open the real gate stays quiet: no heartbeat, and nothing is written", self.silent(late) and self.snapshot(BABYSIT) == kept, self.say(late))
+        step("a day later with still no pull request open the real gate stays quiet: no heartbeat, and nothing is written", self.silent(late) and self.snapshot(BABYSIT) == kept, self.say(late))
 
         bug = {"number": 21, "state": "open", "labels": ["faker:fix"], "title": "t", "body": "b"}
         label = {"id": 301, "event": "labeled", "label": {"name": "faker:fix"}, "actor": {"login": "alice"}}
@@ -345,10 +345,10 @@ class Gates:
         self.set_woke_at(BABYSIT, time.time() - HEARTBEAT + MARGIN)
         before = self.snapshot(BABYSIT)
         inside = self.tick(BABYSIT)
-        step("a status unchanged for just under six hours since the last wake stays quiet and writes nothing", self.silent(inside) and self.snapshot(BABYSIT) == before, self.say(inside))
+        step("a status unchanged for just under a day since the last wake stays quiet and writes nothing", self.silent(inside) and self.snapshot(BABYSIT) == before, self.say(inside))
         self.set_woke_at(BABYSIT, time.time() - HEARTBEAT - MARGIN)
         elapsed = self.tick(BABYSIT)
-        step("an unchanged status with a pull request open wakes the agent once six hours have passed since the last wake, and stores the new wake time",
+        step("an unchanged status with a pull request open wakes the agent once a day has passed since the last wake, and stores the new wake time",
              self.woke(elapsed, HEARTBEAT_REASON) and abs(self.state(BABYSIT)["woke_at"] - time.time()) < MARGIN, self.say(elapsed))
         self.set_woke_at(BABYSIT, time.time() + HEARTBEAT)
         skewed = self.tick(BABYSIT)
@@ -357,6 +357,7 @@ class Gates:
         self.quiet_without_pulls()
         self.unlabeled_pulls()
         self.ticking_blocker()
+        self.running_checks()
         self.failed_runs(changed)
         self.damaged_state()
         self.failing_commands()
@@ -429,6 +430,39 @@ class Gates:
              self.woke(different, CHANGED), self.say(different))
         self.reset()
 
+    def running_checks(self) -> None:
+        step = self.run.step
+        self.reset()
+        self.set_last_run(None)
+
+        def line(head: str, gate: str, mergeable: str = "mergeable", updated: str = "06") -> str:
+            return f"#8 | by erin | ready | labeled | {mergeable} | updated 2026-11-10T{updated}:00:00Z | head {head * 40} | {gate}"
+
+        def checks(failed: int, pending: int) -> str:
+            return f"blocked: checks have not all passed ({failed} failed, {pending} pending)"
+
+        self.serve([line("a", checks(0, 23))])
+        opened = self.tick(BABYSIT)
+        quiet = []
+        for seen in (line("a", checks(0, 9)), line("a", checks(1, 4), updated="07"), line("b", checks(0, 23), "mergeable unknown", "08")):
+            self.serve([seen])
+            quiet.append(self.tick(BABYSIT))
+        step("while checks run, their counts, a new head, and the updated time wake nobody after the pull request's first wake",
+             self.woke(opened, NOT_RECORDED) and all(self.silent(done) for done in quiet), self.say(quiet[-1]))
+        self.serve([line("b", checks(1, 0))])
+        red = self.tick(BABYSIT)
+        self.serve([line("c", checks(0, 23))])
+        pushed = self.tick(BABYSIT)
+        self.serve([line("c", "ready to merge")])
+        green = self.tick(BABYSIT)
+        step("finished checks wake the agent once, red or green", self.woke(red, CHANGED) and self.silent(pushed) and self.woke(green, CHANGED), self.say(green))
+        self.serve([line("c", "ready to merge", "mergeable unknown")])
+        unknown = self.tick(BABYSIT)
+        self.serve([line("c", "ready to merge", "conflicts")])
+        conflicts = self.tick(BABYSIT)
+        step("GitHub still computing whether a pull request merges wakes nobody, and a conflict does", self.silent(unknown) and self.woke(conflicts, CHANGED), self.say(conflicts))
+        self.reset()
+
     def unlabeled_pulls(self) -> None:
         step = self.run.step
         self.reset()
@@ -436,10 +470,10 @@ class Gates:
         opening = self.tick(BABYSIT)
         step("with only an unlabeled pull request open the gate stays quiet and records the status as no open pull requests",
              self.silent(opening) and self.state(BABYSIT)["fingerprint"] == fingerprint_of([NO_PULLS]), self.say(opening))
-        self.set_woke_at(BABYSIT, time.time() - 7 * 60 * 60)
+        self.set_woke_at(BABYSIT, time.time() - HEARTBEAT - 3600)
         kept = self.snapshot(BABYSIT)
         late = self.tick(BABYSIT)
-        step("seven hours later with only an unlabeled pull request open the gate still stays quiet: no heartbeat, nothing written",
+        step("a day later with only an unlabeled pull request open the gate still stays quiet: no heartbeat, nothing written",
              self.silent(late) and self.snapshot(BABYSIT) == kept, self.say(late))
         self.serve([STRANGER, STATUS[0]])
         appeared = self.tick(BABYSIT)
@@ -869,10 +903,10 @@ class Gates:
         step("with no pull request open, no issue, and no notice the first tick is quiet, with no first-run wake, and records the empty status so the next pull request counts as a change",
              self.silent(opening) and self.state(BABYSIT)["fingerprint"] == fingerprint_of([NO_PULLS]) and self.calls()[-3:] == ["status", "news", "loop check"]
              and self.hermes_lists() == lists, self.say(opening))
-        self.set_woke_at(BABYSIT, time.time() - 7 * 60 * 60)
+        self.set_woke_at(BABYSIT, time.time() - HEARTBEAT - 3600)
         kept = self.snapshot(BABYSIT)
         late = self.tick(BABYSIT)
-        step("seven hours later with still no pull request open the gate stays quiet and writes nothing: no heartbeat", self.silent(late) and self.snapshot(BABYSIT) == kept, self.say(late))
+        step("a day later with still no pull request open the gate stays quiet and writes nothing: no heartbeat", self.silent(late) and self.snapshot(BABYSIT) == kept, self.say(late))
         self.serve(STATUS)
         appeared = self.tick(BABYSIT)
         step("a pull request that opens after the quiet stretch wakes the agent as a change",
@@ -888,7 +922,7 @@ class Gates:
         again = self.tick(BABYSIT)
         step("the very next tick with still no pull request open is quiet, writes nothing, and never reads the job's last run",
              self.silent(again) and self.snapshot(BABYSIT) == kept and self.hermes_lists() == lists, self.say(again))
-        self.set_woke_at(BABYSIT, time.time() - 7 * 60 * 60)
+        self.set_woke_at(BABYSIT, time.time() - HEARTBEAT - 3600)
         kept = self.snapshot(BABYSIT)
         late_again = self.tick(BABYSIT)
         step("seven hours after the last-pull-request wake with still none open the gate stays quiet and writes nothing",
@@ -967,9 +1001,9 @@ class Gates:
         first = tick_with([finding()], STATUS)
         step("with pull requests open the first tick keeps its ordinary reason and the line follows the usual lines once",
              self.woke(first, NOT_RECORDED) and first.stdout.splitlines()[-1] == line_of(finding()) and first.stdout.count("no_push:") == 1, self.say(first))
-        self.set_woke_at(BABYSIT, time.time() - 7 * 60 * 60)
+        self.set_woke_at(BABYSIT, time.time() - HEARTBEAT - 3600)
         beat = tick_with([finding()], STATUS)
-        step("the heartbeat wake six hours later does not repeat the line", self.woke(beat, HEARTBEAT_REASON) and "no_push:" not in beat.stdout
+        step("the heartbeat wake a day later does not repeat the line", self.woke(beat, HEARTBEAT_REASON) and "no_push:" not in beat.stdout
              and self.state(BABYSIT)["stuck"] == [f"csv-export|{session}|no_push|{day}"], self.say(beat))
         later = tick_with([finding(), finding("login-fix", sess="session_01E2Edef")], STATUS)
         step("a second flagged unit on a quiet tick with pull requests open wakes with only its own line",
