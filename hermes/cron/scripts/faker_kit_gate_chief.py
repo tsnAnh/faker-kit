@@ -68,7 +68,7 @@ def current_events(report: dict) -> dict[str, bool]:
 def fire(chief: str, job_id: str) -> str:
     try:
         with tempfile.TemporaryFile("w+", errors="replace") as said:
-            run = subprocess.Popen(["hermes", "-p", chief, "cron", "run", job_id], env=gate.child_env(), stdin=subprocess.DEVNULL, stdout=said,
+            run = subprocess.Popen(["hermes", "-p", chief, "cron", "run", job_id, "--if-needed"], env=gate.child_env(), stdin=subprocess.DEVNULL, stdout=said,
                                    stderr=subprocess.DEVNULL, start_new_session=True)
             try:
                 if run.wait(timeout=START_SECONDS) != 0:

@@ -1417,7 +1417,7 @@ class Gates:
 
     def loop_runs(self) -> int:
         log = self.hermes / "cron-runs.log"
-        return sum(1 for line in log.read_text().splitlines() if json.loads(line) == [self.chief_name, LOOP]) if log.is_file() else 0
+        return sum(1 for line in log.read_text().splitlines() if json.loads(line) == [self.chief_name, LOOP, "--if-needed"]) if log.is_file() else 0
 
     def reset_wake(self) -> None:
         shutil.rmtree(self.gates.parent / "chief-news", ignore_errors=True)
