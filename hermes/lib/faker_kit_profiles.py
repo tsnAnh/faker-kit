@@ -36,7 +36,7 @@ SUBSCRIPTION_DEFAULT_MODEL = "sonnet"
 PLUGIN_CLAUDE_DIR_ENV = "CLAUDE_SUBSCRIPTION_DIRECTSDK_CONFIG_DIR"
 KIT_OWNED_MARK = "\nKIT_OWNED = True\n"
 NO_AGENT_MODE = "no-agent"
-GATE_LIBRARIES = (("cron/scripts", "faker_kit_gate.py"), ("cron/scripts", "faker_kit_gate_chief.py"), ("lib", "faker_kit_cron_list.py"))
+GATE_LIBRARIES = (("cron/scripts", "faker_kit_gate.py"), ("cron/scripts", "faker_kit_gate_chief.py"), ("lib", "faker_kit_cron_list.py"), ("lib", "faker_kit_story.py"))
 ROUTE_SCRIPTS = {"project-jobs.md": (SESSION_SCRIPT,)}
 RETIRED_LIBRARIES = ("faker_kit_gate_news.py",)
 RETIRED_JOBS = {"project-jobs.md": ("faker-kit-issues", "faker-kit-security", "faker-kit-incidents", "faker-kit-chief-news")}

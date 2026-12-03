@@ -322,6 +322,9 @@ class Gh:
     def annotations(self, run_id: int) -> list[dict]:
         return self.pages(f"repos/{self.repo}/check-runs/{int(run_id)}/annotations")
 
+    def job_log(self, job_id: int, limit: int, seconds: float) -> str:
+        return self.run(["api", f"repos/{self.repo}/actions/jobs/{int(job_id)}/logs"], timeout=seconds, wall=seconds)[-limit:]
+
     def statuses(self, head: str) -> list[dict]:
         newest_first = self.pages(f"repos/{self.repo}/commits/{head}/statuses")
         latest: dict[str, dict] = {}

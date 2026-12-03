@@ -292,6 +292,7 @@ def summary_scenario(run: Run) -> None:
     scripts = work / "scripts"
     shutil.copytree(HERMES / "cron" / "scripts", scripts)
     shutil.copy(HERMES / "lib" / "faker_kit_cron_list.py", scripts)
+    shutil.copy(HERMES / "lib" / "faker_kit_story.py", scripts)
     for path in scripts.glob("*.py"):
         path.write_text(path.read_text().replace("@WRAPPER@", str(work / "faker-kit")).replace("@HERMES_HOME@", str(run.profile)).replace("@FAKER_KIT_HOME@", str(run.team))
                         .replace("@PATH@", str(run.bin)))

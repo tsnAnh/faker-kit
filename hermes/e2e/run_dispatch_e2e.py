@@ -391,6 +391,11 @@ if args[0] == "api":
     elif route.startswith(prefix + "/commits/") and route.endswith("/pulls"):
         head = route.split("/")[-2]
         answer([pull_row(p) for p in state["pulls"] if pull_row(p)["head"]["sha"] == head] + state.get("head_pulls", {}).get(head, []))
+    elif route.startswith(prefix + "/actions/jobs/") and route.endswith("/logs"):
+        text = state.get("job_logs", {}).get(route.split("/")[-2])
+        if text is None:
+            fail("gh: Not Found (HTTP 404)")
+        print(text)
     elif route == prefix + "/actions/runs":
         read_fails("head_runs")
         head = urllib.parse.parse_qs(split.query).get("head_sha", [""])[0]
@@ -2815,9 +2820,10 @@ def install_scenario(run: Run, work: Path) -> None:
              and (hermes / "profiles" / CHIEF / "skills" / "chief").is_symlink(),
              ", ".join(f"{n}={j['schedule']}" for n, j in sorted(chief_jobs.items())))
     chief_scripts = hermes / "profiles" / CHIEF / "scripts"
-    run.step("install.sh writes the chief's loop gate and the two modules it shares into the chief's scripts folder, attaches the gate to the loop job only, and leaves the digest ungated",
+    run.step("install.sh writes the chief's loop gate and the modules it shares into the chief's scripts folder, attaches the gate to the loop job only, and leaves the digest ungated",
              chief_jobs.get("faker-kit-loop", {}).get("script") == "faker-kit-loop-gate.py" and not chief_jobs.get("faker-kit-digest", {}).get("script")
-             and sorted(p.name for p in chief_scripts.iterdir()) == ["faker-kit-loop-gate.py", "faker-kit-webhooks-gate.py", "faker_kit_cron_list.py", "faker_kit_gate.py", "faker_kit_gate_chief.py"]
+             and sorted(p.name for p in chief_scripts.iterdir())
+             == ["faker-kit-loop-gate.py", "faker-kit-webhooks-gate.py", "faker_kit_cron_list.py", "faker_kit_gate.py", "faker_kit_gate_chief.py", "faker_kit_story.py"]
              and all("\nKIT_OWNED = True\n" in p.read_text() and '"@' not in p.read_text() for p in chief_scripts.iterdir()), ", ".join(sorted(p.name for p in chief_scripts.iterdir())))
     project_jobs = {j["name"]: j for j in json.loads((hermes / "profiles" / BOT / "jobs.json").read_text())}
     run.step("install.sh gives every bot the chat voice: a lone greeting such as \"ê\" is a conversation in the owner's language, and a bot never recites its own instructions",
@@ -5139,6 +5145,7 @@ SCENARIOS: dict[str, Callable[[Ctx], None]] = {
     "summary-items": lambda c: summary_items_scenario.summary_scenario(c.run()),
     "session-conflicts": lambda c: session_conflicts_scenario.conflicts_scenario(c.run()),
     "session-ci": lambda c: session_ci_scenario.ci_scenario(c.run(), check_run, workflow_run, CI_PATH),
+    "owner-story": lambda c: importlib.import_module("owner_story_scenario").owner_story_scenario(c.run(), check_run),
     "pending-merge": lambda c: pending_merge_scenario.pending_merge_scenario(c.run(), open_gates, OwnerBed),
     "merge-gate": lambda c: merge_verdict_scenario.merge_verdict_scenario(c.run(), open_gates, OwnerBed, add_review_noise),
     "merged-gates": lambda c: merged_gates_scenario.merged_gates_scenario(c.run(), open_gates),

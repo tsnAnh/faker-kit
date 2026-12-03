@@ -177,6 +177,10 @@ def land_lines(answers: gate.Answers) -> tuple[dict[str, str], set[str] | None, 
     return found, {key for key in open_keys if isinstance(key, str)}, tuple(str(number) for number in landed if isinstance(number, str))
 
 
+def owner_merges(landing: dict[str, str]) -> frozenset[int]:
+    return frozenset(int(number) for key in landing if key.endswith(":owner") and (number := key.split(":", 1)[0]).isdecimal())
+
+
 def item_lines(answers: gate.Answers) -> dict[str, str]:
     report = gate.report_of(answers.of(*SCAN))
     rows = report.get("lines") if isinstance(report, dict) else None
@@ -284,7 +288,7 @@ def main() -> None:
         write_told(set(picked), "pickup")
     lines = gate.untold_notices(JOB, gate.labeled_lines(gate.collapse(gate.status_lines(answers.required(*STATUS)))), time.time())
     news = f"faker-kit issues lists {len(issues)} issue(s) to handle" if issues else None
-    chief.wake_chief(answers.of(*NEWS))
+    chief.wake_chief(answers.of(*NEWS), owner_merges(landing))
     told_cards = read_told("cards")
     cards, findings, kept_cards = card_check(answers, told_cards)
     if kept_cards != told_cards:

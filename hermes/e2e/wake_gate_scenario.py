@@ -30,7 +30,7 @@ STUCK_REASON = "a unit session shows no push or status past its expected time, o
 RUN_FAILED = "the job's previous run after the last wake did not finish ok"
 SHAPE = "faker-kit loop --all printed an unexpected report shape"
 NO_PRS_PART = {"id": 1, "project": "shop", "state": "waiting", "waits_on": None}
-LOOP_REASON = "a waiting part is due, a part has news for the owner, or something waits on the owner"
+LOOP_REASON = "a waiting part is due, a part has news for the owner, something waits on the owner, or a pull request of the owner's work has a turn to tell"
 ISSUES_REASON = "faker-kit issues lists 1 issue(s) to handle"
 NO_PULLS = "no open pull requests"
 NOTICE_PREFIX = "faker-kit notice:"
@@ -1324,7 +1324,7 @@ class Gates:
         (self.fake / "calls.log").unlink(missing_ok=True)
         quiet = serve_loop([])
         step("the loop gate settles the parts with faker-kit loop reconcile, then runs one faker-kit loop --all and stays quiet when the chief holds no part",
-             self.silent(quiet) and self.calls() == ["loop reconcile", "loop --all", "loop ci", "loop asks"], self.say(quiet))
+             self.silent(quiet) and self.calls() == ["loop reconcile", "loop --all", "loop ci", "loop asks", "loop story --told-stdin"], self.say(quiet))
         idle = serve_loop([part(4, "in-progress"), part(5, "handed-out", prs=[9]), part(6, "ready-to-merge", reported="ready-to-merge")])
         step("parts that are only in progress, handed out, or already reported keep it quiet", self.silent(idle), self.say(idle))
         pending = serve_loop([waiting, part(1, "in-progress", prs=[7])])
@@ -1407,9 +1407,13 @@ class Gates:
         step("a loop store the command cannot read fails the tick with a short message instead of staying quiet", self.failed(broken, "faker-kit loop --all exited 1"), self.say(broken))
 
 
-    def wake_state(self) -> dict | None:
+    def wake_file(self) -> dict | None:
         path = self.gates.parent / "chief-news" / f"{self.bot}.json"
         return json.loads(path.read_text()) if path.is_file() else None
+
+    def wake_state(self) -> dict | None:
+        data = self.wake_file()
+        return None if data is None else {name: value for name, value in data.items() if name != "story"}
 
     def loop_runs(self) -> int:
         log = self.hermes / "cron-runs.log"
@@ -1433,7 +1437,7 @@ class Gates:
         self.reset()
         self.reset_wake()
         shown = next(pull for pull in now()["pulls"] if pull["state"] == "open")
-        units = self.gates.parent / "briefs" / self.bot / "units.tsv"
+        units = self.gates.parent / "briefs" / self.bot / "orchestrate" / "shop" / "units.tsv"
         units.parent.mkdir(parents=True, exist_ok=True)
         held = units.read_text() if units.is_file() else None
         cells = ["csv-export", "running", "b", str(shown["number"]), "", "", "csv.md", "sonnet", "medium", "chief", "", "claude"]
@@ -1448,6 +1452,82 @@ class Gates:
              merged.returncode == 0 and self.loop_runs() == 1 and self.wake_state() == {"sent": [f"{shown['number']}|merged|"]} and "Chief news" not in merged.stdout
              and "faker-kit notice" not in merged.stdout and again.returncode == 0 and self.loop_runs() == 1 and not (self.hermes / "deliveries.log").exists(), self.say(merged))
         self.run.update_gh(lambda state: next(pull for pull in state["pulls"] if pull["number"] == shown["number"]).update(state="open", merged_at=None))
+        if held is None:
+            units.unlink()
+        else:
+            units.write_text(held)
+        self.reset_wake()
+        self.reset()
+
+    def real_story(self) -> None:
+        step, update = self.run.step, self.run.update_gh
+
+        def after_first_run() -> None:
+            self.reset()
+            self.reset_wake()
+            record = self.gates.parent / "chief-news" / f"{self.bot}.json"
+            record.parent.mkdir(parents=True, exist_ok=True)
+            record.write_text(json.dumps({"sent": []}))
+
+        after_first_run()
+        shown = next(pull for pull in self.run.gh_now()["pulls"] if pull["state"] == "open")
+        number, head = shown["number"], shown["head"]
+        units = self.gates.parent / "briefs" / self.bot / "orchestrate" / "shop" / "units.tsv"
+        units.parent.mkdir(parents=True, exist_ok=True)
+        held = units.read_text() if units.is_file() else None
+
+        def row(origin: str) -> None:
+            cells = ["csv-export", "running", "b", str(number), "", "", "csv.md", "sonnet", "medium", origin, "", "claude"]
+            units.write_text("unit\tstate\tbranch\tpr\thead\tsession\tbrief\tmodel\teffort\torigin\ttold_chief\tbackend\n" + "\t".join(cells) + "\n")
+
+        def checks(passing: bool) -> None:
+            failing = {"name": "build", "status": "completed", "conclusion": "failure", "id": 51, "details_url": "https://github.com/acme/shop/actions/runs/5/job/51"}
+            update(lambda state: state["check_runs"].__setitem__(head, [{**failing, "conclusion": "success"} if passing else failing]))
+
+        def pushed(minutes: float) -> str:
+            return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - minutes * 60))
+
+        def told() -> list[dict]:
+            done = self.tick(LOOP)
+            return json.loads(done.stdout.splitlines()[2]).get("owner_story", []) if wakes(done.stdout) else []
+
+        original = {key: shown.get(key) for key in ("body", "merged_at", "state")}
+        update(lambda state: state.setdefault("commit_dates", {}).__setitem__(head, pushed(10)))
+        update(lambda state: state.setdefault("job_logs", {}).__setitem__("51", "FAILED tests/test_paywall.py::test_trial - boom\n= 17 failed, 477 passed in 4s =\n"))
+        update(lambda state: next(pull for pull in state["pulls"] if pull["number"] == number).update(body="Unit: csv-export\n\nChange"))
+        row("chief")
+        checks(False)
+        red = self.tick(BABYSIT)
+        file = self.wake_file() or {}
+        keys = {f"{number}|red|1", f"{number}|msg|1"}
+        step("story: a red head of a chief unit starts the chief's loop job once, records the story keys and leaves the facts for the chief in the seen-state file",
+             red.returncode == 0 and self.loop_runs() == 1 and keys <= set(file.get("sent", [])) and [r["ci"] for r in file.get("story", {}).get("rows", [])] == ["red"], self.say(red))
+        again = self.tick(BABYSIT)
+        first = told()
+        step("story: the chief's loop gate hands over the red once, with the failing check, the counts, the fixing fact and the link, and starts nothing on the next babysit tick",
+             self.loop_runs() == 1 and len(first) == 1 and first[0]["events"] == ["red"] and first[0]["failed"] == ["build"] and first[0]["fixing"] == "nobody yet"
+             and "17 of 494 tests failed" in str(first[0]["log"]) and first[0]["url"].endswith(f"/pull/{number}") and "keys" not in first[0] and again.returncode == 0, json.dumps(first)[:300])
+        step("story: a second run of the chief's loop gate with the same snapshot is quiet", told() == [] and self.silent(self.tick(LOOP)), "")
+        checks(True)
+        green = self.tick(BABYSIT)
+        step("story: when the head turns green after a told red the babysit gate starts the loop job again, and the chief's gate hands over one green and then nothing",
+             green.returncode == 0 and self.loop_runs() == 2 and [r["events"] for r in told()] == [["green"]] and told() == [], self.say(green))
+        checks(False)
+        self.tick(BABYSIT)
+        checks(True)
+        self.tick(BABYSIT)
+        step("story: a red that turns green again before the chief's gate ran is dropped, nothing is handed over for the new phase", told() == [], "")
+        update(lambda state: next(pull for pull in state["pulls"] if pull["number"] == number).update(state="closed", merged_at=pushed(1)))
+        self.tick(BABYSIT)
+        chief_merge = told()
+        after_first_run()
+        row("owner")
+        self.tick(BABYSIT)
+        owner_merge = told()
+        step("story: the merge of a chief unit is left to the chief's own part news, and the merge of a unit the owner asked for directly is handed over once",
+             chief_merge == [] and [r["events"] for r in owner_merge] == [["merged"]] and told() == [], json.dumps([chief_merge, owner_merge])[:300])
+        update(lambda state: next(pull for pull in state["pulls"] if pull["number"] == number).update(state="open", merged_at=None))
+        update(lambda state: next(pull for pull in state["pulls"] if pull["number"] == number).update(**{key: value for key, value in original.items() if key != "body"}, body=original["body"]))
         if held is None:
             units.unlink()
         else:
@@ -1626,6 +1706,7 @@ def real_wake_scenario(run: Run, hermes: Path, bot: str, chief: str, env: dict[s
     gates = Gates(run, hermes, bot, chief, env, work)
     gates.real_command()
     gates.real_wake()
+    gates.real_story()
     gates.real_loop(chief, env)
     importlib.import_module("session_route_scenario").session_route_steps(gates, env)
 
