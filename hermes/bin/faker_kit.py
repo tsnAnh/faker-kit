@@ -2762,6 +2762,9 @@ class Kit:
                 continue
             own = red.short([name for name in names if name not in inherited])
             rows[number] = self.ci_action(caller, kanban, card, fact, next_unit, wait, own, red.short(inherited), pull, dry_run)
+        for row in rows.values():
+            if row["decision"] in (red.MAIN_ACTION, red.FIX_ACTION, red.REPLACE) and "line" in row:
+                row["line"] = f"{row['line']} (repository {caller.repo})"
         return {"dry_run": dry_run, "open": opened, "ci": [rows[n] for n in sorted(rows)]}
 
     @staticmethod

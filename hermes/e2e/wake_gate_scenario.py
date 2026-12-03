@@ -790,6 +790,12 @@ class Gates:
         step("red CI gate: a red pull request with no unit wakes the agent once per head with the gate's own fix line, the same head on the next tick prints nothing, and a new red head wakes again",
              self.woke(fixing, f"faker-kit session ci: {fix_row(fix_head)['line']}") and self.silent(fixing_again) and self.woke(moved, f"faker-kit session ci: {fix_row(next_head)['line']}")
              and self.silent(moved_again), self.say(fixing) + self.say(moved))
+        told = self.states[BABYSIT].parent / f"{BABYSIT}-ci.json"
+        told.write_text(json.dumps([key.split("|")[0] + "|2026-01-01" for key in json.loads(told.read_text())]))
+        next_day = self.tick(BABYSIT)
+        next_day_again = self.tick(BABYSIT)
+        step("red CI gate: a session the agent was asked to launch and did not is asked for again the next day, once",
+             self.woke(next_day, f"faker-kit session ci: {fix_row(next_head)['line']}") and self.silent(next_day_again), self.say(next_day))
         self.program("session-ci", json.dumps(CI_QUIET))
         line = {"key": "new:faker-kit:shop:item-review-7-cr-1", "line": "PR #7 changes requested from alice (person), card t_6: new, steered session https://claude.ai/code/session_01E2Eabc"}
         self.program("item-scan", json.dumps({**ITEMS_QUIET, "lines": [line]}))

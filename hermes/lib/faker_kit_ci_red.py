@@ -112,7 +112,8 @@ def main_line(number: int, unit: str, names: list[str], base: str) -> str:
     return (f"PR #{number} fails only what {target} fails too ({listed}), so its own session cannot fix it and every pull request stays red until {target} is green. Fix it once: run "
             f"faker-kit loop unit {unit} --title \"<what the fix changes>\", write its brief (CHANGES: repository: make {listed} pass on {target}; "
             f"a new branch from {target}, its own pull request to {target}) "
-            "and launch it with faker-kit launch. Launch one session only, leave the other pull requests alone, and do not ask the owner")
+            "and launch it with faker-kit launch. Launch one session for it, never one per pull request, and do not ask the owner. "
+            "Every other line of this wake still stands: do each one too")
 
 
 def fix_line(number: int, head: str, unit: str, branch: str, names: list[str]) -> str:
