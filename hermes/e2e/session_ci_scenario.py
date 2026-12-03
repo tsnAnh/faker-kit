@@ -218,6 +218,7 @@ def ci_scenario(run: Run, check_run: Callable[..., dict], workflow_run: Callable
     main_unit = based[91].get("unit", "")
     run.step("session ci: pull requests that fail only what main fails too get no follow-up; the bot gets one line, for one unit that fixes main",
              based[91]["action"] == "launch-main-fix" and main_unit.startswith("fix-main-doctor-") and f"faker-kit loop unit {main_unit} --title" in based[91]["line"]
+             and "do each one too" in based[91]["line"] and "(repository acme/shop)" in based[91]["line"]
              and based[92]["action"] == "none" and "fixes it there" in based[92]["reason"], json.dumps([based[91], based[92]])[:500])
     said = [c["argv"][3] for c in sent()[before_claude:]]
     run.step("session ci: a pull request that also fails a check of its own is followed up for that one only and told to leave main's",
