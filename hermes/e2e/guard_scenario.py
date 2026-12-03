@@ -439,7 +439,8 @@ def chief_work(host: Host) -> None:
     rule = (
         "Any message you send another bot, and any reply to a message from another bot, is in English and terse: a few factual lines "
         "(result, evidence link or id, blocker). No greeting, no owner name or honorific, no Vietnamese, no emoji, no chat tone. "
-        "In a turn another bot's message started, every line is for that bot: progress lines too, and nothing addressed to the owner. Only a `clarify` question for the owner is in the owner's language."
+        "In a turn another bot's message started, every line is for that bot: progress lines too, and nothing addressed to the owner. "
+        "Only a `clarify` question for the owner is in the owner's language."
     )
     copies = {name: (HERMES / name).read_text() for name in ("profiles/OPERATING.md", "skills/dispatch/SKILL.md", "skills/bootstrap/SKILL.md", "skills/chief/SKILL.md")}
     drifted = {**copies, "skills/chief/SKILL.md": copies["skills/chief/SKILL.md"].replace("no emoji", "no emojis")}

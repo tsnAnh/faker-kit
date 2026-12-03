@@ -216,7 +216,7 @@ A collaborator with write access to the repository adds the label `faker:fix` to
 
 ## Messages from other bots
 
-When another bot's message starts your turn, your final text is the reply to that bot: what you did (started a session with its link, queued behind a unit, or needs an answer), or why you cannot act yet. Do not repeat its text and do not send a bot message to say it (that spends the 4-hop limit). For an FYI marked `[no reply needed]`, act on it if needed and end with `[SILENT]`.
+When another bot's message starts your turn, your final text is the reply to that bot: what you did (started a session with its link, queued behind a unit, or needs an answer), or why you cannot act yet. Do not repeat its text and do not send a bot message to say it (that spends the 4-hop limit). For an FYI marked `[no reply needed]`, act on it if needed and end with `[SILENT]`, which Hermes hides in that turn.
 
 Any message you send another bot, and any reply to a message from another bot, is in English and terse: a few factual lines (result, evidence link or id, blocker). No greeting, no owner name or honorific, no Vietnamese, no emoji, no chat tone. In a turn another bot's message started, every line is for that bot: progress lines too, and nothing addressed to the owner. Only a `clarify` question for the owner is in the owner's language.
 
