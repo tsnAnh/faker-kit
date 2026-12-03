@@ -211,7 +211,11 @@ if args[0] == "api":
     if other_repo in root_state.get("alt", {}):
         state = root_state["alt"][other_repo]
     prefix = f"repos/{state['repo']}"
-    if method == "PUT" and route.startswith(prefix + "/pulls/") and route.endswith("/merge"):
+    if method == "PUT" and route.startswith(prefix + "/pulls/") and route.endswith("/update-branch"):
+        state.setdefault("updated_branches", []).append([int(route.split("/")[-2]), next(a.partition("=")[2] for a in args if a.startswith("expected_head_sha="))])
+        save()
+        answer({"message": "Updating pull request branch."})
+    elif method == "PUT" and route.startswith(prefix + "/pulls/") and route.endswith("/merge"):
         number = int(route.split("/")[-2])
         pull = next(p for p in state["pulls"] if p["number"] == number)
         if pull["head"] != fields.get("sha"):
@@ -371,6 +375,10 @@ if args[0] == "api":
             save()
         answer(row)
     elif route.startswith(prefix + "/compare/"):
+        start = state.get("merge_bases", {}).get(route.rsplit("...", 1)[-1])
+        if start is not None:
+            answer({"merge_base_commit": {"sha": start}})
+            raise SystemExit
         rows = state.get("compare", {}).get(route.rsplit("...", 1)[-1])
         if rows is None:
             fail("gh: Not Found (HTTP 404)")

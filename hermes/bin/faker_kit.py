@@ -2730,7 +2730,7 @@ class Kit:
                     rows[number] = {"pr": number, "head": head, "decision": red.NO_ACTION, "action": "none", "reason": f"unit {card.slug} owns it and waits for its launch"}
                     continue
             if card is None:
-                rows[number], eligible = self.unbound_ci_row(gh, caller, pull, unit, logins, base)
+                rows[number], eligible = self.unbound_ci_row(gh, caller, pull, unit, logins, base, dry_run)
                 if eligible:
                     opened.append(told_key(number, head))
                 continue
@@ -2756,12 +2756,19 @@ class Kit:
                 rows[number] = {"pr": number, "head": head, "decision": red.NO_ACTION, "action": "none", "reason": red.SETTLING}
                 continue
             names = red.failed_names(runs, statuses)
+            updated = base.update(pull, names, dry_run)
+            if updated is not None:
+                rows[number] = updated
+                continue
             inherited = [] if card.slug.startswith(red.MAIN_UNIT_PREFIX) else base.also_failing(pull, names)
             if len(inherited) == len(names):
                 rows[number] = base.row(pull, names)
                 continue
             own = red.short([name for name in names if name not in inherited])
             rows[number] = self.ci_action(caller, kanban, card, fact, next_unit, wait, own, red.short(inherited), pull, dry_run)
+        for row in rows.values():
+            if row["decision"] in (red.MAIN_ACTION, red.FIX_ACTION, red.REPLACE) and "line" in row:
+                row["line"] = f"{row['line']} (repository {caller.repo})"
         return {"dry_run": dry_run, "open": opened, "ci": [rows[n] for n in sorted(rows)]}
 
     @staticmethod
@@ -2773,7 +2780,7 @@ class Kit:
         return next((c for c in cards.values() if c.header is not None and not c.archived and c.status != "done" and c.assignee == caller.name
                      and c.header.fields.get("Kind") == "unit" and number in pull_numbers(c.header)), None)
 
-    def unbound_ci_row(self, gh: Gh, caller: Bot, pull: dict, unit: str | None, logins: list[str], base: red.BaseRed) -> tuple[dict, bool]:
+    def unbound_ci_row(self, gh: Gh, caller: Bot, pull: dict, unit: str | None, logins: list[str], base: red.BaseRed, dry_run: bool) -> tuple[dict, bool]:
         number, head = int(pull["number"]), str((pull.get("head") or {}).get("sha") or "")
         row: dict[str, object] = {"pr": number, "head": head, "decision": red.NO_ACTION, "action": "none", "draft": bool(pull.get("draft"))}
         if from_fork(pull):
@@ -2797,6 +2804,9 @@ class Kit:
         if red.settling(runs, statuses, self.now()):
             return {**row, "reason": red.SETTLING}, True
         failed = red.failed_names(runs, statuses)
+        updated = base.update(pull, failed, dry_run)
+        if updated is not None:
+            return updated, True
         inherited = base.also_failing(pull, failed)
         if len(inherited) == len(failed):
             return base.row(pull, failed), True

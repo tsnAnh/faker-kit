@@ -218,6 +218,7 @@ def ci_scenario(run: Run, check_run: Callable[..., dict], workflow_run: Callable
     main_unit = based[91].get("unit", "")
     run.step("session ci: pull requests that fail only what main fails too get no follow-up; the bot gets one line, for one unit that fixes main",
              based[91]["action"] == "launch-main-fix" and main_unit.startswith("fix-main-doctor-") and f"faker-kit loop unit {main_unit} --title" in based[91]["line"]
+             and "do each one too" in based[91]["line"] and "(repository acme/shop)" in based[91]["line"]
              and based[92]["action"] == "none" and "fixes it there" in based[92]["reason"], json.dumps([based[91], based[92]])[:500])
     said = [c["argv"][3] for c in sent()[before_claude:]]
     run.step("session ci: a pull request that also fails a check of its own is followed up for that one only and told to leave main's",
@@ -233,6 +234,20 @@ def ci_scenario(run: Run, check_run: Callable[..., dict], workflow_run: Callable
     run.step("session ci: while the unit that fixes main is open no second one is asked for, and its own pull request is followed up for the check it has to fix",
              fixing[91]["action"] == "none" and main_unit in fixing[91]["reason"] and fixing[95]["action"] == "steered" and fixing[95]["failing"] == ["doctor"]
              and fixing[90]["failing"] == ["build", "slow"] and fixing[90]["action"] == "steered", json.dumps([fixing[91], fixing[95], fixing[90]])[:600])
+
+    start = "d" * 40
+    run.update_gh(lambda gh: (gh.setdefault("merge_bases", {}).update({sha(n): start for n in (91, 93)}),
+                              gh["check_runs"].update({start: [doctor], "main": [{**doctor, "status": "in_progress", "conclusion": None}]})))
+    waits = pass_over()
+    run.update_gh(lambda gh: gh["check_runs"].update({"main": [{**doctor, "conclusion": "success"}]}))
+    before_claude = claude_calls(run)
+    fixed = pass_over()
+    run.step("session ci: once main passes the check a branch started red with, the kit merges main into that branch itself, waits while main still runs it, "
+             "and leaves a pull request with a failure of its own alone",
+             waits[91]["action"] == "none" and "still runs" in waits[91]["reason"] and fixed[91]["action"] == "updated" and fixed[93]["decision"] != "update-branch"
+             and run.gh_now().get("updated_branches") == [[91, sha(91)]] and claude_calls(run) == before_claude, json.dumps([waits[91], fixed[91], fixed[93]])[:600])
+
+    run.update_gh(lambda gh: (gh.pop("merge_bases"), put(gh, 91, sha(91), [{**doctor, "conclusion": "success"}])))
 
     extras = [(80, {}), (81, {}), (82, {"labels": []}), (83, {"author": "someone-else"}), (84, {})]
     run.update_gh(lambda gh: gh["pulls"].extend({**run.pull(n, sha(n)), "body": f"Change {n}", "branch": f"claude/fix-{n}", **extra} for n, extra in extras))

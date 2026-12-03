@@ -8,6 +8,7 @@ import faker_kit_gate_chief as chief
 KIT_OWNED = True
 JOB = "faker-kit-babysit"
 BOARD_UNREAD = "board-unread"
+CI_LAUNCHES = ("launch-main-fix", "launch-fix", "replace")
 
 
 def listed_issues() -> list[object]:
@@ -152,7 +153,8 @@ def ci_lines() -> tuple[dict[str, str], set[str] | None]:
     open_keys = report.get("open") if isinstance(report, dict) else None
     if not isinstance(rows, list) or not isinstance(open_keys, list):
         return {"could-not-run": "faker-kit session ci could not run this tick; run faker-kit session ci"}, None
-    found = {f"{row['pr']}:{row['head']}:{row['action']}": f"faker-kit session ci: {row['line']}" for row in rows
+    day = time.strftime("%Y-%m-%d", time.gmtime())
+    found = {f"{row['pr']}:{row['head']}:{row['action']}" + (f"|{day}" if row["action"] in CI_LAUNCHES else ""): f"faker-kit session ci: {row['line']}" for row in rows
              if isinstance(row, dict) and isinstance(row.get("line"), str) and isinstance(row.get("pr"), int) and isinstance(row.get("head"), str) and isinstance(row.get("action"), str)}
     return found, {key for key in open_keys if isinstance(key, str)}
 
