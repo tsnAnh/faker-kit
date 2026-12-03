@@ -94,6 +94,38 @@ def run_gh(args: list[str], input: str | None = None, *, sleep: Callable[[float]
     raise AssertionError("unreachable")
 
 
+SHARED_PATH = re.compile(r"\Arepos/[^/?]+/[^/?]+(?:/(?:pulls|issues)\?[^/]*)?\Z")
+WRITE_FLAGS = ("-X", "--method", "--input")
+
+
+def writes(args: list[str]) -> bool:
+    return args[:1] != ["api"] or any(flag in args for flag in WRITE_FLAGS) or any("mutation" in part for part in args)
+
+
+def shared_key(args: list[str]) -> tuple[str, ...] | None:
+    if args[:2] == ["api", "--include"] and SHARED_PATH.match(args[-1]):
+        return ("include", args[-1])
+    return tuple(args) if args[:2] == ["api", "user"] and not writes(args) else None
+
+
+class SharedReads:
+    """Within one batch of commands the signed-in login and a repository's list endpoints are asked of GitHub once, and any write clears what was read."""
+
+    def __init__(self, run: Runner) -> None:
+        self.run = run
+        self.held: dict[tuple[str, ...], str] = {}
+
+    def __call__(self, args: list[str], input: str | None = None, **options: object) -> str:
+        if writes(args):
+            self.held.clear()
+        key = shared_key(args) if input is None and not options else None
+        if key is None:
+            return self.run(args, input, **options)
+        if key not in self.held:
+            self.held[key] = self.run(args, input, **options)
+        return self.held[key]
+
+
 TOKEN_SHAPES = re.compile(r"gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|(?:bearer|token)\s+\S+", re.IGNORECASE)
 INVALID_MARKERS = ("bad credentials", "401", "invalid", "expired")
 MISSING_MARKERS = ("gh auth login", "not logged in", "no token", "not authenticated", "authentication required")

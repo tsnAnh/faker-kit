@@ -50,15 +50,6 @@ def write_sent(sent: set[str]) -> None:
             temp.unlink(missing_ok=True)
 
 
-def news_report() -> dict | None:
-    try:
-        done = subprocess.run([gate.WRAPPER, "news"], env=gate.child_env(), capture_output=True, text=True, timeout=gate.TIMEOUT_SECONDS, check=False)
-        report = json.loads(done.stdout) if done.returncode == 0 else None
-    except (OSError, subprocess.SubprocessError, ValueError):
-        return None
-    return report if isinstance(report, dict) else None
-
-
 def current_events(report: dict) -> dict[str, bool]:
     found = {}
     tracked, asks = report.get("tracked"), report.get("asks")
@@ -110,10 +101,10 @@ def start_loop(chief: str) -> str:
     return answer
 
 
-def wake_chief() -> None:
-    report = news_report()
-    chief = report.get("chief") if report else None
-    if report is None or not isinstance(chief, str) or not chief:
+def wake_chief(news: subprocess.CompletedProcess[str]) -> None:
+    report = gate.report_of(news)
+    chief = report.get("chief") if isinstance(report, dict) else None
+    if not isinstance(report, dict) or not isinstance(chief, str) or not chief:
         return
     current = current_events(report)
     stored, told_by_old_job = read_sent()

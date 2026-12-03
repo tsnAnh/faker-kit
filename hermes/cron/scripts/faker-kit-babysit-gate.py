@@ -1,6 +1,5 @@
 import json
 import re
-import subprocess
 import time
 
 import faker_kit_gate as gate
@@ -10,6 +9,22 @@ KIT_OWNED = True
 JOB = "faker-kit-babysit"
 BOARD_UNREAD = "board-unread"
 CI_LAUNCHES = ("launch-main-fix", "launch-fix", "replace")
+ISSUES = ("issues",)
+REQUESTS = ("merge", "--pending")
+SUMMARIES = ("item", "summaries")
+RECONCILE = ("loop", "reconcile")
+READY = ("loop", "ready")
+CONFLICTS = ("session", "conflicts")
+CI = ("session", "ci")
+SCAN = ("item", "scan")
+LAND = ("loop", "land")
+PICKUP = ("pickup", "status", "--no-job")
+STATUS = ("status",)
+NEWS = ("news",)
+CHECK = ("loop", "check")
+TICK = [(ISSUES, True), (REQUESTS, False), (SUMMARIES, False), (RECONCILE, False), (READY, False), (CONFLICTS, False), (CI, False), (SCAN, False), (LAND, False),
+        (PICKUP, False), (STATUS, True), (NEWS, False), (CHECK, False)]
+SETTLE = [(REQUESTS, False), (RECONCILE, False)]
 SKILL_REFERENCES = (
     (re.compile(r"faker-kit (session conflicts|item scan|session ci):|.*\b(CI billing blocked|CI never started|CI queued over threshold|CI running over limit)\b"), "pr-problems.md"),
     (re.compile(r"faker-kit loop land:|Merge request:"), "merge.md"),
@@ -20,8 +35,8 @@ REASON_PREFIX = "The babysit gate woke this tick because "
 READ_FIRST = "Read first: {} (files of the dispatch skill, loaded with skill_view and a file_path)"
 
 
-def listed_issues() -> list[object]:
-    done = gate.run_kit("issues")
+def listed_issues(answers: gate.Answers) -> list[object]:
+    done = answers.required(*ISSUES)
     report = gate.parse_json(done, "issues")
     issues = report.get("issues") if isinstance(report, dict) else None
     if not isinstance(issues, list):
@@ -29,11 +44,11 @@ def listed_issues() -> list[object]:
     return issues
 
 
-def card_check(told: set[str]) -> tuple[str | None, list[object], set[str]]:
+def card_check(answers: gate.Answers, told: set[str]) -> tuple[str | None, list[object], set[str]]:
+    done = answers.of(*CHECK)
     try:
-        done = subprocess.run([gate.WRAPPER, "loop", "check"], env=gate.child_env(), capture_output=True, text=True, timeout=gate.TIMEOUT_SECONDS, check=False)
         report = json.loads(done.stdout) if done.returncode in (0, 4) else None
-    except (OSError, subprocess.SubprocessError, ValueError):
+    except ValueError:
         report = None
     findings = report.get("findings") if isinstance(report, dict) else None
     if not isinstance(findings, list):
@@ -58,12 +73,8 @@ def write_told(keys: set[str], kind: str = "settle") -> None:
     gate.write_told(JOB, keys, kind)
 
 
-def settle_cards() -> tuple[dict[str, str], dict[str, str], bool]:
-    try:
-        done = subprocess.run([gate.WRAPPER, "loop", "reconcile"], env=gate.child_env(), capture_output=True, text=True, timeout=gate.TIMEOUT_SECONDS, check=False)
-        report = json.loads(done.stdout) if done.returncode == 0 else None
-    except (OSError, subprocess.SubprocessError, ValueError):
-        report = None
+def settle_cards(answers: gate.Answers) -> tuple[dict[str, str], dict[str, str], bool]:
+    report = gate.report_of(answers.of(*RECONCILE))
     entries = report.get("entries") if isinstance(report, dict) else None
     if not isinstance(entries, dict):
         return {"could-not-run": "faker-kit loop reconcile could not settle the unit cards this tick; run faker-kit loop reconcile"}, {}, False
@@ -109,24 +120,16 @@ def settle_cards() -> tuple[dict[str, str], dict[str, str], bool]:
     return found, notices, report.get("partial") is True
 
 
-def request_notices() -> dict[str, str]:
-    try:
-        done = subprocess.run([gate.WRAPPER, "merge", "--pending"], env=gate.child_env(), capture_output=True, text=True, timeout=gate.TIMEOUT_SECONDS, check=False)
-        report = json.loads(done.stdout) if done.returncode == 0 else None
-    except (OSError, subprocess.SubprocessError, ValueError):
-        report = None
+def request_notices(answers: gate.Answers) -> dict[str, str]:
+    report = gate.report_of(answers.of(*REQUESTS))
     rows = report.get("notices") if isinstance(report, dict) else None
     if not isinstance(rows, list):
         return {"could-not-run": "faker-kit merge --pending could not run this tick; run faker-kit merge --pending"}
     return {str(row["key"]): str(row["line"]) for row in rows if isinstance(row, dict) and isinstance(row.get("key"), str) and isinstance(row.get("line"), str)}
 
 
-def ready_lines() -> dict[str, str]:
-    try:
-        done = subprocess.run([gate.WRAPPER, "loop", "ready"], env=gate.child_env(), capture_output=True, text=True, timeout=gate.TIMEOUT_SECONDS, check=False)
-        report = json.loads(done.stdout) if done.returncode == 0 else None
-    except (OSError, subprocess.SubprocessError, ValueError):
-        report = None
+def ready_lines(answers: gate.Answers) -> dict[str, str]:
+    report = gate.report_of(answers.of(*READY))
     if not isinstance(report, dict) or not isinstance(report.get("lines"), list):
         return {"could-not-run": "faker-kit loop ready could not check the draft unit pull requests this tick; run faker-kit loop ready --dry-run"}
     found = {f"marked:{line}": str(line) for line in report["lines"]}
@@ -137,12 +140,8 @@ def ready_lines() -> dict[str, str]:
     return found
 
 
-def conflict_lines() -> tuple[dict[str, str], set[str] | None]:
-    try:
-        done = subprocess.run([gate.WRAPPER, "session", "conflicts"], env=gate.child_env(), capture_output=True, text=True, timeout=gate.TIMEOUT_SECONDS, check=False)
-        report = json.loads(done.stdout) if done.returncode == 0 else None
-    except (OSError, subprocess.SubprocessError, ValueError):
-        report = None
+def conflict_lines(answers: gate.Answers) -> tuple[dict[str, str], set[str] | None]:
+    report = gate.report_of(answers.of(*CONFLICTS))
     rows = report.get("conflicts") if isinstance(report, dict) else None
     open_keys = report.get("open") if isinstance(report, dict) else None
     if not isinstance(rows, list) or not isinstance(open_keys, list):
@@ -152,12 +151,8 @@ def conflict_lines() -> tuple[dict[str, str], set[str] | None]:
     return found, {key for key in open_keys if isinstance(key, str)}
 
 
-def ci_lines() -> tuple[dict[str, str], set[str] | None]:
-    try:
-        done = subprocess.run([gate.WRAPPER, "session", "ci"], env=gate.child_env(), capture_output=True, text=True, timeout=gate.TIMEOUT_SECONDS, check=False)
-        report = json.loads(done.stdout) if done.returncode == 0 else None
-    except (OSError, subprocess.SubprocessError, ValueError):
-        report = None
+def ci_lines(answers: gate.Answers) -> tuple[dict[str, str], set[str] | None]:
+    report = gate.report_of(answers.of(*CI))
     rows = report.get("ci") if isinstance(report, dict) else None
     open_keys = report.get("open") if isinstance(report, dict) else None
     if not isinstance(rows, list) or not isinstance(open_keys, list):
@@ -168,12 +163,8 @@ def ci_lines() -> tuple[dict[str, str], set[str] | None]:
     return found, {key for key in open_keys if isinstance(key, str)}
 
 
-def land_lines() -> tuple[dict[str, str], set[str] | None, tuple[str, ...]]:
-    try:
-        done = subprocess.run([gate.WRAPPER, "loop", "land"], env=gate.child_env(), capture_output=True, text=True, timeout=gate.TIMEOUT_SECONDS, check=False)
-        report = json.loads(done.stdout) if done.returncode == 0 else None
-    except (OSError, subprocess.SubprocessError, ValueError):
-        report = None
+def land_lines(answers: gate.Answers) -> tuple[dict[str, str], set[str] | None, tuple[str, ...]]:
+    report = gate.report_of(answers.of(*LAND))
     rows = report.get("lines") if isinstance(report, dict) else None
     open_keys = report.get("open") if isinstance(report, dict) else None
     landed = report.get("landed") if isinstance(report, dict) else None
@@ -186,12 +177,8 @@ def land_lines() -> tuple[dict[str, str], set[str] | None, tuple[str, ...]]:
     return found, {key for key in open_keys if isinstance(key, str)}, tuple(str(number) for number in landed if isinstance(number, str))
 
 
-def item_lines() -> dict[str, str]:
-    try:
-        done = subprocess.run([gate.WRAPPER, "item", "scan"], env=gate.child_env(), capture_output=True, text=True, timeout=gate.TIMEOUT_SECONDS, check=False)
-        report = json.loads(done.stdout) if done.returncode == 0 else None
-    except (OSError, subprocess.SubprocessError, ValueError):
-        report = None
+def item_lines(answers: gate.Answers) -> dict[str, str]:
+    report = gate.report_of(answers.of(*SCAN))
     rows = report.get("lines") if isinstance(report, dict) else None
     if not isinstance(rows, list):
         return {"could-not-run": "faker-kit item scan could not read the review feedback on your pull requests this tick; run faker-kit item scan"}
@@ -202,12 +189,8 @@ def item_lines() -> dict[str, str]:
     return found
 
 
-def summary_item_lines() -> dict[str, str]:
-    try:
-        done = subprocess.run([gate.WRAPPER, "item", "summaries"], env=gate.child_env(), capture_output=True, text=True, timeout=gate.TIMEOUT_SECONDS, check=False)
-        report = json.loads(done.stdout) if done.returncode == 0 else None
-    except (OSError, subprocess.SubprocessError, ValueError):
-        report = None
+def summary_item_lines(answers: gate.Answers) -> dict[str, str]:
+    report = gate.report_of(answers.of(*SUMMARIES))
     rows = report.get("lines") if isinstance(report, dict) else None
     if not isinstance(rows, list):
         return {"could-not-run": "faker-kit item summaries could not read the closing summaries this tick; run faker-kit item summaries"}
@@ -218,12 +201,8 @@ def summary_item_lines() -> dict[str, str]:
     return found
 
 
-def pickup_lines() -> dict[str, str]:
-    try:
-        done = subprocess.run([gate.WRAPPER, "pickup", "status", "--no-job"], env=gate.child_env(), capture_output=True, text=True, timeout=gate.TIMEOUT_SECONDS, check=False)
-        report = json.loads(done.stdout) if done.returncode == 0 else None
-    except (OSError, subprocess.SubprocessError, ValueError):
-        report = None
+def pickup_lines(answers: gate.Answers) -> dict[str, str]:
+    report = gate.report_of(answers.of(*PICKUP))
     rows = report.get("pickup") if isinstance(report, dict) and report.get("enabled") is True else None
     return {str(row["card"]): f"Ready card to pick up: {row['unit']} (card {row['card']})" for row in rows or []
             if isinstance(row, dict) and isinstance(row.get("unit"), str) and isinstance(row.get("card"), str)}
@@ -238,8 +217,9 @@ def references_to_read(lines: list[str], issues: list[object]) -> list[str]:
 
 
 def settle_in_silence() -> None:
-    requests = request_notices()
-    settled, _, _ = settle_cards()
+    answers = gate.run_batch(SETTLE)
+    requests = request_notices(answers)
+    settled, _, _ = settle_cards(answers)
     once = {line for key, line in requests.items() if key != "could-not-run"} | {line for key, line in settled.items() if key.startswith(("blocked:", "asked:"))}
     if once:
         write_told(read_told("held") | once, "held")
@@ -251,61 +231,62 @@ def main() -> None:
         gate.quiet()
         return
     held = read_told("held")
-    issues = listed_issues()
-    requests = request_notices()
+    answers = gate.run_batch(TICK)
+    issues = listed_issues(answers)
+    requests = request_notices(answers)
     told_requests = read_told("requests")
     fresh_requests = [line for key, line in requests.items() if key not in told_requests]
     if told_requests != set(requests):
         write_told(set(requests), "requests")
-    summarized = summary_item_lines()
+    summarized = summary_item_lines(answers)
     told_summaries = read_told("summaries")
     fresh_summaries = [line for key, line in summarized.items() if key not in told_summaries]
     if told_summaries != set(summarized):
         write_told(set(summarized), "summaries")
-    settled, pending, partial = settle_cards()
+    settled, pending, partial = settle_cards(answers)
     told = read_told()
     refusals = [line for key, line in settled.items() if key not in told]
     kept_settled = told | set(settled) if partial else set(settled)
     if told != kept_settled:
         write_told(kept_settled)
-    flipped = ready_lines()
+    flipped = ready_lines(answers)
     told_ready = read_told("ready")
     fresh_ready = [line for key, line in flipped.items() if key not in told_ready]
     if told_ready != set(flipped):
         write_told(set(flipped), "ready")
-    flagged, still_open = conflict_lines()
+    flagged, still_open = conflict_lines(answers)
     told_conflicts = read_told("conflicts")
     conflicts = [line for key, line in flagged.items() if key not in told_conflicts]
     kept = {key for key in told_conflicts if still_open is None or key in still_open} | set(flagged)
     if kept != told_conflicts:
         write_told(kept, "conflicts")
-    red, ci_open = ci_lines()
+    red, ci_open = ci_lines(answers)
     told_ci = read_told("ci")
     ci = [line for key, line in red.items() if key not in told_ci]
     kept_ci = {key for key in told_ci if ci_open is None or key.rsplit(":", 1)[0] in ci_open} | set(red)
     if kept_ci != told_ci:
         write_told(kept_ci, "ci")
-    reviewed = item_lines()
+    reviewed = item_lines(answers)
     told_items = read_told("items")
     fresh_items = [line for key, line in reviewed.items() if key not in told_items]
     if told_items != set(reviewed):
         write_told(set(reviewed), "items")
-    landing, land_open, landed = land_lines()
+    landing, land_open, landed = land_lines(answers)
     told_land = read_told("land")
     land = [line for key, line in landing.items() if key not in told_land]
     kept_land = {key for key in told_land if land_open is None or key.rsplit(":", 1)[0] in land_open} | set(landing)
     if kept_land != told_land:
         write_told(kept_land, "land")
-    picked = pickup_lines()
+    picked = pickup_lines(answers)
     told_picks = read_told("pickup")
     fresh_picks = [line for key, line in picked.items() if key not in told_picks]
     if told_picks != set(picked):
         write_told(set(picked), "pickup")
-    lines = gate.untold_notices(JOB, gate.labeled_lines(gate.collapse(gate.status_lines())), time.time())
+    lines = gate.untold_notices(JOB, gate.labeled_lines(gate.collapse(gate.status_lines(answers.required(*STATUS)))), time.time())
     news = f"faker-kit issues lists {len(issues)} issue(s) to handle" if issues else None
-    chief.wake_chief()
+    chief.wake_chief(answers.of(*NEWS))
     told_cards = read_told("cards")
-    cards, findings, kept_cards = card_check(told_cards)
+    cards, findings, kept_cards = card_check(answers, told_cards)
     if kept_cards != told_cards:
         write_told(kept_cards, "cards")
     ready = f"faker-kit pickup: {len(fresh_picks)} ready unit card(s) to pick up" if fresh_picks else None

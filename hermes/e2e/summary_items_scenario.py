@@ -56,18 +56,27 @@ for folder in env.pop("paths"):
     sys.path.insert(0, folder)
 quiet = env.pop("quiet")
 os.environ.update(env)
-argv = sys.argv[2:]
-for words, answer in quiet:
-    if argv[:len(words)] == words and not (argv[:2] == ["item", "summaries"]):
-        print(json.dumps(answer))
-        sys.exit(0)
-if argv[:1] == ["status"]:
-    print("no open pull requests")
-    sys.exit(0)
-if argv[:1] == ["pickup"] or argv[:2] == ["loop", "show"]:
-    sys.exit(0)
-import faker_kit
-sys.exit(faker_kit.main(argv, bot=env["E2E_BOT"], now=lambda: float(env["E2E_CLOCK"])))
+
+
+def one(argv):
+    for words, answer in quiet:
+        if argv[:len(words)] == words and not (argv[:2] == ["item", "summaries"]):
+            print(json.dumps(answer))
+            return 0
+    if argv[:1] == ["status"]:
+        print("no open pull requests")
+        return 0
+    if argv[:1] == ["pickup"] or argv[:2] == ["loop", "show"]:
+        return 0
+    import faker_kit
+    return faker_kit.main(argv, bot=env["E2E_BOT"], now=lambda: float(env["E2E_CLOCK"]))
+
+
+if sys.argv[2:] == ["batch"]:
+    from faker_kit_batch import read_steps, run_steps
+    run_steps(read_steps(sys.stdin.buffer), one, lambda line: print(line, flush=True))
+else:
+    sys.exit(one(sys.argv[2:]))
 """
 
 

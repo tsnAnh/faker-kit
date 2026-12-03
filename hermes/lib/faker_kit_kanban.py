@@ -414,6 +414,11 @@ class HermesRunner:
             self.batch.unsupported = True
         return run_once(self.bot, args, stdin)
 
+    def warm(self) -> None:
+        with self.batch.lock, contextlib.suppress(KanbanError):
+            if not self.batch.unsupported:
+                self.batch.start()
+
     def close(self) -> None:
         with self.batch.lock:
             self.batch.stop()
