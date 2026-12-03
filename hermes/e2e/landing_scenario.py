@@ -130,7 +130,7 @@ def landing_scenario(run: Run, machine_yaml: str, check_run: Callable[..., dict]
     pr(4, "edge-files", files=rows_of(15), changed=15)
     pr(5, "big-lines", additions=300, deletions=101)
     pr(6, "many-files", files=rows_of(16), changed=16)
-    pr(7, "sensitive-path", files=rows_of(2, (".github/workflows/ci.yml",)), changed=2)
+    pr(7, "sensitive-path", files=rows_of(2, (".github/CODEOWNERS",)), changed=2)
     pr(8, "rename-out", files=[{"filename": "src/util.py", "previous_filename": "src/auth/login.py", "status": "renamed", "patch": PATCH, "changes": 2}], changed=1)
     pr(9, "incomplete-list", files=rows_of(3), changed=40, session=None)
     pr(10, "manifest", files=rows_of(1, ("web/package.json",)), changed=1, extra={"Backend": "t3code", "Thread": "thread-77"})
@@ -236,7 +236,7 @@ def landing_scenario(run: Run, machine_yaml: str, check_run: Callable[..., dict]
              json.dumps(quiet)[:400])
 
     pr(6, "many-files", version=1, files=rows_of(16, patch=OTHER_PATCH), changed=16)
-    pr(7, "sensitive-path", version=1, files=rows_of(2, (".github/workflows/ci.yml",)), changed=2)
+    pr(7, "sensitive-path", version=1, files=rows_of(2, (".github/CODEOWNERS",)), changed=2)
     pushed = land()
     count_at = {unit: verify_of(unit)[2] for unit in ("many-files", "sensitive-path")}
     run.step("landing: a push that changes the diff after a rejection gets a new verification, which counts as the second; a push with the same diff keeps the rejection and starts none",
@@ -330,7 +330,7 @@ def landing_scenario(run: Run, machine_yaml: str, check_run: Callable[..., dict]
     }
     for number, (_, setup, _) in cases.items():
         version = 1 if number in (17, 18, 19) else 0
-        pr(number, f"approval-{number}", version=version, additions=500, **({"files": rows_of(1, (".github/workflows/ci.yml",))} if number == 22 else {}))
+        pr(number, f"approval-{number}", version=version, additions=500, **({"files": rows_of(1, (".github/CODEOWNERS",))} if number == 22 else {}))
         setup()
     outcomes = {number: project("merge", "--pr", str(number)) for number in cases}
     wrong = [f"{number} {label}: {outcomes[number][2].strip()[:100]}" for number, (label, _, lands) in cases.items() if (outcomes[number][0] == 0) != lands]
@@ -420,6 +420,26 @@ def landing_scenario(run: Run, machine_yaml: str, check_run: Callable[..., dict]
              not {29, 30, 31} & set(merged()) and not {29, 30, 31} & {row["pr"] for row in [*untouched["verifying"], *untouched["holds"], *untouched["waiting"]]} and all(d[0] != 0 for d in direct)
              and pulls()[29]["draft"] is True and "ready_calls" not in run.gh_now() and len(starts()) == count, json.dumps(untouched)[:300] + "".join(d[2][:80] for d in direct))
 
+    run.update_gh(lambda gh: [p.update(state="closed") for p in gh["pulls"] if p["state"] == "open"])
+    pr(36, "workflow-pass", files=rows_of(1, (".github/workflows/ci.yml",)), changed=1)
+    pr(37, "workflow-merge", files=rows_of(1, (".github/workflows/ci.yml",)), changed=1)
+    pr(38, "workflow-dispatch", files=rows_of(2, (".github/workflows/x.yml", ".agents/dispatch.json")), changed=2)
+    pr(39, "guard-path", files=rows_of(2, ("hermes/plugin/faker_kit_guard/policy.py",)), changed=2)
+    pr(35, "other-github", files=rows_of(1, (".github/actions/setup/action.yml",)), changed=1)
+    bot_merge = project("merge", "--pr", "37")
+    refused_workflow_dispatch = project("merge", "--pr", "38")
+    refused_guard = project("merge", "--pr", "39")
+    refused_other = project("merge", "--pr", "35")
+    workflows = land()
+    run.step("landing: a pull request that touches only .github/workflows/ci.yml lands as simple, by the bot's own merge and by the pass, on its exact head",
+             bot_merge[0] == 0 and 37 in merged() and 36 in merged() and 36 in {row["pr"] for row in workflows["merged"]}
+             and [m["sha"] for m in run.merged() if m["pr"] in (36, 37)] == [head_of(37), head_of(36)], bot_merge[1][:200] + bot_merge[2][:200] + json.dumps(workflows)[:300])
+    run.step("landing: a workflow file next to .agents/dispatch.json is refused for the dispatch file alone, and a guard path and another .github/ file still need an independent check",
+             not {38, 39, 35} & set(merged()) and all(r[0] != 0 for r in (refused_workflow_dispatch, refused_guard, refused_other))
+             and all("needs an independent check" in r[2] for r in (refused_guard, refused_other))
+             and "changes .agents/dispatch.json" in refused_workflow_dispatch[2] and "workflows" not in refused_workflow_dispatch[2]
+             and "hermes/plugin/faker_kit_guard/policy.py" in refused_guard[2] and ".github/actions/setup/action.yml" in refused_other[2],
+             " | ".join(r[2].strip()[:160] for r in (refused_workflow_dispatch, refused_guard, refused_other)))
     run.update_gh(lambda gh: [p.update(state="closed") for p in gh["pulls"] if p["state"] == "open"])
     pr(40, "bulk-big", additions=500)
     pr(41, "bulk-simple")

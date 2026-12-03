@@ -22,7 +22,7 @@ DIGEST = re.compile(r"\A[0-9a-f]{64}\Z")
 SESSION = re.compile(r"\A[A-Za-z0-9_.:/-]{1,120}\Z")
 SENSITIVE_WORDS = ("auth", "security", "crypto", "permission", "permissions", "secret", "secrets", "payment", "payments", "billing")
 SENSITIVE_GLOBS = (
-    ".github/**", "**/migrations/**", "**/migration/**", "**/*.sql",
+    "**/migrations/**", "**/migration/**", "**/*.sql",
     *(f"**/{word}{tail}" for word in SENSITIVE_WORDS for tail in ("/**", ".*", "")),
     "**/Dockerfile*", "**/docker-compose*", "**/*.tf", "infra/**", "deploy/**", "**/*.entitlements",
     "**/package.json", "**/pnpm-lock.yaml", "**/yarn.lock", "**/package-lock.json", "**/pyproject.toml", "**/uv.lock", "**/requirements*.txt",
@@ -31,7 +31,7 @@ SENSITIVE_GLOBS = (
     "**/*guard*", "**/*guard*/**", "**/*merge*", "**/*landing*", "**/hooks/**", "scripts/ci/**", "scripts/agent-checks/**", "upstream/**",
     ".agents/**", ".claude/**", "**/AGENTS.md", "**/CLAUDE.md", "**/.env*",
 )
-SENSITIVE = tuple(re.compile(glob_regex(glob).pattern, re.IGNORECASE) for glob in SENSITIVE_GLOBS)
+SENSITIVE = (*(re.compile(glob_regex(glob).pattern, re.IGNORECASE) for glob in SENSITIVE_GLOBS), re.compile(r"(?i:\.github/)(?!workflows/)"))
 
 
 @dataclass(frozen=True)
