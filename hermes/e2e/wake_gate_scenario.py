@@ -741,6 +741,21 @@ class Gates:
         broken = self.tick(BABYSIT)
         step("red CI gate: an action that cannot run prints one line and the rest of the tick still ran",
              wakes(broken.stdout) and "faker-kit session ci could not run this tick" in broken.stdout and "faker-kit status:" in broken.stdout, self.say(broken))
+        fix_head, next_head = "e" * 40, "f" * 40
+
+        def fix_row(head: str) -> dict:
+            return {"pr": 13, "head": head, "decision": "launch-fix", "action": "launch-fix", "failing": ["build"],
+                    "line": f"PR #13 fails build on head {head} and no unit card owns it. Fix it on its own head, once: run faker-kit loop unit fix-pr-13 --pr 13"}
+
+        self.program("session-ci", json.dumps({"dry_run": False, "open": [f"13:{fix_head}"], "ci": [fix_row(fix_head)]}))
+        fixing = self.tick(BABYSIT)
+        fixing_again = self.tick(BABYSIT)
+        self.program("session-ci", json.dumps({"dry_run": False, "open": [f"13:{next_head}"], "ci": [fix_row(next_head)]}))
+        moved = self.tick(BABYSIT)
+        moved_again = self.tick(BABYSIT)
+        step("red CI gate: a red pull request with no unit wakes the agent once per head with the gate's own fix line, the same head on the next tick prints nothing, and a new red head wakes again",
+             self.woke(fixing, f"faker-kit session ci: {fix_row(fix_head)['line']}") and self.silent(fixing_again) and self.woke(moved, f"faker-kit session ci: {fix_row(next_head)['line']}")
+             and self.silent(moved_again), self.say(fixing) + self.say(moved))
         self.program("session-ci", json.dumps(CI_QUIET))
         line = {"key": "new:faker-kit:shop:item-review-7-cr-1", "line": "PR #7 changes requested from alice (person), card t_6: new, steered session https://claude.ai/code/session_01E2Eabc"}
         self.program("item-scan", json.dumps({**ITEMS_QUIET, "lines": [line]}))
@@ -1410,6 +1425,27 @@ class Gates:
         self.tick(BABYSIT)
         step("chief wake: the next tick starts the loop for the event the running job left", self.loop_runs() == before + 1 and first_ask["key"] in self.wake_state()["sent"],
              json.dumps(self.wake_state()))
+        retried, held = ask("owner_question", "ask|shop|question|faker-kit:shop:item-summary-8"), ask("owner_question", "ask|shop|question|faker-kit:shop:item-summary-9")
+        self.say_news([old], [question, first_ask, retried])
+        before = self.loop_runs()
+        (self.hermes / "cron-run-skipped").write_text("once")
+        raced = self.tick(BABYSIT)
+        step("dropped fire: a loop job already being fired is started once more in the same tick, labelled in the log, and the event is recorded",
+             raced.returncode == 0 and self.loop_runs() == before + 1 and retried["key"] in self.wake_state()["sent"]
+             and "faker-kit-loop was already being fired" in raced.stderr and "retrying once now" in raced.stderr
+             and "is still being fired" not in raced.stderr, raced.stderr[-300:] + json.dumps(self.wake_state()))
+        self.say_news([old], [question, first_ask, retried, held])
+        before = self.loop_runs()
+        (self.hermes / "cron-run-skipped").write_text("")
+        refused = self.tick(BABYSIT)
+        (self.hermes / "cron-run-skipped").unlink()
+        step("dropped fire: a loop job still in flight stays refused after its one retry, the event stays unsent with a log line, and nothing is lost",
+             refused.returncode == 0 and self.loop_runs() == before and held["key"] not in self.wake_state()["sent"] and set(self.wake_state()) == {"sent"}
+             and "the next gate run starts it" in refused.stderr, refused.stderr[-300:] + json.dumps(self.wake_state()))
+        self.tick(BABYSIT)
+        step("dropped fire: the next run starts the loop for the unsent event and records it, and the run after starts nothing",
+             self.loop_runs() == before + 1 and held["key"] in self.wake_state()["sent"] and self.tick(BABYSIT).returncode == 0
+             and self.loop_runs() == before + 1, json.dumps(self.wake_state()))
         self.reset_wake()
         self.reset()
 

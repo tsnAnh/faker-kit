@@ -627,6 +627,8 @@ elif args[:1] == ["cron"]:
             sys.exit(5)
         job = next(j for j in jobs if args[2] in (j["id"], j["name"]))
         if (root / "cron-run-skipped").exists():
+            if (root / "cron-run-skipped").read_text() == "once":
+                (root / "cron-run-skipped").unlink()
             print(f"Triggered job: {job['name']} ({job['id']})\n  Job is already being fired by the scheduler; not run again.")
             sys.exit(0)
         with (root / "cron-runs.log").open("a") as log:

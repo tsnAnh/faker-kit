@@ -17,6 +17,7 @@ SESSION = "session_01E2Eabc"
 FOOTER = "---- faker-kit machine fields (read by the kit, do not edit) ----"
 DISPATCH_SKILL = Path(__file__).resolve().parent.parent / "skills" / "dispatch" / "SKILL.md"
 WORDING = "for a failure the code caused, the kit steers the owning session once per head from the gate with no model turn"
+FIXWORDING = "no unit card owns it"
 POSTED = "2026-10-01T01:00:00Z"
 SUMMARY = "Closing summary:\nDone: the change.\nSkipped: nothing.\nOpen questions: none.\nBlockers: none."
 
@@ -184,6 +185,49 @@ def ci_scenario(run: Run, check_run: Callable[..., dict], workflow_run: Callable
     run.step("session ci: a third failing head goes to the owner and sends nothing", third[51]["action"] == "tell-owner" and "after 2 follow-ups" in third[51]["line"]
              and claude_calls(run) == before_claude + 1, json.dumps(third[51]))
 
+    extras = [(80, {}), (81, {}), (82, {"labels": []}), (83, {"author": "someone-else"}), (84, {})]
+    run.update_gh(lambda gh: gh["pulls"].extend({**run.pull(n, sha(n)), "body": f"Change {n}", "branch": f"claude/fix-{n}", **extra} for n, extra in extras))
+    billing_unbound = {**check_run("check", suite(81), "failure"), "id": 8081, "started_at": ago(0.05), "completed_at": ago(0), "output": {"annotations_count": 1}}
+
+    def seed_unbound(gh: dict) -> None:
+        for number in (80, 82, 83, 84):
+            put(gh, number, sha(number), [failing(number)])
+        put(gh, 81, sha(81), [billing_unbound])
+        gh["annotations"]["8081"] = [{"message": PAYMENTS}]
+    run.update_gh(seed_unbound)
+    mutations, before_claude, before_writes = board.mutations(), claude_calls(run), len(writes(run))
+    bare = pass_over()
+    fix = bare[80]
+    unit80 = "fix-pr-80"
+    run.step("session ci: a labeled red pull request of this machine's login with no unit and no card gets one fix line naming its own branch, failing checks, the unit to create with --pr, "
+             "and the rules never to merge or open a second pull request",
+             fix["action"] == "launch-fix" and fix["failing"] == ["build"] and fix["unit"] == unit80 and f"faker-kit loop unit {unit80} --title" in fix["line"] and "--pr 80" in fix["line"]
+             and "continue branch claude/fix-80" in fix["line"] and "never merge" in fix["line"] and "never open a second pull request" in fix["line"]
+             and "Change 80" not in fix["line"], json.dumps(fix)[:500])
+    reasons = {n: bare[n].get("reason", "") for n in (81, 82, 83)}
+    run.step("session ci: the same pull request with billing blocked, an unlabeled red pull request and another author's red pull request start nothing",
+             bare[81]["action"] == "none" and "billing_blocked" in reasons[81] and bare[82]["action"] == "none" and "not labeled" in reasons[82] and bare[83]["action"] == "none"
+             and "machine's GitHub login" in reasons[83], json.dumps(reasons))
+    run.step("session ci: an unit-less red pull request sends no message, starts no session and edits no card or GitHub object, and reads the same on the next tick",
+             claude_calls(run) == before_claude and board.mutations() == mutations and len(writes(run)) == before_writes
+             and pass_over()[80]["line"] == fix["line"], f"calls={claude_calls(run) - before_claude}")
+    assert project("loop", "unit", unit80, "--title", "Visitors see change 80", "--pr", "80")[0] == 0
+    again_unit = json.loads(project("loop", "unit", unit80, "--title", "Visitors see change 80", "--pr", "80")[1])
+    run.step("session ci: the unit id in the fix line is one per pull request, so running its loop unit command again names the same card and creates no second one",
+             again_unit["created"] is False and again_unit["prs"] == [80], json.dumps(again_unit)[:300])
+    waiting = pass_over()[80]
+    run.step("session ci: once the bot created the unit card for the pull request and before its session starts, nothing is asked of the bot again and no session is touched",
+             waiting["action"] == "none" and "waits for its launch" in waiting["reason"] and claude_calls(run) == before_claude, json.dumps(waiting))
+    add_footer(unit80, f"Session: https://claude.ai/code/{SESSION}")
+    followed = pass_over()[80]
+    run.step("session ci: after the launch the card owns the pull request, so the red head is a follow-up to that session and never a second launch line",
+             followed["action"] == "steered" and claude_calls(run) == before_claude + 1 and "line" not in followed, json.dumps(followed))
+    new_head = "9f8e7d6" + sha(84, 1)[7:]
+    run.update_gh(lambda gh: (next(p for p in gh["pulls"] if p["number"] == 84).update(head=new_head), put(gh, 84, new_head, [failing(84)])))
+    moved = pass_over()[84]
+    run.step("session ci: a new red head of a pull request still with no card gets a new fix line for its own head and the same unit id",
+             moved["action"] == "launch-fix" and moved["head"] == new_head and moved["unit"] == bare[84]["unit"] == "fix-pr-84" and moved["line"] != bare[84]["line"], json.dumps(moved)[:300])
+
     def draft(number: int, unit: str, green: bool) -> None:
         head = sha(number, 5)
 
@@ -202,4 +246,4 @@ def ci_scenario(run: Run, check_run: Callable[..., dict], workflow_run: Callable
              [r["pr"] for r in marked] == [70] and run.gh_now()["ready_calls"][-1:] == [70], ready[1].strip()[-700:])
     skill = DISPATCH_SKILL.read_text()
     run.step("the dispatch skill says once that the kit reads checks after the conflict state, steers once per head, tells the bot to replace once, and names the gate's line",
-             skill.count(WORDING) == 1 and "`faker-kit session ci:`" in skill, f"{skill.count(WORDING)} occurrence(s)")
+             skill.count(WORDING) == 1 and "`faker-kit session ci:`" in skill and skill.count(FIXWORDING) == 1, f"{skill.count(WORDING)} occurrence(s)")

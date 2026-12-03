@@ -1,6 +1,7 @@
 import json
 import os
 import subprocess
+import sys
 import tempfile
 from contextlib import suppress
 from pathlib import Path
@@ -14,6 +15,7 @@ SETTLED = ("merged", "closed")
 ASK_PREFIX = "ask|"
 START_SECONDS = 10
 SKIPPED_TEXT = "already"
+STARTED, BUSY, FAILED = "started", "busy", "failed"
 
 
 def state_path() -> Path:
@@ -69,25 +71,43 @@ def current_events(report: dict) -> dict[str, bool]:
     return found
 
 
-def start_loop(chief: str) -> bool:
+def fire(chief: str, job_id: str) -> str:
     try:
-        listed = subprocess.run(["hermes", "-p", chief, "cron", "list", "--all"], env=gate.child_env(), capture_output=True, text=True,
-                                timeout=gate.HERMES_TIMEOUT_SECONDS, check=False)
-        job = cron_list.cron_jobs(listed.stdout).get(LOOP_JOB) if listed.returncode == 0 else None
-        if job is None or not job["enabled"]:
-            return False
         with tempfile.TemporaryFile("w+", errors="replace") as said:
-            run = subprocess.Popen(["hermes", "-p", chief, "cron", "run", job["id"]], env=gate.child_env(), stdin=subprocess.DEVNULL, stdout=said,
+            run = subprocess.Popen(["hermes", "-p", chief, "cron", "run", job_id], env=gate.child_env(), stdin=subprocess.DEVNULL, stdout=said,
                                    stderr=subprocess.DEVNULL, start_new_session=True)
             try:
                 if run.wait(timeout=START_SECONDS) != 0:
-                    return False
+                    return FAILED
             except subprocess.TimeoutExpired:
-                return True
+                return STARTED
             said.seek(0)
-            return SKIPPED_TEXT not in said.read().lower()
+            return BUSY if SKIPPED_TEXT in said.read().lower() else STARTED
     except (OSError, subprocess.SubprocessError):
-        return False
+        return FAILED
+
+
+def loop_job(chief: str) -> dict | None:
+    try:
+        listed = subprocess.run(["hermes", "-p", chief, "cron", "list", "--all"], env=gate.child_env(), capture_output=True, text=True,
+                                timeout=gate.HERMES_TIMEOUT_SECONDS, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    job = cron_list.cron_jobs(listed.stdout).get(LOOP_JOB) if listed.returncode == 0 else None
+    return job if job is not None and job["enabled"] else None
+
+
+def start_loop(chief: str) -> str:
+    job = loop_job(chief)
+    if job is None:
+        return FAILED
+    answer = fire(chief, job["id"])
+    if answer == BUSY:
+        sys.stderr.write(f"faker-kit gate: {LOOP_JOB} was already being fired, so its event stays unsent; retrying once now\n")
+        answer = fire(chief, job["id"])
+        if answer == BUSY:
+            sys.stderr.write(f"faker-kit gate: {LOOP_JOB} is still being fired; the event stays unsent and the next gate run starts it\n")
+    return answer
 
 
 def wake_chief() -> None:
@@ -102,7 +122,7 @@ def wake_chief() -> None:
         sent |= {key for key, settled in current.items() if not settled}
     fresh = [key for key in current if key not in sent]
     kept = {key for key in sent if key in current or not key.startswith(ASK_PREFIX)}
-    if fresh and start_loop(chief):
+    if fresh and start_loop(chief) == STARTED:
         kept |= set(fresh)
     if stored is None or kept != stored:
         write_sent(kept)
