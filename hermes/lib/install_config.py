@@ -137,5 +137,5 @@ def cron_spec(source: Path, bot: str, chief: str | None = None) -> list[dict]:
         if to_chief and chief is None:
             continue
         out.append({"name": name, "schedule": field("Schedule"), "deliver": field("Deliver"), "prompt": field("Prompt"), "skill": field("Skill", optional=True), "script": script,
-                    "no_agent": field("Mode", optional=True) == "no-agent", "chief": to_chief})
+                    "no_agent": field("Mode", optional=True) == "no-agent", "chief": to_chief, "needs": field("Needs", optional=True)})
     return out

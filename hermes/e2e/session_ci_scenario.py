@@ -3,9 +3,9 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Callable
-from pathlib import Path
 from typing import TYPE_CHECKING
 
+import dispatch_skill
 from ci_classification_scenario import PAYMENTS
 from kanban_scenario import BOT, CHIEF, PROJECT, Board, ledger
 from session_summary_scenario import claude_calls, writes
@@ -15,7 +15,6 @@ if TYPE_CHECKING:
 
 SESSION = "session_01E2Eabc"
 FOOTER = "---- faker-kit machine fields (read by the kit, do not edit) ----"
-DISPATCH_SKILL = Path(__file__).resolve().parent.parent / "skills" / "dispatch" / "SKILL.md"
 WORDING = "for a failure the code caused, the kit steers the owning session once per head from the gate with no model turn"
 FIXWORDING = "no unit card owns it"
 POSTED = "2026-10-01T01:00:00Z"
@@ -142,7 +141,8 @@ def ci_scenario(run: Run, check_run: Callable[..., dict], workflow_run: Callable
     text = steers[0]["argv"][3]
     run.step("session ci: the message names the pull request and its failing checks, says fix on the existing branch, rerun and push, opens nothing new, and carries no pull request text",
              text == ("PR #51 has failing checks: build. If main is ahead of your branch, merge it first (it may hold the fix). Read the failing logs, fix the cause on your existing branch, "
-                      "run the same commands CI runs and push. Do not open a new pull request or branch.")
+                      "run the same commands CI runs and push. If you cannot run the checks here, push the fix from the logs anyway and say what was not run. "
+                      "Do not open a new pull request or branch.")
              and "Change for" not in text, text[:200])
     t3 = live[57]
     run.step("session ci: a T3 unit is steered with its thread message path, recorded once, and no claude session is touched for it",
@@ -228,6 +228,7 @@ def ci_scenario(run: Run, check_run: Callable[..., dict], workflow_run: Callable
              based[94]["action"] == "replace" and "faker-kit loop unit went-idle-2" in based[94]["line"], json.dumps(based[94])[:300])
     assert project("loop", "unit", main_unit, "--title", "Main passes its doctor check", "--pr", "95")[0] == 0
     add_footer(main_unit, f"Session: https://claude.ai/code/{SESSION}")
+    run.update_gh(lambda gh: gh.setdefault("compare_status", {}).update({f"{sha(95)}...{sha(n)}": "diverged" for n in (90, 91, 92, 93)}))
     run.update_gh(lambda gh: (gh["pulls"].append({**run.pull(95, sha(95)), "body": f"Unit: {main_unit}\n\nFix", "branch": "claude/fix-main"}), put(gh, 95, sha(95), [doctor]),
                               put(gh, 90, sha(90), [failing(90), check_run("slow", suite(90), "failure")])))
     fixing = pass_over()
@@ -308,6 +309,111 @@ def ci_scenario(run: Run, check_run: Callable[..., dict], workflow_run: Callable
     marked = json.loads(ready[1]).get("marked", []) if ready[0] == 0 else []
     run.step("session ci: a finished unit's green draft pull request is marked ready by loop ready with nobody asking, the call the gate makes every tick before session ci",
              [r["pr"] for r in marked] == [70] and run.gh_now()["ready_calls"][-1:] == [70], ready[1].strip()[-700:])
-    skill = DISPATCH_SKILL.read_text()
+    skill = dispatch_skill.all_text()
+    problems = dispatch_skill.reference("pr-problems.md")
     run.step("the dispatch skill says once that the kit reads checks after the conflict state, steers once per head, tells the bot to replace once, and names the gate's line",
-             skill.count(WORDING) == 1 and "`faker-kit session ci:`" in skill and skill.count(FIXWORDING) == 1, f"{skill.count(WORDING)} occurrence(s)")
+             skill.count(WORDING) == 1 and WORDING in problems and "`faker-kit session ci:`" in problems
+             and skill.count(FIXWORDING) == 1 and FIXWORDING in problems, f"{skill.count(WORDING)} occurrence(s)")
+
+
+def base_excuse_scenario(run: Run, check_run: Callable[..., dict], workflow_run: Callable[..., dict], ci_path: str) -> None:
+    bots = run.team / "bots.yaml"
+    bots.write_text(bots.read_text().replace("bots:\n", f"bots:\n  {CHIEF}:\n    role: chief\n", 1))
+    run.clock = time.time()
+    board = Board(run)
+    ledger(run)
+
+    def project(*argv: str) -> tuple[int, str, str]:
+        return run.kit(*argv, bot=BOT)
+
+    def key(unit: str) -> str:
+        return f"faker-kit:{PROJECT}:{unit}"
+
+    def ago(minutes: float) -> str:
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(run.clock - minutes * 60))
+
+    def add_footer(unit: str, line: str) -> None:
+        board.edit_card(key(unit), body=board.body(key(unit)).rstrip("\n") + f"\n{line}")
+
+    def sent() -> list[str]:
+        return [json.loads(line)["argv"][3] for line in run.claude_log.read_text().splitlines()] if run.claude_log.exists() else []
+
+    def pass_over() -> dict[int, dict]:
+        done = project("session", "ci")
+        return {row["pr"]: row for row in json.loads(done[1])["ci"]} if done[0] == 0 else {}
+
+    def red(number: int, minutes: float, name: str = "doctor") -> dict:
+        return {**check_run(name, (200 + number) * 100, "failure"), "id": number, "completed_at": ago(minutes)}
+
+    def put(gh: dict, number: int, head: str, runs: list[dict]) -> None:
+        gh["check_runs"][head] = runs
+        branch = next(p["branch"] for p in gh["pulls"] if p["number"] == number)
+        gh["runs"][f"{200 + number}{head[-2:]}"] = workflow_run(head, path=ci_path, pulls=((number, "main"),), run_id=200 + number, branch=branch)
+
+    def reaches(number: int, status: str) -> None:
+        run.update_gh(lambda gh: gh.setdefault("compare_status", {}).__setitem__(f"{fixer}...{sha(number)}", status))
+
+    assert run.kit("loop", "migrate", "--apply", bot=CHIEF)[0] == 0
+    assert project("loop", "migrate", "--apply")[0] == 0
+    main_unit, fixer = "fix-main-doctor-abc1234", sha(95)
+    units = {95: main_unit, 101: "waits", 102: "has-fix", 103: "old", 104: "refused"}
+    run.update_gh(lambda gh: gh["pulls"].extend({**run.pull(n, sha(n)), "body": f"Unit: {unit}\n\nChange for {unit}", "branch": f"claude/{unit}"} for n, unit in units.items()))
+
+    def seed(gh: dict) -> None:
+        gh["check_runs"]["main"] = [red(1, 3)]
+        for number, minutes in ((95, 5), (101, 5), (102, 5), (103, 70), (104, 5)):
+            put(gh, number, sha(number), [red(number, minutes)])
+    run.update_gh(seed)
+    for number, unit in units.items():
+        assert project("loop", "unit", unit, "--title", f"Visitors see change {number}", "--pr", str(number))[0] == 0
+        add_footer(unit, f"Session: https://claude.ai/code/{SESSION}")
+    reaches(101, "diverged")
+    reaches(102, "ahead")
+    reaches(103, "diverged")
+
+    rows = pass_over()
+    said = sent()
+    own = {n: next((m for m in said if m.startswith(f"PR #{n} ")), "") for n in units}
+    run.step("session ci base: a red pull request that lacks the main fix while its unit works on it waits, and the bot is not asked for a second main-fix unit",
+             rows[101]["action"] == "none" and "fixes it there" in rows[101]["reason"] and not own[101] and all(r["action"] != "launch-main-fix" for r in rows.values()), json.dumps(rows[101]))
+    expired = "but this branch must become green by itself: fix doctor here and do not wait for main."
+    run.step("session ci base: a head holding the fix pull request's head, one red over an hour and one the compare API refuses are each steered once, with the note to go green by itself",
+             all(rows[n]["action"] == "steered" and expired in own[n] and "another unit fixes it there" not in own[n] for n in (102, 103, 104)), json.dumps([rows[102], rows[103], rows[104]])[:500])
+    run.step("session ci base: the main-fix unit's own pull request never waits for main and its follow-up carries no base note",
+             rows[95]["action"] == "steered" and own[95] and "too" not in own[95] and len(said) == 4, json.dumps(rows[95]))
+
+    before = len(sent())
+    again = pass_over()
+    run.step("session ci base: a second tick on the same heads sends nothing and 101 still waits",
+             len(sent()) == before and again[101]["action"] == "none" and "fixes it there" in again[101]["reason"], json.dumps(again[101]))
+
+    def push(number: int, version: int) -> None:
+        run.update_gh(lambda gh: (next(p for p in gh["pulls"] if p["number"] == number).update(head=sha(number, version)), put(gh, number, sha(number, version), [red(number, 5)])))
+        reaches_head = sha(number, version)
+        run.update_gh(lambda gh: gh["compare_status"].__setitem__(f"{fixer}...{reaches_head}", "ahead"))
+
+    push(102, 1)
+    second = pass_over()
+    push(102, 2)
+    third = pass_over()
+    run.step("session ci base: one steer per head and no more than the cap even while main stays red: a second head is steered, a third goes to the owner",
+             second[102]["action"] == "steered" and third[102]["action"] == "tell-owner" and "after 2 follow-ups" in third[102]["line"] and len(sent()) == before + 1,
+             json.dumps([second[102], third[102]])[:400])
+
+    extras = [(110, {}), (111, {})]
+    run.update_gh(lambda gh: gh["pulls"].extend({**run.pull(n, sha(n)), "body": f"Change {n}", "branch": f"claude/fix-{n}", **extra} for n, extra in extras))
+    run.update_gh(lambda gh: [put(gh, n, sha(n), [red(n, 5)]) for n in (110, 111)])
+    reaches(110, "diverged")
+    reaches(111, "identical")
+    bare = pass_over()
+    run.step("session ci base: a labeled red pull request with no unit waits while the main fix can still reach it, and gets its own fix line once it holds the fix or the wait ends",
+             bare[110]["action"] == "none" and "fixes it there" in bare[110]["reason"] and bare[111]["action"] == "launch-fix" and expired in bare[111]["line"],
+             json.dumps([bare[110], bare[111]])[:500])
+
+    run.update_gh(lambda gh: gh["pulls"].__setitem__(slice(None), [p for p in gh["pulls"] if p["number"] != 95]))
+    board.edit_card(key(main_unit), body=board.body(key(main_unit)).replace(f"\nSession: https://claude.ai/code/{SESSION}", ""))
+    before = len(sent())
+    dead = pass_over()
+    run.step("session ci base: once the main-fix unit has no session and no open pull request the wait ends, the owning sessions are steered, nobody is asked for a new main-fix unit",
+             dead[101]["action"] == "steered" and expired in sent()[-1] and len(sent()) == before + 1 and dead[110]["action"] == "launch-fix" and expired in dead[110]["line"]
+             and all(r["action"] != "launch-main-fix" for r in dead.values()), json.dumps([dead[101], dead[110]])[:500])

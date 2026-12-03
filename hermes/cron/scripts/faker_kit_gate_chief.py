@@ -3,11 +3,13 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from contextlib import suppress
 from pathlib import Path
 
 import faker_kit_cron_list as cron_list
 import faker_kit_gate as gate
+import faker_kit_story as story
 
 KIT_OWNED = True
 LOOP_JOB = "faker-kit-loop"
@@ -16,6 +18,7 @@ ASK_PREFIX = "ask|"
 START_SECONDS = 10
 SKIPPED_TEXT = "already"
 STARTED, BUSY, FAILED = "started", "busy", "failed"
+STORY_FIELD = "story"
 
 
 def state_path() -> Path:
@@ -24,7 +27,7 @@ def state_path() -> Path:
 
 def wanted(key: str) -> bool:
     parts = key.split("|")
-    return key.startswith(ASK_PREFIX) or (len(parts) == 3 and parts[1] in SETTLED)
+    return key.startswith(ASK_PREFIX) or (len(parts) == 3 and parts[1] in (*SETTLED, *story.EVENTS, story.MESSAGE))
 
 
 def read_sent() -> tuple[set[str] | None, bool]:
@@ -33,30 +36,21 @@ def read_sent() -> tuple[set[str] | None, bool]:
     except (OSError, ValueError):
         return None, False
     sent = data.get("sent") if isinstance(data, dict) else None
-    told_by_old_job = isinstance(data, dict) and bool(data.keys() - {"sent"})
+    told_by_old_job = isinstance(data, dict) and bool(data.keys() - {"sent", STORY_FIELD})
     return ({key for key in sent if isinstance(key, str)} if isinstance(sent, list) else set()), told_by_old_job
 
 
-def write_sent(sent: set[str]) -> None:
+def write_sent(sent: set[str], snapshot: dict | None = None) -> None:
     path = state_path()
     temp = path.with_name(f".{path.name}.{os.getpid()}")
     try:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as out:
-            out.write(json.dumps({"sent": sorted(sent)}))
+            out.write(json.dumps({"sent": sorted(sent), **({STORY_FIELD: snapshot} if snapshot is not None else {})}))
         temp.replace(path)
     except OSError:
         with suppress(OSError):
             temp.unlink(missing_ok=True)
-
-
-def news_report() -> dict | None:
-    try:
-        done = subprocess.run([gate.WRAPPER, "news"], env=gate.child_env(), capture_output=True, text=True, timeout=gate.TIMEOUT_SECONDS, check=False)
-        report = json.loads(done.stdout) if done.returncode == 0 else None
-    except (OSError, subprocess.SubprocessError, ValueError):
-        return None
-    return report if isinstance(report, dict) else None
 
 
 def current_events(report: dict) -> dict[str, bool]:
@@ -74,7 +68,7 @@ def current_events(report: dict) -> dict[str, bool]:
 def fire(chief: str, job_id: str) -> str:
     try:
         with tempfile.TemporaryFile("w+", errors="replace") as said:
-            run = subprocess.Popen(["hermes", "-p", chief, "cron", "run", job_id], env=gate.child_env(), stdin=subprocess.DEVNULL, stdout=said,
+            run = subprocess.Popen(["hermes", "-p", chief, "cron", "run", job_id, "--if-needed"], env=gate.child_env(), stdin=subprocess.DEVNULL, stdout=said,
                                    stderr=subprocess.DEVNULL, start_new_session=True)
             try:
                 if run.wait(timeout=START_SECONDS) != 0:
@@ -110,19 +104,41 @@ def start_loop(chief: str) -> str:
     return answer
 
 
-def wake_chief() -> None:
-    report = news_report()
-    chief = report.get("chief") if report else None
-    if report is None or not isinstance(chief, str) or not chief:
+def watched(report: dict, owner_only: frozenset[int]) -> list[dict]:
+    rows = report.get("story")
+    kept = [{**row, "owner_only": row.get("owner_only") is True or row.get("pr") in owner_only} for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+    return [row for row in kept if story.seen_of(row) is not None]
+
+
+def fresh_story(rows: list[dict], sent: set[str]) -> set[str]:
+    told, fresh = set(sent), set()
+    for row in rows:
+        seen = story.seen_of(row)
+        verdict = story.decide(seen, str(seen.number), told) if seen is not None else None
+        if verdict is not None:
+            told |= set(verdict.keys)
+            fresh |= set(verdict.keys)
+    return fresh
+
+
+def wake_chief(news: subprocess.CompletedProcess[str], owner_only: frozenset[int] = frozenset()) -> None:
+    report = gate.report_of(news)
+    chief = report.get("chief") if isinstance(report, dict) else None
+    if not isinstance(report, dict) or not isinstance(chief, str) or not chief:
         return
     current = current_events(report)
     stored, told_by_old_job = read_sent()
     sent = {key for key, settled in current.items() if settled} if stored is None else {key for key in stored if wanted(key)}
     if told_by_old_job:
         sent |= {key for key, settled in current.items() if not settled}
+    rows = watched(report, owner_only)
+    snapshot = {"at": time.time(), "rows": rows}
+    arrived = fresh_story(rows, sent)
+    if stored is None:
+        sent |= arrived
+        arrived = set()
     fresh = [key for key in current if key not in sent]
     kept = {key for key in sent if key in current or not key.startswith(ASK_PREFIX)}
-    if fresh and start_loop(chief) == STARTED:
-        kept |= set(fresh)
-    if stored is None or kept != stored:
-        write_sent(kept)
+    write_sent(kept, snapshot)
+    if (fresh or arrived) and start_loop(chief) == STARTED:
+        write_sent(kept | {*fresh, *arrived}, snapshot)

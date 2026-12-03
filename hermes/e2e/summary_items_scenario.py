@@ -56,18 +56,27 @@ for folder in env.pop("paths"):
     sys.path.insert(0, folder)
 quiet = env.pop("quiet")
 os.environ.update(env)
-argv = sys.argv[2:]
-for words, answer in quiet:
-    if argv[:len(words)] == words and not (argv[:2] == ["item", "summaries"]):
-        print(json.dumps(answer))
-        sys.exit(0)
-if argv[:1] == ["status"]:
-    print("no open pull requests")
-    sys.exit(0)
-if argv[:1] == ["pickup"] or argv[:2] == ["loop", "show"]:
-    sys.exit(0)
-import faker_kit
-sys.exit(faker_kit.main(argv, bot=env["E2E_BOT"], now=lambda: float(env["E2E_CLOCK"])))
+
+
+def one(argv):
+    for words, answer in quiet:
+        if argv[:len(words)] == words and not (argv[:2] == ["item", "summaries"]):
+            print(json.dumps(answer))
+            return 0
+    if argv[:1] == ["status"]:
+        print("no open pull requests")
+        return 0
+    if argv[:1] == ["pickup"] or argv[:2] == ["loop", "show"]:
+        return 0
+    import faker_kit
+    return faker_kit.main(argv, bot=env["E2E_BOT"], now=lambda: float(env["E2E_CLOCK"]))
+
+
+if sys.argv[2:] == ["batch"]:
+    from faker_kit_batch import read_steps, run_steps
+    run_steps(read_steps(sys.stdin.buffer), one, lambda line: print(line, flush=True))
+else:
+    sys.exit(one(sys.argv[2:]))
 """
 
 
@@ -134,8 +143,8 @@ def summary_scenario(run: Run) -> None:
                     "Resolved: renamed the export flag in the settings page")
     run.update_gh(lambda state: state["pulls"].extend([
         pull(31, "sum-all"), pull(32, "sum-cover", covered_body), pull(33, "sum-none"), pull(34, "sum-missing"), pull(35, "sum-land"), pull(36, "sum-ask"),
-        pull(37, "sum-note"), pull(38, "sum-gate")]))
-    for number, name in ((31, "sum-all"), (32, "sum-cover"), (33, "sum-none"), (34, "sum-missing"), (35, "sum-land"), (36, "sum-ask"), (37, "sum-note"), (38, "sum-gate")):
+        pull(37, "sum-note"), pull(38, "sum-gate"), pull(39, "sum-notrun")]))
+    for number, name in ((31, "sum-all"), (32, "sum-cover"), (33, "sum-none"), (34, "sum-missing"), (35, "sum-land"), (36, "sum-ask"), (37, "sum-note"), (38, "sum-gate"), (39, "sum-notrun")):
         if name != "sum-land":
             unit(name, number)
     part = str(json_of(chief("handoff", "--project", PROJECT, "--part", "Visitors export their orders", "--title", "Visitors export their orders", "--decisions", DECISIONS))["id"])
@@ -206,6 +215,14 @@ def summary_scenario(run: Run) -> None:
     run.step("summary items: a skipped line makes follow_up_work, an open question owner_question, and a Notes-only summary makes no card",
              actions(land_made) == [("follow_up_work", "created")] and actions(ask_made) == [("owner_question", "created")] and actions(note_made) == [("note", "listed")]
              and cards("sum-note") == [], json.dumps([actions(land_made), actions(ask_made), actions(note_made)]))
+
+    blocker = "local checks not run: flutter test, no Flutter SDK in this container"
+    says(39, f"Closing summary:\n\n**Done**\n- Pushed the change.\n\n**Skipped**\n- None\n\n**Open questions**\n- None\n\n**Blockers**\n- {blocker}\n")
+    notrun = summary("sum-notrun")
+    notrun_card = task(cards("sum-notrun")[0]["card"]) if len(cards("sum-notrun")) == 1 else {}
+    run.step("summary items: the Blockers line `local checks not run: <check>, <why>` makes one verification_missing card that quotes it verbatim",
+             actions(notrun) == [("verification_missing", "created")] and blocker in notrun_card.get("body", "")
+             and notrun_card.get("title", "").startswith("Verify what was left unverified on #39"), json.dumps(actions(notrun)))
 
     check = project("loop", "check")
     found = json.loads(check[1])["findings"]
@@ -283,6 +300,7 @@ def summary_scenario(run: Run) -> None:
     scripts = work / "scripts"
     shutil.copytree(HERMES / "cron" / "scripts", scripts)
     shutil.copy(HERMES / "lib" / "faker_kit_cron_list.py", scripts)
+    shutil.copy(HERMES / "lib" / "faker_kit_story.py", scripts)
     for path in scripts.glob("*.py"):
         path.write_text(path.read_text().replace("@WRAPPER@", str(work / "faker-kit")).replace("@HERMES_HOME@", str(run.profile)).replace("@FAKER_KIT_HOME@", str(run.team))
                         .replace("@PATH@", str(run.bin)))

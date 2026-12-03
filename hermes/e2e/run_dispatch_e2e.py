@@ -33,7 +33,9 @@ from urllib.parse import urlsplit
 import card_prefix_scenario
 import card_refs_scenario
 import checkout_lock_scenario
+import chief_skill
 import ci_classification_scenario
+import dispatch_skill
 import gate_scenario
 import guard_scenario
 import import_scenario
@@ -334,7 +336,9 @@ if args[0] == "api":
         answer({"content": base64.b64encode(state["files"][name].encode()).decode()})
     elif route == prefix + "/pulls":
         query = urllib.parse.parse_qs(split.query)
-        if query.get("state", ["open"])[0] == "all":
+        if query.get("state", ["open"])[0] == "all" and "head" not in query and query.get("sort") == ["created"]:
+            answer([pull_row(p) for p in sorted(state["pulls"], key=lambda p: p.get("created_at", ""), reverse=True)])
+        elif query.get("state", ["open"])[0] == "all":
             read_fails("branch_pulls")
             owner, _, branch = query.get("head", [""])[0].partition(":")
             own = [] if state.get("branch_query_misses") else [pull_row(p) for p in state["pulls"] if p["branch"] == branch and pull_row(p)["head"]["repo"]["owner"]["login"] == owner]
@@ -375,6 +379,10 @@ if args[0] == "api":
             save()
         answer(row)
     elif route.startswith(prefix + "/compare/"):
+        reach = state.get("compare_status", {}).get(route.rsplit("/compare/", 1)[-1])
+        if reach is not None:
+            answer({"status": reach})
+            raise SystemExit
         start = state.get("merge_bases", {}).get(route.rsplit("...", 1)[-1])
         if start is not None:
             answer({"merge_base_commit": {"sha": start}})
@@ -388,6 +396,11 @@ if args[0] == "api":
     elif route.startswith(prefix + "/commits/") and route.endswith("/pulls"):
         head = route.split("/")[-2]
         answer([pull_row(p) for p in state["pulls"] if pull_row(p)["head"]["sha"] == head] + state.get("head_pulls", {}).get(head, []))
+    elif route.startswith(prefix + "/actions/jobs/") and route.endswith("/logs"):
+        text = state.get("job_logs", {}).get(route.split("/")[-2])
+        if text is None:
+            fail("gh: Not Found (HTTP 404)")
+        print(text)
     elif route == prefix + "/actions/runs":
         read_fails("head_runs")
         head = urllib.parse.parse_qs(split.query).get("head_sha", [""])[0]
@@ -572,6 +585,11 @@ elif args[:2] == ["profile", "show"]:
         print(f"Error: Profile '{args[2]}' does not exist.")
         sys.exit(1)
     print(f"Profile: {args[2]}")
+elif args[:2] == ["profile", "describe"]:
+    if os.environ.get("E2E_HERMES_DESCRIBE") == "fail":
+        sys.stderr.write("Error: unknown profile subcommand describe\n")
+        sys.exit(2)
+    (root / "profiles" / args[2] / "profile.yaml").write_text(json.dumps({"description": option("--text"), "description_auto": False}))
 elif args[:2] == ["config", "set"]:
     if os.environ.get("E2E_HERMES_CONFIG_FAIL"):
         sys.stderr.write("Error: config.yaml is read-only\n")
@@ -633,6 +651,9 @@ elif args[:1] == ["cron"]:
         if (root / "cron-run-fails").exists():
             sys.stderr.write("cron run: the scheduler is not reachable\n")
             sys.exit(5)
+        if unknown := [arg for arg in args[3:] if arg not in ("--if-needed", "--json")]:
+            sys.stderr.write(f"hermes: error: unrecognized arguments: {' '.join(unknown)}\n")
+            sys.exit(2)
         job = next(j for j in jobs if args[2] in (j["id"], j["name"]))
         if (root / "cron-run-skipped").exists():
             if (root / "cron-run-skipped").read_text() == "once":
@@ -641,6 +662,12 @@ elif args[:1] == ["cron"]:
             sys.exit(0)
         with (root / "cron-runs.log").open("a") as log:
             log.write(json.dumps([base.name, job["name"]]) + "\n")
+        if (root / "cron-run-turns.log").exists():
+            gated = subprocess.run([sys.executable, str(base / "scripts" / job["script"])], env={**os.environ, "HERMES_HOME": str(base)},
+                                   capture_output=True, text=True, check=False)
+            if not ("--if-needed" in args and gated.returncode == 0 and gated.stdout.strip().splitlines()[-1:] == ['{"wakeAgent": false}']):
+                with (root / "cron-run-turns.log").open("a") as log:
+                    log.write(json.dumps([base.name, job["name"]]) + "\n")
         out = subprocess.run([sys.executable, str(base / "scripts" / job["script"])], env={**os.environ, "HERMES_HOME": str(base)},
                              capture_output=True, text=True, check=False).stdout if job.get("no_agent") and job.get("script") else ""
         settled = not (root / "delivery-unsettled").exists()
@@ -1243,14 +1270,14 @@ def launch_scenario(run: Run) -> None:
              code == 0 and seen_ci.count(ci_rule.CI_RULE) == 1 and seen_ci.count(ci_phrase) == 1 and seen_ci.count("Closing summary rule:") == 1 and seen_ci.count("Stop rule:") == 1, err.strip())
     owners = sorted(str(path.relative_to(HERMES.parent)) for path in HERMES.rglob("*") if path.is_file() and path.suffix in (".py", ".md", ".yaml", ".json", ".sh")
                     and "e2e" not in path.parts and "vendor" not in path.parts and ci_phrase in path.read_text(errors="ignore"))
-    dispatch_text = (HERMES / "skills" / "dispatch" / "SKILL.md").read_text()
+    dispatch_text = dispatch_skill.all_text()
     run.step("the CI sentence is defined once in the rule file, in no second footer or template, and the dispatch skill carries its one bullet once",
              owners == ["hermes/lib/faker_kit_ci_rule.py"] and dispatch_text.count("`launch` appends the CI rule to every brief") == 1
              and not any(phrase in text for text in (prompt_rule.ANDON_FOOTER, prompt_rule.SUMMARY_FOOTER, prompt_rule.FAKER_FOOTER, coding_rule.SESSION_CODING_FOOTER)
                          for phrase in ("CI rule:", ci_phrase))
              and not any(re.search(r"wait for (the )?(CI|checks)|until (CI|the checks)|get (it|the PR|the pull request) green", (HERMES / "templates" / name).read_text(), re.I)
                          for name in ("fix-issue-brief.md", "triage-incident-brief.md")), ", ".join(owners))
-    sentence = "Open the pull request ready, or if you cannot finish a draft whose body begins"
+    sentence = "Open the pull request ready, or a draft with that summary if you cannot finish."
     shipped = [path for base in (Path(__file__).resolve().parents[1], Path(__file__).resolve().parents[2] / "plugins" / "trust-ladder") for path in base.rglob("*")
                if path.is_file() and "e2e" not in path.parts and "vendor" not in path.parts and "__pycache__" not in path.parts and sentence in path.read_text(errors="ignore")]
     run.step("the launch footer tells the session to open its pull request ready (draft false) once, with or without the footer in the brief, and no other shipped text repeats it",
@@ -1289,11 +1316,11 @@ def launch_scenario(run: Run) -> None:
              seen_rule.count(sentence) == 1 and seen_rule.count("list it under Open questions") == 1 and seen_rule.endswith(prompt_rule.FAKER_FOOTER + coding_rule.SESSION_CODING_FOOTER)
              and sentence in prompt_rule.SUMMARY_RULE, seen_rule[-300:].replace("\n", " "))
     operating = (HERMES / "profiles" / "OPERATING.md").read_text()
-    dispatch = (HERMES / "skills" / "dispatch" / "SKILL.md").read_text()
+    dispatch = dispatch_skill.reference("launch-a-unit.md")
     run.step("the guide and the dispatch skill carry the faker-mode launch rule",
              "loads the faker-mode skill when it takes a unit" in operating and "never writes a brief that asks for documentation or code comments" in operating
              and "`launch` appends the faker-mode rule" in dispatch, "")
-    chief = (HERMES / "skills" / "chief" / "SKILL.md").read_text()
+    chief = chief_skill.all_text()
     run.step("the chief skill runs an owner-invoked skill in its own turn and never hands the skill to a bot",
              "runs in your own turn, with your own tools" in chief and "Never hand the skill itself to a project bot or a cloud session." in chief, "")
     run.step("the chief skill reads the code and asks the owner once before any handoff, skips that only for an obvious bug fix, and never approves a new pattern unasked",
@@ -1306,7 +1333,7 @@ def launch_scenario(run: Run) -> None:
              "Never decide an open requirement or UI choice yourself: put it to the owner with `clarify` (real options, recommended first) or return it to the chief." in dispatch
              and "ACCEPTANCE, OWNER DECISIONS, CHANGES, NEEDS-MAC-TEST, VERIFY," in dispatch
              and all(re.search(r"^OWNER DECISIONS: none: \S", t, re.M) for t in templates), "")
-    chief_handoff = "Owner decisions: <the packet's decisions with their sources, or none: <why> for a bug fix>"
+    chief_handoff = "the line is `Owner decisions: none: <why>`"
     run.step("the brief's OWNER DECISIONS: none line (the shipped templates), the chief's handoff line, and launch's check stay as inputs",
              chief_handoff in chief and "then a line `Owner decisions: <the `owner_decisions` line `faker-kit handoff` printed>`, then a line `Requirements packet:" in chief, "")
     shipped = [path for path in [*HERMES.rglob("*"), HERMES.parent / "AGENTS.md"]
@@ -1317,7 +1344,7 @@ def launch_scenario(run: Run) -> None:
     rule = ("add one line naming the owner decision the work rests on (an owner answer, a chief-relayed owner answer, a gate the owner settled) only when it rests on one; "
             "when there is none, write nothing, never a line that says `none`")
     run.step("no shipped text tells a bot to state the owner answers or none, and the dispatch skill carries the rule that the line appears only when the work rests on an owner decision",
-             len(shipped) > 20 and not flagged and rule in dispatch, ", ".join(flagged))
+             len(shipped) > 20 and not flagged and rule in dispatch_skill.core(), ", ".join(flagged))
     sessions_only_for_changes(run)
 
 
@@ -1402,17 +1429,19 @@ def sessions_only_for_changes(run: Run) -> None:
     run.step("every brief text shipped in hermes/templates and hermes/skills with an OWNER DECISIONS line, except the triage brief, carries NEEDS-MAC-TEST: no <reason>",
              not unrouted, ", ".join(unrouted))
     marker = "Cloud sessions are for repository changes only"
-    dispatch_skill = (HERMES / "skills" / "dispatch" / "SKILL.md").read_text()
-    chief_skill = (HERMES / "skills" / "chief" / "SKILL.md").read_text()
+    dispatch_text = dispatch_skill.all_text()
+    chief_text = chief_skill.all_text()
     docs = [*(HERMES.parent / "docs").rglob("*.md"), HERMES.parent / "AGENTS.md"]
     elsewhere = sorted(str(path.relative_to(HERMES.parent)) for path in [*HERMES.rglob("*"), *docs]
-                       if path.is_file() and path.suffix in {".md", ".py", ".sh", ".yaml", ".yml", ".json", ".txt"} and path.name != "SKILL.md" and "e2e" not in path.parts
+                       if path.is_file() and path.suffix in {".md", ".py", ".sh", ".yaml", ".yml", ".json", ".txt"} and path.name != "SKILL.md"
+                       and not path.is_relative_to(dispatch_skill.SKILL_DIR) and not path.is_relative_to(chief_skill.SKILL_DIR) and "e2e" not in path.parts
                        and "vendor" not in path.parts and "__pycache__" not in path.parts and marker in path.read_text(errors="replace"))
     others_with = sorted(str(path.relative_to(HERMES.parent)) for path in (HERMES / "skills").rglob("SKILL.md")
                          if path.parent.name not in {"dispatch", "chief"} and marker in path.read_text())
     run.step("the sentence that cloud sessions are for repository changes only appears once in the dispatch skill and once in the chief skill, and in no other shipped text",
-             dispatch_skill.count(marker) == 1 and chief_skill.count(marker) == 1 and not elsewhere and not others_with
-             and "a session may still research what it needs to implement it" in dispatch_skill and faker_kit.NOT_A_CHANGE.count(marker) == 0, ", ".join(elsewhere + others_with))
+             dispatch_text.count(marker) == 1 and marker in dispatch_skill.reference("launch-a-unit.md") and chief_text.count(marker) == 1 and not elsewhere
+             and not others_with and "a session may still research what it needs to implement it" in dispatch_skill.reference("launch-a-unit.md")
+             and faker_kit.NOT_A_CHANGE.count(marker) == 0, ", ".join(elsewhere + others_with))
     operating = (HERMES / "profiles" / "OPERATING.md").read_text()
     run.step("the guide lists the CHANGES and NEEDS-MAC-TEST lines as brief fields and does not repeat the sentence",
              "a `CHANGES: repository: <the change>` line" in operating and "a `NEEDS-MAC-TEST: yes|no <reason>` line" in operating and marker not in operating, "")
@@ -1573,9 +1602,9 @@ def merge_scenario(run: Run) -> None:
     line = ready_line()
     run.step("status shows ready to merge for green CI with no review, no Risk line, and no security status at all", line.endswith(" | ready to merge"), line)
     run.step("status shows each pull request's full head commit before its gate and reads no verdict", f" | head {head} | ready to merge" in line, line)
-    skill_text = (HERMES / "skills" / "dispatch" / "SKILL.md").read_text()
+    skill_text = dispatch_skill.all_text()
     run.step("the dispatch skill leaves landing a ready pull request to the kit's loop land pass and names no verdict step",
-             "The kit lands a `ready to merge` line itself (step 5); run no merge for it." in skill_text and "faker-kit loop land" in skill_text
+             "The kit lands a `ready to merge` line itself (step 5); run no merge for it." in dispatch_skill.core() and "faker-kit loop land" in skill_text
              and not re.search(r"verifi[e]r|ledger|PASS|verdict row", skill_text), "")
     removed = [
         ("no claude[bot] review at all", lambda state: state["reviews"].__setitem__("1", [])),
@@ -2810,9 +2839,10 @@ def install_scenario(run: Run, work: Path) -> None:
              and (hermes / "profiles" / CHIEF / "skills" / "chief").is_symlink(),
              ", ".join(f"{n}={j['schedule']}" for n, j in sorted(chief_jobs.items())))
     chief_scripts = hermes / "profiles" / CHIEF / "scripts"
-    run.step("install.sh writes the chief's loop gate and the two modules it shares into the chief's scripts folder, attaches the gate to the loop job only, and leaves the digest ungated",
+    run.step("install.sh writes the chief's loop gate and the modules it shares into the chief's scripts folder, attaches the gate to the loop job only, and leaves the digest ungated",
              chief_jobs.get("faker-kit-loop", {}).get("script") == "faker-kit-loop-gate.py" and not chief_jobs.get("faker-kit-digest", {}).get("script")
-             and sorted(p.name for p in chief_scripts.iterdir()) == ["faker-kit-loop-gate.py", "faker-kit-webhooks-gate.py", "faker_kit_cron_list.py", "faker_kit_gate.py", "faker_kit_gate_chief.py"]
+             and sorted(p.name for p in chief_scripts.iterdir())
+             == ["faker-kit-loop-gate.py", "faker-kit-webhooks-gate.py", "faker_kit_cron_list.py", "faker_kit_gate.py", "faker_kit_gate_chief.py", "faker_kit_story.py"]
              and all("\nKIT_OWNED = True\n" in p.read_text() and '"@' not in p.read_text() for p in chief_scripts.iterdir()), ", ".join(sorted(p.name for p in chief_scripts.iterdir())))
     project_jobs = {j["name"]: j for j in json.loads((hermes / "profiles" / BOT / "jobs.json").read_text())}
     run.step("install.sh gives every bot the chat voice: a lone greeting such as \"ê\" is a conversation in the owner's language, and a bot never recites its own instructions",
@@ -2835,15 +2865,22 @@ def install_scenario(run: Run, work: Path) -> None:
              and (hermes / "profiles" / BOT / "plugins" / "faker_kit_guard").is_dir() and (hermes / "profiles" / BOOTSTRAP / "plugins" / "faker_kit_guard").is_dir(),
              json.dumps(profile_config["plugins"]))
     operating = (HERMES / "profiles" / "OPERATING.md").read_text()
-    souls = {bot: (hermes / "profiles" / bot / "SOUL.md").read_text() for bot in (BOOTSTRAP, BOT)}
-    run.step("every bot's SOUL.md is its role prompt followed by the shared operating guide",
-             souls[BOT].startswith((HERMES / "profiles" / "project" / "SOUL.md").read_text().rstrip()) and (operating + "\n" + coding_rule.BOT_CODING_RULE + "\n") in souls[BOT]
-             and souls[BOOTSTRAP].startswith((HERMES / "profiles" / "bootstrap" / "SOUL.md").read_text().rstrip()) and (operating + "\n" + coding_rule.BOT_CODING_RULE + "\n") in souls[BOOTSTRAP],
+    handoff = "### Handing work to cloud sessions\n"
+    before_handoff, _, after_handoff = operating.partition(handoff)
+    without_handoff = before_handoff + after_handoff[after_handoff.index("### Hermes on this machine"):]
+    souls = {bot: (hermes / "profiles" / bot / "SOUL.md").read_text() for bot in (BOOTSTRAP, CHIEF, BOT)}
+    coding = "\n" + coding_rule.BOT_CODING_RULE + "\n"
+    run.step("every bot's SOUL.md is its role prompt followed by the shared operating guide, whole for the project bot and without the cloud-session handoff section for the bots that launch nothing",
+             souls[BOT].startswith((HERMES / "profiles" / "project" / "SOUL.md").read_text().rstrip()) and (operating + coding) in souls[BOT] and handoff in souls[BOT]
+             and souls[BOOTSTRAP].startswith((HERMES / "profiles" / "bootstrap" / "SOUL.md").read_text().rstrip()) and without_handoff in souls[BOOTSTRAP]
+             and souls[CHIEF].startswith((HERMES / "profiles" / "chief" / "SOUL.md").read_text().rstrip()) and (without_handoff + coding) in souls[CHIEF]
+             and not any("Handing work to cloud sessions" in souls[bot] or "Mark any guess about the cause as a hypothesis" in souls[bot] for bot in (BOOTSTRAP, CHIEF)),
              " | ".join(f"{bot}: {len(text)} chars" for bot, text in souls.items()))
-    run.step("a fresh install gives every bot's SOUL.md the coding rule once, with both of its parts, after the shared guide",
+    run.step("a fresh install gives the project bot and the chief the coding rule once, with both of its parts, after the shared guide, and the bootstrap bot none of it",
              all(text.count(coding_rule.BOT_CODING_RULE) == 1 and text.count(coding_rule.SESSION_CODING_RULE) == 1
-                 and text.count("Reuse before build:") == 1 and text.count("Confirm before coding.") == 1 and text.index(operating) < text.index("Coding rule:")
-                 for text in souls.values()), " | ".join(f"{bot}: {text.count('Coding rule:')}" for bot, text in souls.items()))
+                 and text.count("Reuse before build:") == 1 and text.count("Confirm before coding.") == 1 and text.index(without_handoff[:200]) < text.index("Coding rule:")
+                 for text in (souls[BOT], souls[CHIEF]))
+             and "Coding rule:" not in souls[BOOTSTRAP] and "Reuse before build:" not in souls[BOOTSTRAP], " | ".join(f"{bot}: {text.count('Coding rule:')}" for bot, text in souls.items()))
     previous = {bot: souls[bot].replace("\n" + coding_rule.BOT_CODING_RULE + "\n", "") for bot in souls}
     edited = "my own notes about this bot\n"
     (hermes / "profiles" / BOT / "SOUL.md").write_text(previous[BOT])
@@ -2855,11 +2892,26 @@ def install_scenario(run: Run, work: Path) -> None:
              again.returncode == 0 and coding_rule.BOT_CODING_RULE not in previous[BOT] and after[BOT] == souls[BOT] and after[BOT].count(coding_rule.BOT_CODING_RULE) == 1
              and after[BOOTSTRAP] == souls[BOOTSTRAP] and (hermes / "profiles" / BOOTSTRAP / "SOUL.md.bak").read_text() == edited
              and (hermes / "profiles" / BOT / "SOUL.md.bak").read_text() == previous[BOT], (again.stdout + again.stderr).strip()[-300:])
+    meta = {bot: (hermes / "profiles" / bot / "profile.yaml") for bot in (BOOTSTRAP, CHIEF, BOT)}
+    described = {bot: (path.is_file() and __import__("yaml").safe_load(path.read_text()).get("description")) or "" for bot, path in meta.items()}
+    role_lines = {bot: (HERMES / "profiles" / role / "SOUL.md").read_text().split("\n\n", 1)[0] for bot, role in ((BOOTSTRAP, "bootstrap"), (CHIEF, "chief"), (BOT, "project"))}
+    run.step("install gives each bot profile a description from the first sentences of its role prompt, for the roster",
+             all(described[bot] and role_lines[bot].startswith(described[bot].split(". ")[0]) for bot in meta), json.dumps(described)[:300])
+    meta[BOT].write_text(json.dumps({"description": "the owner's own words"}))
+    meta[CHIEF].unlink()
+    kept = install()
+    now = {bot: __import__("yaml").safe_load(meta[bot].read_text())["description"] for bot in (BOT, CHIEF)}
+    run.step("a later install describes a bot that has no description and never overwrites one the owner wrote",
+             kept.returncode == 0 and now[BOT] == "the owner's own words" and bool(now[CHIEF]), (kept.stdout + kept.stderr).strip()[-300:])
     dirs = __import__("yaml").safe_load((hermes / "config.yaml").read_text())["skills"]["external_dirs"]
     skill = hermes / "profiles" / BOT / "skills" / "dispatch"
     kit_dirs = [str(new / "kit" / "plugins" / name / "skills") for name in ("pstack", "trust-ladder")]
     run.step("skill folders and links point at the faker-kit kit", dirs == ["/elsewhere/skills", *kit_dirs]
              and skill.is_symlink() and str(new / "kit") in str(skill.readlink()), json.dumps(dirs))
+    run.step("the project bot's dispatch skill link reaches SKILL.md and every reference file the skill's reading table names",
+             (skill / "SKILL.md").is_file() and bool(dispatch_skill.reference_names())
+             and all((skill / "references" / name).read_text() == dispatch_skill.reference(name) for name in dispatch_skill.reference_names()),
+             ", ".join(sorted(path.name for path in (skill / "references").glob("*.md"))))
     bots_listed = [bot for bot, entry in yaml.safe_load((state / "bots.yaml").read_text())["bots"].items() if entry["role"] in ("project", "bootstrap")]
     own_dirs = {bot: str(hermes / "profiles" / bot / "kit-skills") for bot in bots_listed}
 
@@ -5130,6 +5182,8 @@ SCENARIOS: dict[str, Callable[[Ctx], None]] = {
     "summary-items": lambda c: summary_items_scenario.summary_scenario(c.run()),
     "session-conflicts": lambda c: session_conflicts_scenario.conflicts_scenario(c.run()),
     "session-ci": lambda c: session_ci_scenario.ci_scenario(c.run(), check_run, workflow_run, CI_PATH),
+    "owner-story": lambda c: importlib.import_module("owner_story_scenario").owner_story_scenario(c.run(), check_run),
+    "session-ci-base": lambda c: session_ci_scenario.base_excuse_scenario(c.run(), check_run, workflow_run, CI_PATH),
     "pending-merge": lambda c: pending_merge_scenario.pending_merge_scenario(c.run(), open_gates, OwnerBed),
     "merge-gate": lambda c: merge_verdict_scenario.merge_verdict_scenario(c.run(), open_gates, OwnerBed, add_review_noise),
     "merged-gates": lambda c: merged_gates_scenario.merged_gates_scenario(c.run(), open_gates),
@@ -5149,6 +5203,9 @@ SCENARIOS: dict[str, Callable[[Ctx], None]] = {
     "hot-load": scenario_hot_load,
     "hot-load-upgrade": scenario_hot_load_upgrade,
     "webhook-heal": scenario_webhook_heal,
+    "canary": lambda c: importlib.import_module("canary_scenario").canary_scenario(c.run(), MACHINE_YAML),
+    "canary-gate": lambda c: importlib.import_module("canary_scenario").gate_scenario(c.run()),
+    "canary-install": lambda c: install_wake_gate_scenario(c.run(), c.root / "canary-install", importlib.import_module("canary_scenario").install_scenario),
     "ci-classification": lambda c: ci_classification_scenario.ci_classification_scenario(c.run(), shop_and_crm, ready_head, check_run, OwnerBed, BOT),
     "ready": lambda c: ready_scenario.ready_scenario(c.run(), check_run, workflow_run, CI_PATH),
     "checkout-lock": lambda c: checkout_lock_scenario.checkout_lock_scenario(c.run(), TWO_PROJECT_MACHINE_YAML, shop_and_crm, BOT),

@@ -1,5 +1,6 @@
 import json
 import subprocess
+import sys
 import time
 
 import faker_kit_gate as gate
@@ -7,6 +8,7 @@ import faker_kit_gate as gate
 KIT_OWNED = True
 JOB = "faker-kit-loop"
 PART_KEYS = ("id", "project", "state", "prs", "waits_on")
+MAX_TOLD_STORY = 600
 
 
 def valid_part(part: object) -> bool:
@@ -86,6 +88,31 @@ def owner_asks() -> list[dict]:
     return [row for key, row in current.items() if key not in told]
 
 
+def story_row(row: object) -> bool:
+    return isinstance(row, dict) and isinstance(row.get("keys"), list) and all(isinstance(key, str) for key in row["keys"]) and isinstance(row.get("events"), list)
+
+
+def owner_story() -> list[dict]:
+    told = gate.read_told(JOB, "story")
+    try:
+        done = subprocess.run([gate.WRAPPER, "loop", "story", "--told-stdin"], input=json.dumps({"told": sorted(told)}), env=gate.child_env(), capture_output=True, text=True,
+                              timeout=gate.TIMEOUT_SECONDS, check=False)
+        report = json.loads(done.stdout) if done.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        report = None
+    rows = report.get("story") if isinstance(report, dict) else None
+    scopes = report.get("scopes") if isinstance(report, dict) else None
+    if not isinstance(rows, list) or not isinstance(scopes, list) or not all(story_row(row) for row in rows):
+        sys.stderr.write("faker-kit gate: faker-kit loop story could not be read this run; the next run tries again\n")
+        return []
+    kept = told | {key for row in rows for key in row["keys"]}
+    if len(kept) > MAX_TOLD_STORY:
+        kept = {key for key in kept if key.split("|", 1)[0] in scopes}
+    if kept != told:
+        gate.write_told(JOB, kept, "story")
+    return [{name: value for name, value in row.items() if name != "keys"} for row in rows]
+
+
 def main() -> None:
     settle_parts()
     if gate.cord_pulled():
@@ -95,14 +122,15 @@ def main() -> None:
     due, to_report = distinct(due_waiting(parts)), distinct(to_report)
     notices = ci_notices(time.time())
     asks = owner_asks()
-    if not due and not to_report and not notices and not asks:
+    stories = owner_story()
+    if not due and not to_report and not notices and not asks and not stories:
         gate.quiet()
         return
     gate.say(
-        "The loop gate woke this tick because a waiting part is due, a part has news for the owner, or something waits on the owner.",
+        "The loop gate woke this tick because a waiting part is due, a part has news for the owner, something waits on the owner, or a pull request of the owner's work has a turn to tell.",
         *notices,
         "faker-kit loop:",
-        json.dumps({"due_waiting": due, "to_report": to_report, **({"owner_asks": asks} if asks else {})}, sort_keys=True),
+        json.dumps({"due_waiting": due, "to_report": to_report, **({"owner_asks": asks} if asks else {}), **({"owner_story": stories} if stories else {})}, sort_keys=True),
     )
 
 

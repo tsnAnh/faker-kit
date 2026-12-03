@@ -414,6 +414,11 @@ class HermesRunner:
             self.batch.unsupported = True
         return run_once(self.bot, args, stdin)
 
+    def warm(self) -> None:
+        with self.batch.lock, contextlib.suppress(KanbanError):
+            if not self.batch.unsupported:
+                self.batch.start()
+
     def close(self) -> None:
         with self.batch.lock:
             self.batch.stop()
@@ -637,3 +642,12 @@ class Kanban:
         unblocked = max((i for i, (kind, _) in enumerate(kinds) if kind == "unblocked"), default=-1)
         lock = f"{EXTERNAL}:{card.assignee}:"
         return gave_up > unblocked and any(kind == "reclaimed" and isinstance(payload, dict) and str(payload.get("stale_lock") or "").startswith(lock) for kind, payload in kinds[:gave_up])
+
+
+class Visible(Kanban):
+    def __init__(self, run: KanbanRunner, hidden: frozenset[str]) -> None:
+        super().__init__(run)
+        self.hidden = hidden
+
+    def cards(self, archived: bool = True) -> list[Card]:
+        return [card for card in super().cards(archived) if card.header is None or card.header.fields.get("Project") not in self.hidden]
