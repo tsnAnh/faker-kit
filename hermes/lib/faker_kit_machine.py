@@ -22,6 +22,8 @@ SLACK_CHANNEL = re.compile(r"\A[CG][A-Z0-9]{8,}\Z")
 ABSOLUTE_PATH = re.compile(r"\A/[A-Za-z0-9_./-]+\Z")
 T3_PROJECT_ID = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._:-]{0,199}\Z")
 SERVICE_UNIT = re.compile(r"\A[A-Za-z0-9_.@-]+\.service\Z")
+CLOCK_TIME = re.compile(r"\A(?:[01][0-9]|2[0-3]):[0-5][0-9]\Z")
+CANARY_KEYS = frozenset({"bot", "at"})
 PLACEHOLDER = "CHANGE-ME"
 MAX_IN_FLIGHT = 1000
 T3CODE_KEY = "max_in_flight_t3code"
@@ -102,6 +104,12 @@ class Slack:
 
 
 @dataclass(frozen=True)
+class CanarySetting:
+    bot: str
+    at: str
+
+
+@dataclass(frozen=True)
 class Machine:
     bootstrap_bot: str
     trusted_authors: tuple[str, ...]
@@ -127,6 +135,7 @@ class Machine:
     t3code_projects: dict[str, str] = field(default_factory=dict)
     incident_settings: dict[str, dict[str, object]] = field(default_factory=dict)
     platform_checks: dict[str, list[dict[str, object]]] = field(default_factory=dict)
+    canary: CanarySetting | None = None
 
 
 def _mapping(value: object, where: str) -> dict[str, object]:
@@ -255,6 +264,17 @@ def parse_machine(data: object) -> Machine:
     tunnel_config = _text(webhooks, "tunnel_config", "webhooks", ABSOLUTE_PATH, required=False)
     tunnel_unit = _text(webhooks, "tunnel_unit", "webhooks", SERVICE_UNIT, required=False)
 
+    canary = None
+    if top.get("canary") is not None:
+        raw_canary = _mapping(top["canary"], "canary")
+        if not set(raw_canary) <= CANARY_KEYS:
+            raise MachineError("canary takes only bot and at")
+        canary = CanarySetting(bot=str(_text(raw_canary, "bot", "canary", NAME)), at=str(_text(raw_canary, "at", "canary", CLOCK_TIME)))
+        if canary.bot not in bots:
+            raise MachineError(f"canary.bot {canary.bot} must be one of the project bots")
+        if chief_bot is None:
+            raise MachineError("canary needs a chief bot: the daily task enters the flow through the chief")
+
     slack = None
     if top.get("slack") is not None:
         raw = _mapping(top["slack"], "slack")
@@ -283,7 +303,7 @@ def parse_machine(data: object) -> Machine:
                    chief_model=chief_model, chief_provider=chief_provider, bootstrap_model=bootstrap_model,
                    bootstrap_provider=bootstrap_provider, webhook_url=url, tunnel=tunnel, tunnel_config=tunnel_config, tunnel_unit=tunnel_unit, slack=slack, kit_ref=kit_ref,
                    skills=tuple(dict.fromkeys(skills)), ci_runners=tuple(runners), max_in_flight_per_project=per_project, max_in_flight_t3code=t3_cap,
-                   t3code_projects=t3_projects, incident_settings=incident_settings, platform_checks=platform_checks)
+                   t3code_projects=t3_projects, incident_settings=incident_settings, platform_checks=platform_checks, canary=canary)
 
 
 def load_machine(path: Path) -> Machine:
