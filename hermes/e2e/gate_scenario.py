@@ -16,7 +16,7 @@ import dispatch_skill
 GATE = "faker-kit-babysit-gate.py"
 GATES = {"faker-kit-babysit": GATE}
 LIBRARY = "faker_kit_gate.py"
-LIBRARIES = (LIBRARY, "faker_kit_gate_chief.py", "faker_kit_cron_list.py")
+LIBRARIES = (LIBRARY, "faker_kit_gate_chief.py", "faker_kit_cron_list.py", "faker_kit_story.py")
 QUIET = '{"wakeAgent": false}'
 RETIRED = "faker-kit-incidents"
 KIT_SCRIPT = "\nKIT_OWNED = True\nprint('gate')\n"

@@ -75,6 +75,8 @@ from faker_kit_cards import (
     waiting_reason,
 )
 from faker_kit_cards import clean_reason as clean_item_reason
+from faker_kit_ci_log import READ_BYTES as LOG_READ_BYTES
+from faker_kit_ci_log import READ_SECONDS as LOG_READ_SECONDS
 from faker_kit_cloud import CHECKOUT, EFFORT_LEVELS, SESSION_ID, Cloud, CloudError, trust_checkout
 from faker_kit_conflicts import (
     NO_ACTION,
@@ -248,6 +250,10 @@ from faker_kit_runner import RunnerError, Services, Slot, build_image, check_slo
 from faker_kit_session_card import ci_followups, conflict_followups, steered, verify_followups, with_ci_followup, with_conflict_followup, with_steer, with_summary, with_verify_followup
 from faker_kit_session_summary import STEER_MESSAGE, closing_comments, read_summary
 from faker_kit_session_watch import Pass, session_id, watch_sessions
+from faker_kit_story import TOLD_ORIGINS
+from faker_kit_story_chief import MAX_TOLD_READ, owner_story, parse_told
+from faker_kit_story_reader import Followed, followed_cards, followed_units, read_story, state_of
+from faker_kit_story_reader import Reader as StoryReader
 from faker_kit_subscriptions import SUBSCRIPTIONS_FILE, SubscriptionsError, read_store, sync_subscriptions
 from faker_kit_summary_scan import Tally, settle_summary, summary_lines, summary_of
 from faker_kit_t3code import READ_BACK_BYTES, T3CodeLauncher, check_t3code_backend, held_t3code, parse_settings, unit_id, unused_launch, verify_thread
@@ -301,7 +307,7 @@ COMPARE_FILE_LIMIT = 300
 REVIEW_COMMITS_READ = 3
 SHA = re.compile(r"\A[0-9a-f]{40}\Z")
 UPDATED_AT = re.compile(r"\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z")
-LOOP_ACTIONS = {"chief": ("show", "set", "digest", "migrate", "reconcile", "backfill", "close", "check", "align", "title", "ci", "asks"),
+LOOP_ACTIONS = {"chief": ("show", "set", "digest", "migrate", "reconcile", "backfill", "close", "check", "align", "title", "ci", "asks", "story"),
                 "project": ("show", "set", "migrate", "unit", "reconcile", "ready", "land", "backfill", "close", "check", "title", "thread")}
 ROLE_COMMANDS = {
     "project": {"launch", "merge", "status", "andon", "incidents", "issues", "loop", "news", "session", "item", "pickup", "host", "packet", "gateway", "batch"},
@@ -959,6 +965,12 @@ class Kit:
             except Refused:
                 pushed = None
         return classify_ci(runs, statuses, quotes, pushed, self.now())
+
+    def loop_story(self, caller: Bot, told: set[str]) -> dict:
+        repos = {name: str(bot.repo) for name, bot in self.policy().projects().items()}
+        gh = {project: Gh(self.home, caller.name, repo, self.run) for project, repo in repos.items()}
+        bots = [(bot.name, str(bot.project)) for bot in self.policy().projects().values() if bot.project not in self.hidden_projects()]
+        return owner_story(self.home, bots, told, self.now(), lambda project, job: gh[project].job_log(job, LOG_READ_BYTES, LOG_READ_SECONDS))
 
     def ci_causes(self, caller: Bot) -> dict:
         causes: dict[tuple[str, str], dict] = {}
@@ -1660,23 +1672,43 @@ class Kit:
         return find
 
     def news(self, bot: Bot) -> dict:
-        try:
-            rows = (self.home / "briefs" / bot.name / "units.tsv").read_text().splitlines()
-        except OSError:
-            rows = []
-        numbers: dict[int, str] = {}
-        for row in rows:
-            cells = [cell.strip() for cell in row.split("\t")]
-            if len(cells) > 9 and cells[9] == "chief" and UNIT_ID.match(cells[0]) and cells[3].lstrip("#").isdecimal():
-                numbers[int(cells[3].lstrip("#"))] = cells[0]
+        cards = self.review_cards(bot)
+        followed = self.followed(bot, cards)
         gh = Gh(self.home, bot.name, str(bot.repo), self.run)
-        tracked = []
-        for number, unit in sorted(numbers.items()):
-            detail = gh.pull(number)
-            state = "merged" if detail.get("merged_at") else "closed" if detail.get("state") == "closed" else "open"
-            tracked.append({"unit": unit, "number": number, "state": state})
+        details: dict[int, dict] = {}
+        for item in followed:
+            try:
+                details[item.number] = gh.pull(item.number)
+            except Refused:
+                continue
+        items = [item for item in followed if item.number in details]
+        tracked = [{"unit": item.unit, "number": item.number, "state": state_of(details[item.number])} for item in items if item.origin == "chief"]
         chief = next((b.name for b in self.policy().bots.values() if b.role == "chief"), None)
-        return {"chief": chief, "tracked": tracked, "asks": owner_asks(self.review_cards(bot), {str(bot.project): str(bot.repo)}, bot.name)}
+        asks = owner_asks(cards, {str(bot.project): str(bot.repo)}, bot.name)
+        return {"chief": chief, "tracked": tracked, "asks": asks, "story": self.story_rows(bot, gh, items, details, cards, asks)}
+
+    def followed(self, bot: Bot, cards: list[Card]) -> list[Followed]:
+        def unit_ok(unit: str) -> bool:
+            return UNIT_ID.match(unit) is not None
+
+        if cutover(self.home):
+            return followed_cards(cards, str(bot.project), self.now(), unit_ok)
+        try:
+            rows = read_units(self.home / "briefs" / bot.name / "orchestrate" / str(bot.project) / "units.tsv")
+        except LoopError:
+            rows = None
+        return followed_units(rows, unit_ok)
+
+    def story_rows(self, bot: Bot, gh: Gh, items: list[Followed], details: dict[int, dict], cards: list[Card], asks: list[dict]) -> list[dict]:
+        if bot.project in self.hidden_projects() or not any(item.origin in TOLD_ORIGINS for item in items):
+            return []
+        try:
+            login = self.acting_login(bot)
+        except Refused:
+            return []
+        reader = StoryReader(gh, str(bot.project), bot.name, self.now(), login, {c.key: c for c in cards if c.key}, frozenset(str(row["unit"]) for row in asks),
+                             lambda head, runs, statuses: self.ci_state(gh, head, runs, statuses), SessionReports(self.home, bot.name, self.now))
+        return read_story(reader, items, details)
 
     def hidden_projects(self) -> frozenset[str]:
         try:
@@ -4057,9 +4089,10 @@ def parser() -> argparse.ArgumentParser:
     cmd.add_argument("--who")
     cmd = sub.add_parser("loop")
     cmd.add_argument("action", nargs="?", default="show",
-                     choices=["show", "set", "digest", "migrate", "unit", "reconcile", "ready", "land", "backfill", "close", "check", "align", "title", "ci", "asks", "thread"])
+                     choices=["show", "set", "digest", "migrate", "unit", "reconcile", "ready", "land", "backfill", "close", "check", "align", "title", "ci", "asks", "story", "thread"])
     cmd.add_argument("id", nargs="?", type=part_or_unit)
     cmd.add_argument("--thread", help="loop thread: the T3 Code threadId, recorded on the unit card")
+    cmd.add_argument("--told-stdin", action="store_true", help='loop story: read {"told": [...keys]} on stdin, the keys the chief gate already handed on')
     cmd.add_argument("--dry-run", action="store_true", help="loop migrate, backfill, close: print what would change; writes nothing")
     cmd.add_argument("--apply", action="store_true", help="loop migrate: create the cards, then the cutover marker; loop backfill: rewrite the card bodies")
     cmd.add_argument("--part", type=int, help="loop unit: the part this unit serves")
@@ -4226,6 +4259,14 @@ def run_command(args: argparse.Namespace, kit: Kit, who: str, stdin: IO[bytes]) 
     if args.command == "loop":
         if caller is None or caller.role not in LOOP_ACTIONS:
             raise Refused("loop runs in the chief of staff's or a project bot's chat or job")
+        if args.told_stdin and args.action != "story":
+            raise Refused("--told-stdin belongs to loop story")
+        if args.action == "story":
+            if "story" not in LOOP_ACTIONS[caller.role]:
+                raise Refused(f"loop story is not one of {caller.name}'s actions ({', '.join(LOOP_ACTIONS[caller.role])})")
+            if args.id is not None or args.state or args.pr or args.waits_on or args.reported or args.evidence or args.part is not None or args.dry_run or args.apply or args.all:
+                raise Refused("loop story takes no arguments except --told-stdin")
+            return kit.loop_story(caller, parse_told(stdin.read(MAX_TOLD_READ)) if args.told_stdin else set())
         return kit.loop(caller, args.action, args.id, args.state, args.pr, args.waits_on, args.reported, args.all, args.evidence, args.dry_run, args.apply, args.part,
                         args.reason, args.close_as, args.title, args.text, args.refs, args.thread)
     if args.command == "handoff":
