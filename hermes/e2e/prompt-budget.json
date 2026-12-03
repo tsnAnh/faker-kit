@@ -7,5 +7,9 @@
     "CI": 305,
     "faker-mode rule": 105,
     "coding rule": 140
+  },
+  "dispatch_skill": {
+    "core_bytes": 27000,
+    "babysit_wake_bytes": 29000
   }
 }

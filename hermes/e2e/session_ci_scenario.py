@@ -3,9 +3,9 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Callable
-from pathlib import Path
 from typing import TYPE_CHECKING
 
+import dispatch_skill
 from ci_classification_scenario import PAYMENTS
 from kanban_scenario import BOT, CHIEF, PROJECT, Board, ledger
 from session_summary_scenario import claude_calls, writes
@@ -15,7 +15,6 @@ if TYPE_CHECKING:
 
 SESSION = "session_01E2Eabc"
 FOOTER = "---- faker-kit machine fields (read by the kit, do not edit) ----"
-DISPATCH_SKILL = Path(__file__).resolve().parent.parent / "skills" / "dispatch" / "SKILL.md"
 WORDING = "for a failure the code caused, the kit steers the owning session once per head from the gate with no model turn"
 FIXWORDING = "no unit card owns it"
 POSTED = "2026-10-01T01:00:00Z"
@@ -308,6 +307,8 @@ def ci_scenario(run: Run, check_run: Callable[..., dict], workflow_run: Callable
     marked = json.loads(ready[1]).get("marked", []) if ready[0] == 0 else []
     run.step("session ci: a finished unit's green draft pull request is marked ready by loop ready with nobody asking, the call the gate makes every tick before session ci",
              [r["pr"] for r in marked] == [70] and run.gh_now()["ready_calls"][-1:] == [70], ready[1].strip()[-700:])
-    skill = DISPATCH_SKILL.read_text()
+    skill = dispatch_skill.all_text()
+    problems = dispatch_skill.reference("pr-problems.md")
     run.step("the dispatch skill says once that the kit reads checks after the conflict state, steers once per head, tells the bot to replace once, and names the gate's line",
-             skill.count(WORDING) == 1 and "`faker-kit session ci:`" in skill and skill.count(FIXWORDING) == 1, f"{skill.count(WORDING)} occurrence(s)")
+             skill.count(WORDING) == 1 and WORDING in problems and "`faker-kit session ci:`" in problems
+             and skill.count(FIXWORDING) == 1 and FIXWORDING in problems, f"{skill.count(WORDING)} occurrence(s)")

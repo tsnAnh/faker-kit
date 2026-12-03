@@ -147,6 +147,16 @@ class Gates:
         return done.returncode == 0 and wakes(done.stdout) and first.startswith("The ") and first.endswith(f" gate woke this tick because {reason}.")
 
     @staticmethod
+    def pull_lines(done: subprocess.CompletedProcess[str]) -> list[str]:
+        rows = done.stdout.splitlines()
+        return rows[rows.index("faker-kit status:") + 1:]
+
+    @staticmethod
+    def reads(done: subprocess.CompletedProcess[str]) -> list[str]:
+        line = next((row for row in done.stdout.splitlines() if row.startswith("Read first: ")), "")
+        return re.findall(r"references/[a-z0-9-]+\.md", line)
+
+    @staticmethod
     def silent(done: subprocess.CompletedProcess[str]) -> bool:
         return done.returncode == 0 and done.stdout == QUIET + "\n" and not wakes(done.stdout)
 
@@ -203,7 +213,7 @@ class Gates:
         first = self.tick(BABYSIT)
         stored = self.state(BABYSIT) if self.states[BABYSIT].is_file() else {}
         step("the babysit gate runs the installed faker-kit issues and status: with pull requests open its first tick wakes the agent with the real lines and records their fingerprint",
-             self.woke(first, NOT_RECORDED) and first.stdout.splitlines()[1:3] == ["faker-kit issues:", issues_json([])] and first.stdout.splitlines()[4].startswith("#")
+             self.woke(first, NOT_RECORDED) and first.stdout.splitlines()[1:3] == ["faker-kit issues:", issues_json([])] and self.pull_lines(first)[0].startswith("#")
              and " | updated 20" in first.stdout and " | head " in first.stdout and bool(FINGERPRINT.match(str(stored.get("fingerprint")))), self.say(first))
         lists = self.hermes_lists()
         again = self.tick(BABYSIT)
@@ -216,7 +226,7 @@ class Gates:
 
         update(mark(updated_at="2026-11-10T09:30:00Z"))
         commented = self.tick(BABYSIT)
-        healthy = not first.stdout.splitlines()[4].split(" | ")[-1].startswith("blocked:")
+        healthy = not self.pull_lines(first)[0].split(" | ")[-1].startswith("blocked:")
         step("a comment or review on an open pull request moves only its updated time in the real status: a healthy line stays quiet, a blocked one wakes the gate with the new time",
              self.silent(commented) if healthy else self.woke(commented, CHANGED) and "updated 2026-11-10T09:30:00Z" in commented.stdout, self.say(commented))
         update(mark(mergeable=False))
@@ -650,6 +660,9 @@ class Gates:
         again = self.tick(BABYSIT)
         step("land gate: an owner line from loop land wakes the agent with exactly that line, once for the pull request and head, and the next tick is quiet",
              wakes(loud.stdout) and loud.stdout.splitlines().count(line) == 1 and self.silent(again), self.say(loud))
+        step("land gate: the wake names the skill reference to read first, right after the issues listing",
+             self.reads(loud) == ["references/merge.md"]
+             and loud.stdout.splitlines()[3].startswith("Read first:"), self.say(loud))
         self.program("loop-land", json.dumps({**LAND_QUIET, "open": [f"5:{'f' * 40}"], "lines": [{"key": f"5:{'f' * 40}:owner", "line": line.replace("#5", "#5 again")}]}))
         newer = self.tick(BABYSIT)
         step("land gate: a new head of the same pull request is a new line and wakes the agent again", wakes(newer.stdout) and "#5 again" in newer.stdout, self.say(newer))
@@ -686,6 +699,9 @@ class Gates:
         step("pickup gate: with pickup on, one line per free-slot candidate wakes the agent once, naming the unit and the card; the same candidates on the next tick are quiet (no cost loop)",
              wakes(loud.stdout) and lines == ["Ready card to pick up: fix-search (card t_41)", "Ready card to pick up: add-shortcut (card t_42)"]
              and self.woke(loud, "faker-kit pickup: 2 ready unit card(s) to pick up") and self.silent(again), self.say(loud))
+        step("pickup gate: the wake names the skill reference to read first, right after the issues listing",
+             self.reads(loud) == ["references/launch-a-unit.md"]
+             and loud.stdout.splitlines()[3].startswith("Read first:"), self.say(loud))
         report([{"unit": "fix-search", "card": "t_41"}, {"unit": "later-card", "card": "t_43"}])
         added = self.tick(BABYSIT)
         picked = [r for r in added.stdout.splitlines() if r.startswith("Ready card to pick up:")]
@@ -730,6 +746,9 @@ class Gates:
         again = self.tick(BABYSIT)
         step("conflict gate: a pull request still conflicting after its follow-up wakes the agent with one line, printed once per head",
              self.woke(loud, f"faker-kit session conflicts: {row['line']}") and lines == [f"faker-kit session conflicts: {row['line']}"] and self.silent(again), self.say(loud))
+        step("conflict gate: the wake names the skill reference to read first, right after the issues listing",
+             self.reads(loud) == ["references/pr-problems.md"]
+             and loud.stdout.splitlines()[3].startswith("Read first:"), self.say(loud))
         self.program("session-conflicts", json.dumps({"dry_run": False, "open": [f"8:{'f' * 40}"], "conflicts": [steered]}))
         self.tick(BABYSIT)
         self.program("session-conflicts", json.dumps({"dry_run": False, "open": [f"7:{head}"], "conflicts": [row]}))
@@ -771,6 +790,7 @@ class Gates:
         step("red CI gate: an owner line, a T3 steer and a replace instruction wake the agent once each per head with the gate's own line, and the next tick prints nothing",
              self.woke(loud, f"faker-kit session ci: {owner_row['line']}") and lines == [f"faker-kit session ci: {row['line']}" for row in (owner_row, t3_row, replace_row)]
              and self.silent(again), self.say(loud))
+        step("red CI gate: the wake names the pull request problems reference to read first", self.reads(loud) == ["references/pr-problems.md"], self.say(loud))
         self.program("session-ci", "", 1, "boom")
         broken = self.tick(BABYSIT)
         step("red CI gate: an action that cannot run prints one line and the rest of the tick still ran",
@@ -951,6 +971,8 @@ class Gates:
         step("a listed issue wakes the agent with it even with no pull request open, and stores the wake time",
              self.woke(listed, ISSUES_REASON) and listed.stdout.splitlines()[2] == issues_json([LABELED])
              and abs(self.state(BABYSIT)["woke_at"] - time.time()) < MARGIN, self.say(listed))
+        step("a listed issue makes the wake name the bug reports reference to read first, a notice wake names none",
+             self.reads(listed) == ["references/bug-reports.md"] and listed.stdout.splitlines()[3].startswith("Read first:"), self.say(listed))
         self.serve([NO_PULLS, NOTICE])
         notice = self.tick(BABYSIT)
         step("a faker-kit notice wakes the agent even with no pull request open", self.woke(notice, NOTICE_REASON) and NOTICE in notice.stdout.splitlines(), self.say(notice))
@@ -980,6 +1002,7 @@ class Gates:
         opening = tick_with([], [NO_PULLS])
         step("a tick with no pull request open and no flagged unit stays quiet and stores an empty stuck list", self.silent(opening) and self.state(BABYSIT)["stuck"] == [], self.say(opening))
         woke = tick_with([finding()], [NO_PULLS])
+        step("a stuck unit's wake names the session health reference to read first", self.reads(woke) == ["references/session-health.md"], self.say(woke))
         step("a unit loop check flags as no_push wakes the agent once with loop check's own line, and the gate records unit, session, class and day",
              self.woke(woke, STUCK_REASON) and woke.stdout.splitlines()[-1] == line_of(finding()) and woke.stdout.count("no_push:") == 1
              and self.state(BABYSIT)["stuck"] == [f"csv-export|{session}|no_push|{day}"] and self.calls()[-1] == "loop check", self.say(woke))
