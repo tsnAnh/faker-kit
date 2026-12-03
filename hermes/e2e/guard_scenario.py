@@ -442,15 +442,11 @@ def chief_work(host: Host) -> None:
         "In a turn another bot's message started, every line is for that bot: progress lines too, and nothing addressed to the owner. "
         "Only a `clarify` question for the owner is in the owner's language."
     )
-    copies = {name: (HERMES / name).read_text() for name in ("profiles/OPERATING.md", "skills/dispatch/SKILL.md", "skills/bootstrap/SKILL.md", "skills/chief/SKILL.md")}
-    drifted = {**copies, "skills/chief/SKILL.md": copies["skills/chief/SKILL.md"].replace("no emoji", "no emojis")}
-
-    def carriers(texts: dict[str, str]) -> list[str]:
-        return [name for name, text in texts.items() if rule not in text]
-
-    host.step("guard: the bot-to-bot terse rule is in the bot-origin reminder and verbatim in the guide and three skills; an altered copy fails; no owner reminder",
-              rule in ack_text and rule in from_chief["context"] and not carriers(copies) and carriers(drifted) == ["skills/chief/SKILL.md"] and owner is None,
-              f"missing={carriers(copies)} altered copy flags={carriers(drifted)}")
+    guide = (HERMES / "profiles" / "OPERATING.md").read_text()
+    skills = {path.relative_to(HERMES).as_posix(): path.read_text() for path in (HERMES / "skills").rglob("*.md")}
+    carriers = sorted(name for name, text in skills.items() if rule in text)
+    host.step("guard: the bot-to-bot terse rule is in the bot-origin reminder and once in the shared guide, no skill carries a copy, and an owner message gets no reminder",
+              rule in ack_text and rule in from_chief["context"] and guide.count(rule) == 1 and not carriers and owner is None, f"skill copies={carriers}")
     wrong = []
     for profile in ("meo-beo", "chanh-van", "ong-xay"):
         target = "ong-xay" if profile == "meo-beo" else "@meo-beo"

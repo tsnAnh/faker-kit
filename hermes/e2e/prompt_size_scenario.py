@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import chief_skill
 import dispatch_skill
 from t3code_scenario import GOOD, claude_calls, dispatch, records, remove_dispatch
 
@@ -13,6 +14,7 @@ if TYPE_CHECKING:
     from run_dispatch_e2e import Run
 
 HERE = Path(__file__).resolve().parent
+HERMES_DIR = HERE.parent
 BUDGET = json.loads((HERE / "prompt-budget.json").read_text())
 LONG_BRIEF = (HERE / "fixtures" / "bot-brief.md").read_text().strip()
 TEMPLATE = (HERE.parent / "templates" / "fix-issue-brief.md").read_text()
@@ -133,6 +135,21 @@ def skill_steps(run: Run) -> None:
     run.step("prompt size: the dispatch SKILL.md every wake loads stays within its byte budget, and with the babysit prompt within the wake budget",
              len(core.encode()) <= budget["core_bytes"] and wake <= budget["babysit_wake_bytes"],
              f"core {len(core.encode())}/{budget['core_bytes']}, wake {wake}/{budget['babysit_wake_bytes']}")
+    chief_core = chief_skill.core()
+    chief_budget = BUDGET["chief_skill"]
+    chief_jobs = (HERMES_DIR / "cron" / "chief-jobs.md").read_text()
+    chief_prompts = {name: re.search(rf"^## {name}\n(?:.*\n)*?Prompt: `(.*)`$", chief_jobs, re.M).group(1) for name in ("faker-kit-loop", "faker-kit-digest")}
+    chief_wake = {name: len(chief_core.encode()) + len(prompt.encode()) for name, prompt in chief_prompts.items()}
+    operating = len((HERMES_DIR / "profiles" / "OPERATING.md").read_bytes())
+    run.step("prompt size: the chief skill every loop and chat turn loads, with the loop or digest prompt, and the guide every bot carries stay within their byte budgets",
+             len(chief_core.encode()) <= chief_budget["core_bytes"] and chief_wake["faker-kit-loop"] <= chief_budget["loop_wake_bytes"]
+             and chief_wake["faker-kit-digest"] <= chief_budget["digest_wake_bytes"] and operating <= BUDGET["operating_bytes"],
+             f"core {len(chief_core.encode())}/{chief_budget['core_bytes']}, loop wake {chief_wake['faker-kit-loop']}/{chief_budget['loop_wake_bytes']}, "
+             f"digest wake {chief_wake['faker-kit-digest']}/{chief_budget['digest_wake_bytes']}, guide {operating}/{BUDGET['operating_bytes']}")
+    chief_named = set(re.findall(r"references/([a-z0-9-]+\.md)", chief_core))
+    chief_present = set(chief_skill.reference_names())
+    run.step("prompt size: every chief reference file is named in the chief skill, and the skill names no reference that does not exist",
+             chief_present == chief_named, f"files {sorted(chief_present)}, named {sorted(chief_named)}")
     rows = dict(re.findall(r"^\| `references/([a-z0-9-]+\.md)` \| (.+) \|$", core, re.M))
     named = set(re.findall(r"(?<!faker-mode's `)references/([a-z0-9-]+\.md)", core))
     present = set(dispatch_skill.reference_names())

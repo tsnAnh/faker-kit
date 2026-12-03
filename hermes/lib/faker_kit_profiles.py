@@ -34,6 +34,7 @@ ROLE_SKILL = {"project": "dispatch", "bootstrap": "bootstrap", "chief": "chief"}
 LAUNCHING_ROLES = frozenset({"project"})
 CODING_RULE_ROLES = frozenset({"project", "chief"})
 HANDOFF_SECTION = re.compile(r"### Handing work to cloud sessions\n.*?\n\n(?=### )", re.S)
+ROLE_LINE_SENTENCES = 2
 SUBSCRIPTION_PLUGIN = "claude-subscription-directsdk"
 SUBSCRIPTION_DEFAULT_MODEL = "sonnet"
 PLUGIN_CLAUDE_DIR_ENV = "CLAUDE_SUBSCRIPTION_DIRECTSDK_CONFIG_DIR"
@@ -161,6 +162,7 @@ class Profiles:
         elif model:
             config_set(self.root, bot, ("model", "default"), model)
         self.write_soul(home, role)
+        self.describe(bot, home, role)
         plugin = home / "plugins" / PLUGIN
         shutil.rmtree(plugin, ignore_errors=True)
         shutil.copytree(self.pkg / "plugin" / PLUGIN, plugin, ignore=shutil.ignore_patterns("__pycache__"))
@@ -179,6 +181,18 @@ class Profiles:
         if current is not None:
             shutil.copy2(home / "SOUL.md", home / "SOUL.md.bak")
         (home / "SOUL.md").write_text(soul)
+
+    def role_line(self, role: str) -> str:
+        first = (self.pkg / "profiles" / role / "SOUL.md").read_text().split("\n\n", 1)[0]
+        return " ".join(re.split(r"(?<=\.)\s+", " ".join(first.split()))[:ROLE_LINE_SENTENCES])
+
+    def describe(self, bot: str, home: Path, role: str) -> None:
+        try:
+            if str(mapping(home / "profile.yaml").get("description") or "").strip():
+                return
+            hermes("-p", "default", "profile", "describe", bot, "--text", self.role_line(role))
+        except InstallError as err:
+            sys.stderr.write(f"notice: {bot}: this Hermes could not set the profile description, so the roster lists it without one: {self.reason(err.detail)}\n")
 
     def reapply(self, bot: str, role: str) -> None:
         home = self.home(bot)
