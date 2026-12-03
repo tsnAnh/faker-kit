@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import dispatch_skill
 from kanban_scenario import CHIEF, FOOTER, PROJECT, Board, json_of, readable
 from kanban_text_scenario import para
 
@@ -176,7 +177,7 @@ def requirements_packet_rules_scenario(run: Run) -> None:
     faker_kit_packet = importlib.import_module("faker_kit_packet")
     root = Path(__file__).resolve().parents[2]
     chief = (root / "hermes" / "skills" / "chief" / "SKILL.md").read_text()
-    dispatch = (root / "hermes" / "skills" / "dispatch" / "SKILL.md").read_text()
+    dispatch = dispatch_skill.reference("other-bots.md")
     page = (root / "docs" / "reference" / "requirements-packet.md").read_text()
     chief_rules = (
         "hand the part out with `--packet`",

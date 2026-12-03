@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import dispatch_skill
 from t3code_scenario import GOOD, claude_calls, dispatch, records, remove_dispatch
 
 if TYPE_CHECKING:
@@ -102,7 +103,32 @@ def notice_steps(run: Run) -> None:
     run.step("prompt size: a short brief prints no notice in --check or in launch", "notice" not in quiet and code_short == 0 and "notice" not in json.loads(out_short), str(quiet.get("notice")))
 
 
+def skill_steps(run: Run) -> None:
+    core = dispatch_skill.core()
+    budget = BUDGET["dispatch_skill"]
+    jobs = (HERE.parent / "cron" / "project-jobs.md").read_text()
+    prompt = re.search(r"^## faker-kit-babysit\n(?:.*\n)*?Prompt: `(.*)`$", jobs, re.M).group(1)
+    wake = len(core.encode()) + len(prompt.encode())
+    run.step("prompt size: the dispatch SKILL.md every wake loads stays within its byte budget, and with the babysit prompt within the wake budget",
+             len(core.encode()) <= budget["core_bytes"] and wake <= budget["babysit_wake_bytes"],
+             f"core {len(core.encode())}/{budget['core_bytes']}, wake {wake}/{budget['babysit_wake_bytes']}")
+    rows = dict(re.findall(r"^\| `references/([a-z0-9-]+\.md)` \| (.+) \|$", core, re.M))
+    named = set(re.findall(r"(?<!faker-mode's `)references/([a-z0-9-]+\.md)", core))
+    present = set(dispatch_skill.reference_names())
+    run.step("prompt size: every reference file is named in the dispatch skill's reading table with a condition, and the skill names no reference that does not exist",
+             present == set(rows) and named <= present and all(len(condition) > 40 for condition in rows.values()),
+             f"files {sorted(present)}, rows {sorted(rows)}, named {sorted(named - present)}")
+    gate = (HERE.parent / "cron" / "scripts" / "faker-kit-babysit-gate.py").read_text()
+    pointed = set(re.findall(r'"([a-z0-9-]+\.md)"', gate))
+    run.step("prompt size: every file the babysit gate tells the bot to read first exists in the dispatch skill's references",
+             bool(pointed) and pointed <= present, f"gate names {sorted(pointed - present)} missing")
+    skill_folder = {path.name for path in dispatch_skill.SKILL_DIR.iterdir()}
+    run.step("prompt size: the dispatch skill folder holds only SKILL.md and references, so the profile's skill link carries every file the skill names",
+             skill_folder == {"SKILL.md", "references"}, ", ".join(sorted(skill_folder)))
+
+
 def prompt_size_scenario(run: Run) -> None:
+    skill_steps(run)
     for backend in ("claude", "t3code"):
         backend_steps(run, backend)
     notice_steps(run)

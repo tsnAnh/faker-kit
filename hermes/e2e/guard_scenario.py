@@ -482,6 +482,12 @@ def skill_reminders(host: Host) -> None:
     host.step("guard: a chat is told once to reload its skill and again when the skill changes",
               first is not None and "Load the dispatch skill again now" in first["context"] and again is None and changed is not None and "the new text wins" in changed["context"]
               and quiet is None and both is not None and "not a request from the owner" in both["context"] and "Load the dispatch skill again now" in both["context"], "")
+    reference = dispatch.parent / "references" / "merge.md"
+    reference.write_text(reference.read_text() + "\nchanged again\n")
+    reference_changed = host.message("Merge #19", session=chat, turn="t5")
+    reference_again = host.message("Merge #19", session=chat, turn="t6")
+    host.step("guard: a chat is told again to reload its skill when only a reference file of the skill changed, and only once",
+              reference_changed is not None and "the new text wins" in reference_changed["context"] and reference_again is None, "")
     go = host.message(WORK, session=host.sid())
     host.step("guard: a go-ahead keeps its context when the reminder joins it",
               go is not None and "load the dispatch skill again and follow its Messages" in go["context"] and "the new text wins" in go["context"], "")

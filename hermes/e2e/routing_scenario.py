@@ -6,6 +6,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import TYPE_CHECKING
 
+import dispatch_skill
 from t3code_scenario import DEFAULT_SELECTION, GOOD, LAUNCH, MAPPED_PROJECT, NO_PROJECT, SHOP_PROJECT, claude_calls, dispatch, records, remove_dispatch
 
 if TYPE_CHECKING:
@@ -137,7 +138,7 @@ def routing_scenario(run: Run, routing: ModuleType) -> None:
                         and shown.get("routing") == real.get("routing") and code2 == 0 and (claude_calls(run), len(records(run, "meo-beo"))) != before)
     run.step("needs-mac-test routing: launch --check shows the same backend and reason as the real launch and starts and writes nothing", all(checks.values()), json.dumps(checks))
 
-    texts = {path: path.read_text() for path in (HERMES / "skills" / "dispatch" / "SKILL.md", HERMES.parent / "docs" / "how-to" / "dispatch-with-hermes.md")}
+    texts = {path: path.read_text() for path in (dispatch_skill.REFERENCES / "launch-a-unit.md", HERMES.parent / "docs" / "how-to" / "dispatch-with-hermes.md")}
     sources = sorted(str(path.relative_to(HERMES)) for path in HERMES.rglob("*.py") if "e2e" not in path.parts and "vendor" not in path.parts and routing.MAC_TEST_YES in path.read_text())
     run.step("needs-mac-test routing: the two lists of what needs a Mac test live in one constant that the refusal text, the dispatch skill and the dispatch page all print",
              sources == ["lib/faker_kit_routing.py"] and all(routing.MAC_TEST_RULE in text for text in texts.values()), ", ".join(sources))

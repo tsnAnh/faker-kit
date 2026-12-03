@@ -1,4 +1,5 @@
 import json
+import re
 import subprocess
 import time
 
@@ -9,6 +10,14 @@ KIT_OWNED = True
 JOB = "faker-kit-babysit"
 BOARD_UNREAD = "board-unread"
 CI_LAUNCHES = ("launch-main-fix", "launch-fix", "replace")
+SKILL_REFERENCES = (
+    (re.compile(r"faker-kit (session conflicts|item scan|session ci):|.*\b(CI billing blocked|CI never started|CI queued over threshold|CI running over limit)\b"), "pr-problems.md"),
+    (re.compile(r"faker-kit loop land:|Merge request:"), "merge.md"),
+    (re.compile(r"Ready card to pick up:|faker-kit pickup:|faker-kit loop reconcile: unit .* was blocked"), "launch-a-unit.md"),
+    (re.compile(r"faker-kit session:|faker-kit loop check: .*\bunit \S+: (" + "|".join(gate.LIVENESS_CLASSES) + "):"), "session-health.md"),
+)
+REASON_PREFIX = "The babysit gate woke this tick because "
+READ_FIRST = "Read first: {} (files of the dispatch skill, loaded with skill_view and a file_path)"
 
 
 def listed_issues() -> list[object]:
@@ -220,6 +229,14 @@ def pickup_lines() -> dict[str, str]:
             if isinstance(row, dict) and isinstance(row.get("unit"), str) and isinstance(row.get("card"), str)}
 
 
+def references_to_read(lines: list[str], issues: list[object]) -> list[str]:
+    found = {"bug-reports.md"} if issues else set()
+    for line in lines:
+        text = line.removeprefix(REASON_PREFIX)
+        found.update(name for pattern, name in SKILL_REFERENCES if pattern.match(text))
+    return sorted(found)
+
+
 def settle_in_silence() -> None:
     requests = request_notices()
     settled, _, _ = settle_cards()
@@ -307,11 +324,7 @@ def main() -> None:
     if wake is None:
         gate.quiet()
         return
-    gate.say(
-        f"The babysit gate woke this tick because {wake.reason}.",
-        "faker-kit issues:",
-        json.dumps({"issues": issues}, sort_keys=True),
-        "faker-kit status:",
+    body = [
         *wake.lines,
         *([cards] if cards else []),
         *sorted(held),
@@ -326,6 +339,16 @@ def main() -> None:
         *fresh_picks,
         *([wake.summary] if wake.summary else []),
         *wake.stuck,
+    ]
+    reason = f"{REASON_PREFIX}{wake.reason}."
+    reads = references_to_read([reason, *body], issues)
+    gate.say(
+        reason,
+        "faker-kit issues:",
+        json.dumps({"issues": issues}, sort_keys=True),
+        *([READ_FIRST.format(", ".join(f"references/{name}" for name in reads))] if reads else []),
+        "faker-kit status:",
+        *body,
     )
 
 

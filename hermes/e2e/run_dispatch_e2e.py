@@ -34,6 +34,7 @@ import card_prefix_scenario
 import card_refs_scenario
 import checkout_lock_scenario
 import ci_classification_scenario
+import dispatch_skill
 import gate_scenario
 import guard_scenario
 import import_scenario
@@ -1243,7 +1244,7 @@ def launch_scenario(run: Run) -> None:
              code == 0 and seen_ci.count(ci_rule.CI_RULE) == 1 and seen_ci.count(ci_phrase) == 1 and seen_ci.count("Closing summary rule:") == 1 and seen_ci.count("Stop rule:") == 1, err.strip())
     owners = sorted(str(path.relative_to(HERMES.parent)) for path in HERMES.rglob("*") if path.is_file() and path.suffix in (".py", ".md", ".yaml", ".json", ".sh")
                     and "e2e" not in path.parts and "vendor" not in path.parts and ci_phrase in path.read_text(errors="ignore"))
-    dispatch_text = (HERMES / "skills" / "dispatch" / "SKILL.md").read_text()
+    dispatch_text = dispatch_skill.all_text()
     run.step("the CI sentence is defined once in the rule file, in no second footer or template, and the dispatch skill carries its one bullet once",
              owners == ["hermes/lib/faker_kit_ci_rule.py"] and dispatch_text.count("`launch` appends the CI rule to every brief") == 1
              and not any(phrase in text for text in (prompt_rule.ANDON_FOOTER, prompt_rule.SUMMARY_FOOTER, prompt_rule.FAKER_FOOTER, coding_rule.SESSION_CODING_FOOTER)
@@ -1289,7 +1290,7 @@ def launch_scenario(run: Run) -> None:
              seen_rule.count(sentence) == 1 and seen_rule.count("list it under Open questions") == 1 and seen_rule.endswith(prompt_rule.FAKER_FOOTER + coding_rule.SESSION_CODING_FOOTER)
              and sentence in prompt_rule.SUMMARY_RULE, seen_rule[-300:].replace("\n", " "))
     operating = (HERMES / "profiles" / "OPERATING.md").read_text()
-    dispatch = (HERMES / "skills" / "dispatch" / "SKILL.md").read_text()
+    dispatch = dispatch_skill.reference("launch-a-unit.md")
     run.step("the guide and the dispatch skill carry the faker-mode launch rule",
              "loads the faker-mode skill when it takes a unit" in operating and "never writes a brief that asks for documentation or code comments" in operating
              and "`launch` appends the faker-mode rule" in dispatch, "")
@@ -1317,7 +1318,7 @@ def launch_scenario(run: Run) -> None:
     rule = ("add one line naming the owner decision the work rests on (an owner answer, a chief-relayed owner answer, a gate the owner settled) only when it rests on one; "
             "when there is none, write nothing, never a line that says `none`")
     run.step("no shipped text tells a bot to state the owner answers or none, and the dispatch skill carries the rule that the line appears only when the work rests on an owner decision",
-             len(shipped) > 20 and not flagged and rule in dispatch, ", ".join(flagged))
+             len(shipped) > 20 and not flagged and rule in dispatch_skill.core(), ", ".join(flagged))
     sessions_only_for_changes(run)
 
 
@@ -1402,17 +1403,19 @@ def sessions_only_for_changes(run: Run) -> None:
     run.step("every brief text shipped in hermes/templates and hermes/skills with an OWNER DECISIONS line, except the triage brief, carries NEEDS-MAC-TEST: no <reason>",
              not unrouted, ", ".join(unrouted))
     marker = "Cloud sessions are for repository changes only"
-    dispatch_skill = (HERMES / "skills" / "dispatch" / "SKILL.md").read_text()
+    dispatch_text = dispatch_skill.all_text()
     chief_skill = (HERMES / "skills" / "chief" / "SKILL.md").read_text()
     docs = [*(HERMES.parent / "docs").rglob("*.md"), HERMES.parent / "AGENTS.md"]
     elsewhere = sorted(str(path.relative_to(HERMES.parent)) for path in [*HERMES.rglob("*"), *docs]
-                       if path.is_file() and path.suffix in {".md", ".py", ".sh", ".yaml", ".yml", ".json", ".txt"} and path.name != "SKILL.md" and "e2e" not in path.parts
+                       if path.is_file() and path.suffix in {".md", ".py", ".sh", ".yaml", ".yml", ".json", ".txt"} and path.name != "SKILL.md"
+                       and not path.is_relative_to(dispatch_skill.SKILL_DIR) and "e2e" not in path.parts
                        and "vendor" not in path.parts and "__pycache__" not in path.parts and marker in path.read_text(errors="replace"))
     others_with = sorted(str(path.relative_to(HERMES.parent)) for path in (HERMES / "skills").rglob("SKILL.md")
                          if path.parent.name not in {"dispatch", "chief"} and marker in path.read_text())
     run.step("the sentence that cloud sessions are for repository changes only appears once in the dispatch skill and once in the chief skill, and in no other shipped text",
-             dispatch_skill.count(marker) == 1 and chief_skill.count(marker) == 1 and not elsewhere and not others_with
-             and "a session may still research what it needs to implement it" in dispatch_skill and faker_kit.NOT_A_CHANGE.count(marker) == 0, ", ".join(elsewhere + others_with))
+             dispatch_text.count(marker) == 1 and marker in dispatch_skill.reference("launch-a-unit.md") and chief_skill.count(marker) == 1 and not elsewhere
+             and not others_with and "a session may still research what it needs to implement it" in dispatch_skill.reference("launch-a-unit.md")
+             and faker_kit.NOT_A_CHANGE.count(marker) == 0, ", ".join(elsewhere + others_with))
     operating = (HERMES / "profiles" / "OPERATING.md").read_text()
     run.step("the guide lists the CHANGES and NEEDS-MAC-TEST lines as brief fields and does not repeat the sentence",
              "a `CHANGES: repository: <the change>` line" in operating and "a `NEEDS-MAC-TEST: yes|no <reason>` line" in operating and marker not in operating, "")
@@ -1573,9 +1576,9 @@ def merge_scenario(run: Run) -> None:
     line = ready_line()
     run.step("status shows ready to merge for green CI with no review, no Risk line, and no security status at all", line.endswith(" | ready to merge"), line)
     run.step("status shows each pull request's full head commit before its gate and reads no verdict", f" | head {head} | ready to merge" in line, line)
-    skill_text = (HERMES / "skills" / "dispatch" / "SKILL.md").read_text()
+    skill_text = dispatch_skill.all_text()
     run.step("the dispatch skill leaves landing a ready pull request to the kit's loop land pass and names no verdict step",
-             "The kit lands a `ready to merge` line itself (step 5); run no merge for it." in skill_text and "faker-kit loop land" in skill_text
+             "The kit lands a `ready to merge` line itself (step 5); run no merge for it." in dispatch_skill.core() and "faker-kit loop land" in skill_text
              and not re.search(r"verifi[e]r|ledger|PASS|verdict row", skill_text), "")
     removed = [
         ("no claude[bot] review at all", lambda state: state["reviews"].__setitem__("1", [])),
@@ -2860,6 +2863,10 @@ def install_scenario(run: Run, work: Path) -> None:
     kit_dirs = [str(new / "kit" / "plugins" / name / "skills") for name in ("pstack", "trust-ladder")]
     run.step("skill folders and links point at the faker-kit kit", dirs == ["/elsewhere/skills", *kit_dirs]
              and skill.is_symlink() and str(new / "kit") in str(skill.readlink()), json.dumps(dirs))
+    run.step("the project bot's dispatch skill link reaches SKILL.md and every reference file the skill's reading table names",
+             (skill / "SKILL.md").is_file() and bool(dispatch_skill.reference_names())
+             and all((skill / "references" / name).read_text() == dispatch_skill.reference(name) for name in dispatch_skill.reference_names()),
+             ", ".join(sorted(path.name for path in (skill / "references").glob("*.md"))))
     bots_listed = [bot for bot, entry in yaml.safe_load((state / "bots.yaml").read_text())["bots"].items() if entry["role"] in ("project", "bootstrap")]
     own_dirs = {bot: str(hermes / "profiles" / bot / "kit-skills") for bot in bots_listed}
 
