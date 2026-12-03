@@ -1257,7 +1257,7 @@ def launch_scenario(run: Run) -> None:
                          for phrase in ("CI rule:", ci_phrase))
              and not any(re.search(r"wait for (the )?(CI|checks)|until (CI|the checks)|get (it|the PR|the pull request) green", (HERMES / "templates" / name).read_text(), re.I)
                          for name in ("fix-issue-brief.md", "triage-incident-brief.md")), ", ".join(owners))
-    sentence = "Open the pull request ready, or if you cannot finish a draft whose body begins"
+    sentence = "Open the pull request ready, or a draft with that summary if you cannot finish."
     shipped = [path for base in (Path(__file__).resolve().parents[1], Path(__file__).resolve().parents[2] / "plugins" / "trust-ladder") for path in base.rglob("*")
                if path.is_file() and "e2e" not in path.parts and "vendor" not in path.parts and "__pycache__" not in path.parts and sentence in path.read_text(errors="ignore")]
     run.step("the launch footer tells the session to open its pull request ready (draft false) once, with or without the footer in the brief, and no other shipped text repeats it",
@@ -2844,15 +2844,22 @@ def install_scenario(run: Run, work: Path) -> None:
              and (hermes / "profiles" / BOT / "plugins" / "faker_kit_guard").is_dir() and (hermes / "profiles" / BOOTSTRAP / "plugins" / "faker_kit_guard").is_dir(),
              json.dumps(profile_config["plugins"]))
     operating = (HERMES / "profiles" / "OPERATING.md").read_text()
-    souls = {bot: (hermes / "profiles" / bot / "SOUL.md").read_text() for bot in (BOOTSTRAP, BOT)}
-    run.step("every bot's SOUL.md is its role prompt followed by the shared operating guide",
-             souls[BOT].startswith((HERMES / "profiles" / "project" / "SOUL.md").read_text().rstrip()) and (operating + "\n" + coding_rule.BOT_CODING_RULE + "\n") in souls[BOT]
-             and souls[BOOTSTRAP].startswith((HERMES / "profiles" / "bootstrap" / "SOUL.md").read_text().rstrip()) and (operating + "\n" + coding_rule.BOT_CODING_RULE + "\n") in souls[BOOTSTRAP],
+    handoff = "### Handing work to cloud sessions\n"
+    before_handoff, _, after_handoff = operating.partition(handoff)
+    without_handoff = before_handoff + after_handoff[after_handoff.index("### Hermes on this machine"):]
+    souls = {bot: (hermes / "profiles" / bot / "SOUL.md").read_text() for bot in (BOOTSTRAP, CHIEF, BOT)}
+    coding = "\n" + coding_rule.BOT_CODING_RULE + "\n"
+    run.step("every bot's SOUL.md is its role prompt followed by the shared operating guide, whole for the project bot and without the cloud-session handoff section for the bots that launch nothing",
+             souls[BOT].startswith((HERMES / "profiles" / "project" / "SOUL.md").read_text().rstrip()) and (operating + coding) in souls[BOT] and handoff in souls[BOT]
+             and souls[BOOTSTRAP].startswith((HERMES / "profiles" / "bootstrap" / "SOUL.md").read_text().rstrip()) and without_handoff in souls[BOOTSTRAP]
+             and souls[CHIEF].startswith((HERMES / "profiles" / "chief" / "SOUL.md").read_text().rstrip()) and (without_handoff + coding) in souls[CHIEF]
+             and not any("Handing work to cloud sessions" in souls[bot] or "Mark any guess about the cause as a hypothesis" in souls[bot] for bot in (BOOTSTRAP, CHIEF)),
              " | ".join(f"{bot}: {len(text)} chars" for bot, text in souls.items()))
-    run.step("a fresh install gives every bot's SOUL.md the coding rule once, with both of its parts, after the shared guide",
+    run.step("a fresh install gives the project bot and the chief the coding rule once, with both of its parts, after the shared guide, and the bootstrap bot none of it",
              all(text.count(coding_rule.BOT_CODING_RULE) == 1 and text.count(coding_rule.SESSION_CODING_RULE) == 1
-                 and text.count("Reuse before build:") == 1 and text.count("Confirm before coding.") == 1 and text.index(operating) < text.index("Coding rule:")
-                 for text in souls.values()), " | ".join(f"{bot}: {text.count('Coding rule:')}" for bot, text in souls.items()))
+                 and text.count("Reuse before build:") == 1 and text.count("Confirm before coding.") == 1 and text.index(without_handoff[:200]) < text.index("Coding rule:")
+                 for text in (souls[BOT], souls[CHIEF]))
+             and "Coding rule:" not in souls[BOOTSTRAP] and "Reuse before build:" not in souls[BOOTSTRAP], " | ".join(f"{bot}: {text.count('Coding rule:')}" for bot, text in souls.items()))
     previous = {bot: souls[bot].replace("\n" + coding_rule.BOT_CODING_RULE + "\n", "") for bot in souls}
     edited = "my own notes about this bot\n"
     (hermes / "profiles" / BOT / "SOUL.md").write_text(previous[BOT])

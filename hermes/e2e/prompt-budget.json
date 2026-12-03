@@ -3,8 +3,8 @@
   "sample_repo": "acme/shop",
   "components": {
     "andon": 430,
-    "closing summary": 660,
-    "CI": 305,
+    "closing summary": 515,
+    "CI": 445,
     "faker-mode rule": 105,
     "coding rule": 140
   },

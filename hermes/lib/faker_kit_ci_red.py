@@ -115,7 +115,8 @@ def followup_message(number: int, names: list[str], on_base: list[str], base: st
     target = base if BRANCH.match(base) else "the base branch"
     inherited = (f" Leave {', '.join(on_base)}: {target} fails it too and another unit fixes it there." if holds else own_green_note(on_base, target)) if on_base else ""
     return (f"PR #{number} has failing checks: {listed}. If {target} is ahead of your branch, merge it first (it may hold the fix). Read the failing logs, fix the cause on your existing branch, "
-            f"run the same commands CI runs and push. Do not open a new pull request or branch.{inherited}")
+            f"run the same commands CI runs and push. If you cannot run the checks here, push the fix from the logs anyway and say what was not run. "
+            f"Do not open a new pull request or branch.{inherited}")
 
 
 def replace_line(facts: Facts, unit: str, next_unit: str, branch: str, names: list[str]) -> str:

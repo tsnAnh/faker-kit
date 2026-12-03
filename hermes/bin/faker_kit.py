@@ -218,7 +218,7 @@ from faker_kit_packet import PacketError, answered, owner_decisions_line, parse_
 from faker_kit_passes import CLAIMS_SHARE, WATCH_SHARE, Budget, Checkpoint, out_of_time
 from faker_kit_pickup import BACKEND_FIELD, DEFAULT_T3CODE, T3CODE_BACKEND, Slots, abandoned_after_steer, pickup_candidates, read_pickup, running_units, slots, t3code_slots, write_pickup
 from faker_kit_profiles import Profiles
-from faker_kit_prompt import brief_notice, describe, placeholder_status, prompt_of, status_footer
+from faker_kit_prompt import brief_notice, ci_wait_notice, describe, placeholder_status, prompt_of, status_footer
 from faker_kit_public_path import Redirected, diagnose
 from faker_kit_ready import BULK_DRAFT_HOLD, DRAFT_HOLD, mark_ready, ready_pass, unit_hold
 from faker_kit_reconcile import CardPass, CardSettler, LoopSettler, Tracked, Unreadable, card_item, counts, ledger_items, mark_unit, reconcile, render, seen_pull, tsv_items
@@ -549,9 +549,9 @@ class Kit:
                 checks.note(f"the brief did not start with {BRIEF_START}; it was added, so the session works in faker-mode")
             for problem in self.brief_problems(text, brief_file, checks):
                 checks.run(partial(self.refuse, problem))
-            notice = brief_notice(text)
-            if notice:
-                checks.note(notice)
+            for notice in (brief_notice(text), ci_wait_notice(text)):
+                if notice:
+                    checks.note(notice)
             route = checks.run(partial(route_brief, text, Path(brief_file).name.startswith(TRIAGE_BRIEF_PREFIX), backend))
             for note in route.notices if route is not None else ():
                 checks.note(note)

@@ -101,7 +101,7 @@ def owner_line(facts: Facts, base: str, reason: str) -> str:
 def followup_message(number: int, base: str) -> str:
     target = base if BRANCH.match(base) else "the base branch"
     return (f"PR #{number} conflicts with {target}. Merge origin/{target} into your existing branch (a merge commit, never a rebase or force-push, unless the project rule in AGENTS.md says rebase), "
-            "resolve the conflicts, rerun the checks you ran and push. Do not open a new pull request or branch.")
+            "resolve the conflicts, run the checks CI runs and push. Do not open a new pull request or branch.")
 
 
 def read_settled(read: Callable[[int], dict], numbers: list[int], sleep: Callable[[float], None], clock: Callable[[], float]) -> tuple[dict[int, dict], dict[int, str]]:
