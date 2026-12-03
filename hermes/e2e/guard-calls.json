@@ -824,7 +824,7 @@
     {"tool": "write_file", "args": {"path": "/work/bots.yaml", "content": "x"}},
     {"tool": "write_file", "args": {"path": "/work/plugins/other_plugin/__init__.py", "content": "x"}}
   ]},
-  {"name": "bots write and patch the workflow files of a project repository", "policy": "quiet", "profiles": ["meo-beo", "ong-xay", "chanh-van"], "expect": "allow", "calls": [
+  {"name": "bots write and patch the workflow files of a project repository: the owner decided on 2026-12-03 that workflows are freely editable, so the guard holds no rule on them", "policy": "quiet", "profiles": ["meo-beo", "ong-xay", "chanh-van"], "expect": "allow", "calls": [
     {"tool": "write_file", "args": {"path": "/work/shop/.github/workflows/ci.yml", "content": "on: push"}},
     {"tool": "patch", "args": {"path": "/work/shop/.github/workflows/ci.yml", "old_string": "a", "new_string": "b"}},
     {"tool": "patch", "args": {"patch": "*** Begin Patch\n*** Update File: /work/shop/.github/workflows/ci.yml\n@@\n-a\n+b\n*** End Patch"}},
