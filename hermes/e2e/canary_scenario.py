@@ -101,6 +101,23 @@ def canary_scenario(run: Run, machine_yaml: str) -> None:
              started["kind"] == "task" and started["text"].startswith(f"{TASK} {PROJECT} (bot {BOT}, repository {REPO})") and f"`{line}`" in started["text"]
              and "canary.txt" in started["text"] and "Change nothing else" in started["text"] and silent(again) and status()["stage"] == "asked", json.dumps(started)[:300])
 
+    store = run.hermes / "profiles" / CHIEF / "cron" / "jobs.json"
+    store.parent.mkdir(parents=True, exist_ok=True)
+
+    def last_run(status: str, at: float) -> None:
+        store.write_text(json.dumps({"jobs": [{"name": "faker-kit-canary", "last_status": status, "last_run_at": stamp(at), "last_error": "connection dropped"}]}))
+
+    last_run("ok", run.clock + 1)
+    handled = tick()
+    last_run("error", run.clock + 1)
+    run.clock += 30
+    asked_again = tick()
+    once = tick()
+    run.clock -= 30
+    run.step("a task whose chief turn died is handed over again with the same text, once per failed turn, and a turn that finished repeats nothing",
+             silent(handled) and asked_again == started and silent(once) and status()["stage"] == "asked", json.dumps([handled, asked_again, once])[:300])
+    store.unlink()
+
     quiet_ticks = [tick()]
     run.clock += 2 * MINUTE
     unit = "canary-unit"
