@@ -16,7 +16,7 @@ from faker_kit_reconcile import CLOSED_UNIT_STATES
 from faker_kit_reports import SessionReports
 from faker_kit_reviews import instant
 from faker_kit_session_card import ci_followups
-from faker_kit_story import CI_GREEN, CI_OTHER, CI_RED, CLOSED, MERGED_STATE, OPEN, TOLD_ORIGINS, Seen
+from faker_kit_story import CHIEF_ORIGIN, CI_GREEN, CI_OTHER, CI_RED, CLOSED, MERGED_STATE, MERGED_WINDOW_SECONDS, OPEN, OWNER_ORIGIN, TOLD_ORIGINS, Seen
 from faker_kit_text import pull_numbers
 from faker_kit_units import unit_index
 
@@ -42,6 +42,24 @@ def followed_units(rows: list[list[str]] | None, unit_ok: Callable[[str], bool])
         number = row[PR_CELL].strip().lstrip("#") if len(row) > PR_CELL else ""
         if unit_ok(unit) and number.isdecimal() and int(number) > 0 and row[STATE_CELL].strip() not in CLOSED_UNIT_STATES:
             found.append(Followed(unit, int(number), row[ORIGIN_CELL].strip() if len(row) > ORIGIN_CELL else ""))
+    return sorted(found, key=lambda item: item.number)
+
+
+def followed_cards(cards: list[Card], project: str, now: float, unit_ok: Callable[[str], bool]) -> list[Followed]:
+    """The same from the unit cards, the record after the Kanban cutover: a card that serves a part came through the chief, one without came from the owner.
+    A card that closed as merged stays for a day, because the merge itself is news."""
+    found = []
+    for card in cards:
+        header = card.header
+        if header is None or header.fields.get("Kind") != "unit" or header.fields.get("Project") != project or not unit_ok(card.slug):
+            continue
+        state = header.fields.get("State")
+        if state != MERGED_STATE and not open_card(card):
+            continue
+        if state == MERGED_STATE and now - float(header.fields.get("Updated") or 0) > MERGED_WINDOW_SECONDS:
+            continue
+        origin = CHIEF_ORIGIN if header.fields.get("Part") else OWNER_ORIGIN
+        found += [Followed(card.slug, number, origin) for number in pull_numbers(header)]
     return sorted(found, key=lambda item: item.number)
 
 

@@ -31,6 +31,9 @@ ROLE_SKILL_DIR = "kit-skills"
 KIT_SKILL_DIRS = ("skills", "external_dirs")
 KIT_SKILL_ENABLED = ("skills", "enabled")
 ROLE_SKILL = {"project": "dispatch", "bootstrap": "bootstrap", "chief": "chief"}
+LAUNCHING_ROLES = frozenset({"project"})
+CODING_RULE_ROLES = frozenset({"project", "chief"})
+HANDOFF_SECTION = re.compile(r"### Handing work to cloud sessions\n.*?\n\n(?=### )", re.S)
 SUBSCRIPTION_PLUGIN = "claude-subscription-directsdk"
 SUBSCRIPTION_DEFAULT_MODEL = "sonnet"
 PLUGIN_CLAUDE_DIR_ENV = "CLAUDE_SUBSCRIPTION_DIRECTSDK_CONFIG_DIR"
@@ -166,7 +169,10 @@ class Profiles:
         return home
 
     def write_soul(self, home: Path, role: str) -> None:
-        soul = (self.pkg / "profiles" / role / "SOUL.md").read_text().rstrip() + "\n\n" + (self.pkg / "profiles" / "OPERATING.md").read_text() + "\n" + BOT_CODING_RULE + "\n"
+        operating = (self.pkg / "profiles" / "OPERATING.md").read_text()
+        if role not in LAUNCHING_ROLES:
+            operating = HANDOFF_SECTION.sub("", operating)
+        soul = (self.pkg / "profiles" / role / "SOUL.md").read_text().rstrip() + "\n\n" + operating + ("\n" + BOT_CODING_RULE + "\n" if role in CODING_RULE_ROLES else "")
         current = (home / "SOUL.md").read_text() if (home / "SOUL.md").exists() else None
         if current == soul:
             return

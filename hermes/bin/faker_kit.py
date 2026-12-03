@@ -220,7 +220,7 @@ from faker_kit_packet import PacketError, answered, owner_decisions_line, parse_
 from faker_kit_passes import CLAIMS_SHARE, WATCH_SHARE, Budget, Checkpoint, out_of_time
 from faker_kit_pickup import BACKEND_FIELD, DEFAULT_T3CODE, T3CODE_BACKEND, Slots, abandoned_after_steer, pickup_candidates, read_pickup, running_units, slots, t3code_slots, write_pickup
 from faker_kit_profiles import Profiles
-from faker_kit_prompt import brief_notice, describe, placeholder_status, prompt_of, status_footer
+from faker_kit_prompt import brief_notice, ci_wait_notice, describe, placeholder_status, prompt_of, status_footer
 from faker_kit_public_path import Redirected, diagnose
 from faker_kit_ready import BULK_DRAFT_HOLD, DRAFT_HOLD, mark_ready, ready_pass, unit_hold
 from faker_kit_reconcile import CardPass, CardSettler, LoopSettler, Tracked, Unreadable, card_item, counts, ledger_items, mark_unit, reconcile, render, seen_pull, tsv_items
@@ -229,6 +229,8 @@ from faker_kit_refs import belongs_elsewhere, ensure_prefix, find_ref, foreign, 
 from faker_kit_refusals import Refusals
 from faker_kit_reports import (
     ANSWER_CHARS,
+    DONE,
+    FAILED,
     NONCE_FIELD,
     NOTE_FIELD,
     STATE_FIELD,
@@ -250,7 +252,7 @@ from faker_kit_session_summary import STEER_MESSAGE, closing_comments, read_summ
 from faker_kit_session_watch import Pass, session_id, watch_sessions
 from faker_kit_story import TOLD_ORIGINS
 from faker_kit_story_chief import MAX_TOLD_READ, owner_story, parse_told
-from faker_kit_story_reader import Followed, followed_units, read_story, state_of
+from faker_kit_story_reader import Followed, followed_cards, followed_units, read_story, state_of
 from faker_kit_story_reader import Reader as StoryReader
 from faker_kit_subscriptions import SUBSCRIPTIONS_FILE, SubscriptionsError, read_store, sync_subscriptions
 from faker_kit_summary_scan import Tally, settle_summary, summary_lines, summary_of
@@ -553,9 +555,9 @@ class Kit:
                 checks.note(f"the brief did not start with {BRIEF_START}; it was added, so the session works in faker-mode")
             for problem in self.brief_problems(text, brief_file, checks):
                 checks.run(partial(self.refuse, problem))
-            notice = brief_notice(text)
-            if notice:
-                checks.note(notice)
+            for notice in (brief_notice(text), ci_wait_notice(text)):
+                if notice:
+                    checks.note(notice)
             route = checks.run(partial(route_brief, text, Path(brief_file).name.startswith(TRIAGE_BRIEF_PREFIX), backend))
             for note in route.notices if route is not None else ():
                 checks.note(note)
@@ -1670,11 +1672,8 @@ class Kit:
         return find
 
     def news(self, bot: Bot) -> dict:
-        try:
-            rows = read_units(self.home / "briefs" / bot.name / "orchestrate" / str(bot.project) / "units.tsv")
-        except LoopError:
-            rows = None
-        followed = followed_units(rows, lambda unit: UNIT_ID.match(unit) is not None)
+        cards = self.review_cards(bot)
+        followed = self.followed(bot, cards)
         gh = Gh(self.home, bot.name, str(bot.repo), self.run)
         details: dict[int, dict] = {}
         for item in followed:
@@ -1685,9 +1684,20 @@ class Kit:
         items = [item for item in followed if item.number in details]
         tracked = [{"unit": item.unit, "number": item.number, "state": state_of(details[item.number])} for item in items if item.origin == "chief"]
         chief = next((b.name for b in self.policy().bots.values() if b.role == "chief"), None)
-        cards = self.review_cards(bot)
         asks = owner_asks(cards, {str(bot.project): str(bot.repo)}, bot.name)
         return {"chief": chief, "tracked": tracked, "asks": asks, "story": self.story_rows(bot, gh, items, details, cards, asks)}
+
+    def followed(self, bot: Bot, cards: list[Card]) -> list[Followed]:
+        def unit_ok(unit: str) -> bool:
+            return UNIT_ID.match(unit) is not None
+
+        if cutover(self.home):
+            return followed_cards(cards, str(bot.project), self.now(), unit_ok)
+        try:
+            rows = read_units(self.home / "briefs" / bot.name / "orchestrate" / str(bot.project) / "units.tsv")
+        except LoopError:
+            rows = None
+        return followed_units(rows, unit_ok)
 
     def story_rows(self, bot: Bot, gh: Gh, items: list[Followed], details: dict[int, dict], cards: list[Card], asks: list[dict]) -> list[dict]:
         if bot.project in self.hidden_projects() or not any(item.origin in TOLD_ORIGINS for item in items):
@@ -2761,8 +2771,9 @@ class Kit:
         opened: list[str] = []
         logins: list[str] = []
         reports = SessionReports(self.home, caller.name, self.now)
-        base = red.BaseRed(gh, next((c.slug for c in cards.values() if c.slug.startswith(red.MAIN_UNIT_PREFIX) and self.open_unit(c, caller)), None))
-        for pull in gh.open_pulls():
+        open_pulls = gh.open_pulls()
+        base = red.BaseRed(gh, self.main_fix(cards, caller, open_pulls, reports))
+        for pull in open_pulls:
             number, unit = int(pull["number"]), unit_of(pull)
             head = str((pull.get("head") or {}).get("sha") or "")
             tries = (unit, f"{unit}{red.REPLACEMENT_SUFFIX}") if unit else ()
@@ -2805,15 +2816,26 @@ class Kit:
                 rows[number] = updated
                 continue
             inherited = [] if card.slug.startswith(red.MAIN_UNIT_PREFIX) else base.also_failing(pull, names)
-            if len(inherited) == len(names):
+            holds = bool(inherited) and base.waits(pull, runs, statuses, self.now())
+            if holds and len(inherited) == len(names):
                 rows[number] = base.row(pull, names)
                 continue
-            own = red.short([name for name in names if name not in inherited])
-            rows[number] = self.ci_action(caller, kanban, card, fact, next_unit, wait, own, red.short(inherited), pull, dry_run)
+            own = red.short([name for name in names if not holds or name not in inherited])
+            rows[number] = self.ci_action(caller, kanban, card, fact, next_unit, wait, own, red.short(inherited), holds, pull, dry_run)
         for row in rows.values():
             if row["decision"] in (red.MAIN_ACTION, red.FIX_ACTION, red.REPLACE) and "line" in row:
                 row["line"] = f"{row['line']} (repository {caller.repo})"
         return {"dry_run": dry_run, "open": opened, "ci": [rows[n] for n in sorted(rows)]}
+
+    def main_fix(self, cards: dict[str, Card], caller: Bot, open_pulls: list[dict], reports: SessionReports) -> red.MainFix | None:
+        card = next((c for c in cards.values() if c.slug.startswith(red.MAIN_UNIT_PREFIX) and self.open_unit(c, caller)), None)
+        if card is None or card.header is None:
+            return None
+        numbers = set(pull_numbers(card.header))
+        heads = tuple(str((p.get("head") or {}).get("sha") or "") for p in open_pulls if int(p["number"]) in numbers)
+        report = reports.read(card.slug)
+        sessioned = any(s and SESSION_ID.fullmatch(s) for s in (session_of(card.header), *card.header.lines("Session"))) or bool(card.header.fields.get("Thread"))
+        return red.MainFix(card.slug, heads, sessioned and (report is None or report.state not in (FAILED, DONE)))
 
     @staticmethod
     def open_unit(card: Card, caller: Bot) -> bool:
@@ -2852,13 +2874,15 @@ class Kit:
         if updated is not None:
             return updated, True
         inherited = base.also_failing(pull, failed)
-        if len(inherited) == len(failed):
+        holds = bool(inherited) and base.waits(pull, runs, statuses, self.now())
+        if holds and len(inherited) == len(failed):
             return base.row(pull, failed), True
-        names = red.short([name for name in failed if name not in inherited])
-        line = red.fix_line(number, head, unit or red.fix_unit(number), str((pull.get("head") or {}).get("ref") or ""), names)
+        names = red.short([name for name in failed if not holds or name not in inherited])
+        line = red.fix_line(number, head, unit or red.fix_unit(number), str((pull.get("head") or {}).get("ref") or ""), names, [] if holds else red.short(inherited),
+                            str((pull.get("base") or {}).get("ref") or ""))
         return {**row, "decision": red.FIX_ACTION, "action": red.FIX_ACTION, "failing": names, "unit": unit or red.fix_unit(number), "line": line}, True
 
-    def ci_action(self, caller: Bot, kanban: Kanban, card: Card, fact: Facts, next_unit: str | None, wait: float, names: list[str], on_base: list[str], pull: dict, dry_run: bool) -> dict:
+    def ci_action(self, caller: Bot, kanban: Kanban, card: Card, fact: Facts, next_unit: str | None, wait: float, names: list[str], on_base: list[str], holds: bool, pull: dict, dry_run: bool) -> dict:
         decision = red.decide(fact, next_unit, wait)
         branch = str((pull.get("head") or {}).get("ref") or "")
         row: dict[str, object] = {"pr": fact.number, "head": fact.head, "decision": decision, "action": "none", "draft": fact.draft, "failing": names}
@@ -2884,7 +2908,7 @@ class Kit:
                 return {**row, "action": "none", "reason": "this head was already handled"}
             if decision == red.STEER:
                 kanban.edit_body(fresh.id, with_ci_followup(fresh.header, fact.head, self.stamp()))
-                message = red.followup_message(fact.number, names, on_base, str((pull.get("base") or {}).get("ref") or ""))
+                message = red.followup_message(fact.number, names, on_base, str((pull.get("base") or {}).get("ref") or ""), holds)
                 if t3:
                     call = {"tool": "mcp__t3code__t3_thread_send", "args": {"threadId": thread, "message": message}}
                     return {**row, "action": "steer-t3", "thread": thread, "call": call,

@@ -158,6 +158,9 @@ def landing_scenario(run: Run, machine_yaml: str, check_run: Callable[..., dict]
              entry.get("model") == "sonnet" and entry.get("effort") == "low" and "Do not push, commit, edit, approve, merge or review on GitHub" in prompt
              and "Verification: approved" in prompt and "Status rule" in prompt and token in prompt and HOOK_KEY not in prompt and not leaked,
              prompt[:200])
+    run.step("landing: the verification prompt has the verifier name what it could not run under `Not run:`, and never approve a big change from green CI that skips the changed behaviour",
+             "under `Not run:`, each build, test or run you could not do and why" in prompt and "A change over 400 changed lines or 15 files is never approved from green CI alone "
+             "when CI does not run the changed behaviour: answer `Verification: changes needed` and make the first finding what is unverified" in prompt, prompt[-900:])
 
     second = land()
     third = land()

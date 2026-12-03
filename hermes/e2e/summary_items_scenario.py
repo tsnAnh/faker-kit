@@ -143,8 +143,8 @@ def summary_scenario(run: Run) -> None:
                     "Resolved: renamed the export flag in the settings page")
     run.update_gh(lambda state: state["pulls"].extend([
         pull(31, "sum-all"), pull(32, "sum-cover", covered_body), pull(33, "sum-none"), pull(34, "sum-missing"), pull(35, "sum-land"), pull(36, "sum-ask"),
-        pull(37, "sum-note"), pull(38, "sum-gate")]))
-    for number, name in ((31, "sum-all"), (32, "sum-cover"), (33, "sum-none"), (34, "sum-missing"), (35, "sum-land"), (36, "sum-ask"), (37, "sum-note"), (38, "sum-gate")):
+        pull(37, "sum-note"), pull(38, "sum-gate"), pull(39, "sum-notrun")]))
+    for number, name in ((31, "sum-all"), (32, "sum-cover"), (33, "sum-none"), (34, "sum-missing"), (35, "sum-land"), (36, "sum-ask"), (37, "sum-note"), (38, "sum-gate"), (39, "sum-notrun")):
         if name != "sum-land":
             unit(name, number)
     part = str(json_of(chief("handoff", "--project", PROJECT, "--part", "Visitors export their orders", "--title", "Visitors export their orders", "--decisions", DECISIONS))["id"])
@@ -215,6 +215,14 @@ def summary_scenario(run: Run) -> None:
     run.step("summary items: a skipped line makes follow_up_work, an open question owner_question, and a Notes-only summary makes no card",
              actions(land_made) == [("follow_up_work", "created")] and actions(ask_made) == [("owner_question", "created")] and actions(note_made) == [("note", "listed")]
              and cards("sum-note") == [], json.dumps([actions(land_made), actions(ask_made), actions(note_made)]))
+
+    blocker = "local checks not run: flutter test, no Flutter SDK in this container"
+    says(39, f"Closing summary:\n\n**Done**\n- Pushed the change.\n\n**Skipped**\n- None\n\n**Open questions**\n- None\n\n**Blockers**\n- {blocker}\n")
+    notrun = summary("sum-notrun")
+    notrun_card = task(cards("sum-notrun")[0]["card"]) if len(cards("sum-notrun")) == 1 else {}
+    run.step("summary items: the Blockers line `local checks not run: <check>, <why>` makes one verification_missing card that quotes it verbatim",
+             actions(notrun) == [("verification_missing", "created")] and blocker in notrun_card.get("body", "")
+             and notrun_card.get("title", "").startswith("Verify what was left unverified on #39"), json.dumps(actions(notrun)))
 
     check = project("loop", "check")
     found = json.loads(check[1])["findings"]

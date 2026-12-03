@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib
 import json
 import re
 from pathlib import Path
@@ -84,6 +85,7 @@ def backend_steps(run: Run, backend: str) -> None:
 
 
 def notice_steps(run: Run) -> None:
+    ci_rule, prompt_rule = importlib.import_module("faker_kit_ci_rule"), importlib.import_module("faker_kit_prompt")
     remove_dispatch(run)
     long_text = LONG_BRIEF + "\n" + "x" * 200
     short_text = filled_template()
@@ -100,6 +102,25 @@ def notice_steps(run: Run) -> None:
              and claude_calls(run) == calls + 2, err.strip() or str(shown.get("notice")))
     run.step("prompt size: a brief that names another unit id than its file name gets a notice naming both, and the prompt gives the file's id for the pull request body",
              "names unit id orders-csv-export, but this session's unit id is notice-long-real" in str(launched.get("notice")), str(launched.get("notice")))
+    waiting = {
+        "waits": "/faker-mode\n\nGOAL: add a toggle.\nACCEPTANCE: green build-and-test; fix every red until green.\n",
+        "watches": "/faker-mode\n\nGOAL: add a toggle.\nREPORT: wait for CI on your pull request and keep watching the checks.\n",
+    }
+    quiet_rules = f"/faker-mode\n\nGOAL: add a toggle.\n{ci_rule.CI_RULE}\nNever wait for CI. Do not poll the checks. The project bot watches CI.\n"
+    calls = claude_calls(run)
+    told = {name: preview(run, f"ci-wait-{name}.md", text)[0] for name, text in waiting.items()}
+    reciting, _ = preview(run, "ci-wait-quiet.md", quiet_rules)
+    code_wait, out_wait, _ = run.kit("launch", "--brief-file", str(run.brief("ci-wait-real.md", waiting["waits"])))
+    run.step("prompt size: a brief telling the session to wait for, watch or reach green CI prints one notice in --check and in launch and still starts it; a brief that forbids it prints none",
+             all(r.get("ok") is True and str(r.get("notice", "")).count("wait for, watch or reach green CI") == 1 for r in told.values())
+             and code_wait == 0 and json.loads(out_wait)["notice"].count("wait for, watch or reach green CI") == 1 and claude_calls(run) == calls + 1
+             and "notice" not in reciting, " | ".join(str(r.get("notice")) for r in told.values()))
+    held, _ = preview(run, "held-rules.md", f"/faker-mode\n\nGOAL: add a toggle.\n{ci_rule.CI_RULE}\n{prompt_rule.SUMMARY_RULE}\n")
+    parts = {c["name"]: c for c in held.get("components", [])}
+    run.step("prompt size: a brief that already holds the CI rule and the closing summary rule is not given either again, and the closing summary names the local-checks blocker line",
+             parts["CI"]["held_by_brief"] is True and parts["CI"]["chars"] == 0 and parts["closing summary"]["held_by_brief"] is True and parts["closing summary"]["chars"] == 0
+             and held["prompt"].count("local checks not run: <check>, <why>") == 1 and held["prompt"].count("Read a finished run's logs when a follow-up names a red check") == 1,
+             table(held))
     run.step("prompt size: a short brief prints no notice in --check or in launch", "notice" not in quiet and code_short == 0 and "notice" not in json.loads(out_short), str(quiet.get("notice")))
 
 

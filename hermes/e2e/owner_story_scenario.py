@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING
@@ -55,14 +56,13 @@ def owner_story_scenario(run: Run, check_run: Callable[..., dict]) -> None:
 
     cases: list[tuple[int, str, str, str, dict]] = [
         (71, "red-chief", "chief", "running", {}), (72, "red-owner", "owner", "running", {}), (73, "green-owner", "owner", "running", {}),
-        (74, "still-running", "chief", "running", {}), (75, "red-draft", "chief", "running", {"draft": True}), (76, "red-babysit", "babysit", "running", {}),
+        (74, "still-running", "chief", "running", {}), (75, "red-draft", "chief", "running", {"draft": True}), (76, "red-abandoned", "chief", "abandoned", {}),
         (77, "fix-main-build-abc1234", "chief", "running", {}), (78, "red-stranger", "chief", "running", {"author": STRANGER}), (79, "gone-merged", "chief", "merged", {}),
-        (80, "merged-owner", "owner", "running", {"state": "closed", "merged_at": ago(10)}), (81, "late-2", "chief", "running", {}),
-        (82, "red-hostile", "owner", "running", {}),
+        (80, "merged-owner", "owner", "merged", {"state": "closed", "merged_at": ago(10)}), (81, "late-2", "chief", "running", {}),
+        (82, "red-hostile", "owner", "running", {}), (83, "stale-row", "chief", "", {}),
     ]
     tsv.parent.mkdir(parents=True, exist_ok=True)
-    tsv.write_text(HEADER + "".join(f"{unit}\t{state}\tb\t{number}\t\t\tx.md\tsonnet\tmedium\t{origin}\t\tclaude\n" for number, unit, origin, state, _ in cases))
-    tsv.write_text(tsv.read_text() + "vanished\trunning\tb\t99\t\t\tx.md\tsonnet\tmedium\tchief\t\tclaude\n")
+    tsv.write_text(HEADER + "stale-row\trunning\tb\t83\t\t\tx.md\tsonnet\tmedium\tchief\t\tclaude\n")
     run.update_gh(lambda state: state["pulls"].extend({**run.pull(n, sha(n)), "body": f"Unit: {unit}\n\nChange for {unit}", "branch": f"claude/{unit}", **extra} for n, unit, _, _, extra in cases))
 
     def seed(state: dict) -> None:
@@ -78,8 +78,16 @@ def owner_story_scenario(run: Run, check_run: Callable[..., dict]) -> None:
         state["job_logs"] = {"710": LOG_RED, "810": LOG_HOSTILE, "820": LOG_HOSTILE}
         state["check_runs"][sha(82)] = [failing(82, "build", 820)]
     run.update_gh(seed)
+    for number, unit, origin, state, _ in [*cases, (99, "vanished", "chief", "running", {})]:
+        if not state:
+            continue
+        made = project("loop", "unit", unit, "--title", f"Visitors see change {number}", "--pr", str(number), *(["--part", "1"] if origin == "chief" else []))
+        assert made[0] == 0, made
+        if state != "running":
+            closed_at = run.clock - (2 * 24 * 3600 if unit == "gone-merged" else 600)
+            body = re.sub(r"(?m)^Updated: .*$", f"Updated: {closed_at}", re.sub(r"(?m)^State: .*$", f"State: {state}", board.body(key(unit))))
+            board.edit_card(key(unit), body=body, status="done")
     for number, unit in ((71, "red-chief"), (81, "late-2")):
-        assert project("loop", "unit", unit, "--title", f"Visitors see change {number}", "--pr", str(number))[0] == 0
         add_text(unit, f"CI follow-up: head {sha(number)} {ago(46 if number == 81 else 3)}")
     before = run.gh_log.read_text()
 
@@ -91,8 +99,9 @@ def owner_story_scenario(run: Run, check_run: Callable[..., dict]) -> None:
     rows = {row["pr"]: row for row in now.get("story", [])}
     reads = run.gh_log.read_text()[len(before):]
     run.step("news: the story rows are the open or fresh pull requests of units the chief or the owner asked for, by the machine's own login, with the unit's own pull request line, "
-             "and never a kit unit, another origin, another author, a unit the store already closed or a pull request GitHub does not answer for",
-             "error" not in now and sorted(rows) == [71, 72, 73, 74, 75, 80, 81, 82] and "pulls/79" not in reads and 99 not in {row["number"] for row in now.get("tracked", [])},
+             "and never a kit unit, an abandoned card, another author, a card that merged days ago, a row of the old units file or a pull request GitHub does not answer for",
+             "error" not in now and sorted(rows) == [71, 72, 73, 74, 75, 80, 81, 82] and not {"pulls/79", "pulls/83"} & set(re.findall(r"pulls/\d+", reads))
+             and 99 not in {row["number"] for row in now.get("tracked", [])},
              json.dumps(sorted(rows)) + reads[-200:])
     red = rows.get(71, {})
     run.step("news: a red head with every check finished names the failed checks and the job to read, and says a session was told only because the card holds the follow-up for that head",
