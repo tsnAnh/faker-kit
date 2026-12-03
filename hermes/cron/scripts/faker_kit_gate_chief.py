@@ -27,25 +27,23 @@ def wanted(key: str) -> bool:
     return key.startswith(ASK_PREFIX) or (len(parts) == 3 and parts[1] in SETTLED)
 
 
-def read_state() -> tuple[set[str] | None, set[str], bool]:
+def read_sent() -> tuple[set[str] | None, bool]:
     try:
         data = json.loads(state_path().read_text())
     except (OSError, ValueError):
-        return None, set(), False
+        return None, False
     sent = data.get("sent") if isinstance(data, dict) else None
-    pending = data.get("pending") if isinstance(data, dict) else None
-    told_by_old_job = isinstance(data, dict) and bool(data.keys() - {"sent", "pending"})
-    return (({key for key in sent if isinstance(key, str)} if isinstance(sent, list) else set()),
-            {key for key in pending if isinstance(key, str)} if isinstance(pending, list) else set(), told_by_old_job)
+    told_by_old_job = isinstance(data, dict) and bool(data.keys() - {"sent"})
+    return ({key for key in sent if isinstance(key, str)} if isinstance(sent, list) else set()), told_by_old_job
 
 
-def write_state(sent: set[str], pending: set[str]) -> None:
+def write_sent(sent: set[str]) -> None:
     path = state_path()
     temp = path.with_name(f".{path.name}.{os.getpid()}")
     try:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as out:
-            out.write(json.dumps({"sent": sorted(sent), **({"pending": sorted(pending)} if pending else {})}))
+            out.write(json.dumps({"sent": sorted(sent)}))
         temp.replace(path)
     except OSError:
         with suppress(OSError):
@@ -108,12 +106,12 @@ def start_loop(chief: str) -> str:
         again = loop_job(chief)
         last = cron_list.last_run(again) if again is not None else None
         ended = again is not None and last is not None and last.finished
-        sys.stderr.write(f"faker-kit gate: {LOOP_JOB} was already being fired, so the event stays pending"
+        sys.stderr.write(f"faker-kit gate: {LOOP_JOB} was already being fired, so its event stays unsent"
                          f"{'; its in-flight run has ended, retrying once now' if ended else ''}\n")
         if again is not None and ended:
             answer = fire(chief, again["id"])
         if answer == BUSY:
-            sys.stderr.write(f"faker-kit gate: {LOOP_JOB} is still being fired; the next gate run starts it\n")
+            sys.stderr.write(f"faker-kit gate: {LOOP_JOB} is still being fired; the event stays unsent and the next gate run starts it\n")
     return answer
 
 
@@ -123,19 +121,13 @@ def wake_chief() -> None:
     if report is None or not isinstance(chief, str) or not chief:
         return
     current = current_events(report)
-    stored, held, told_by_old_job = read_state()
+    stored, told_by_old_job = read_sent()
     sent = {key for key, settled in current.items() if settled} if stored is None else {key for key in stored if wanted(key)}
     if told_by_old_job:
         sent |= {key for key, settled in current.items() if not settled}
     fresh = [key for key in current if key not in sent]
     kept = {key for key in sent if key in current or not key.startswith(ASK_PREFIX)}
-    pending = {key for key in held if key in current and key not in kept}
-    if fresh:
-        answer = start_loop(chief)
-        if answer == STARTED:
-            kept |= set(fresh)
-            pending = set()
-        elif answer == BUSY:
-            pending |= set(fresh)
-    if stored is None or kept != stored or pending != held:
-        write_state(kept, pending)
+    if fresh and start_loop(chief) == STARTED:
+        kept |= set(fresh)
+    if stored is None or kept != stored:
+        write_sent(kept)

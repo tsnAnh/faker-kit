@@ -1430,8 +1430,8 @@ class Gates:
         before = self.loop_runs()
         (self.hermes / "cron-run-skipped").write_text("once")
         raced = self.tick(BABYSIT)
-        step("dropped fire: a loop job already being fired whose run has ended is started once more in the same tick, labelled in the log, and the event is recorded, nothing pending",
-             raced.returncode == 0 and self.loop_runs() == before + 1 and retried["key"] in self.wake_state()["sent"] and "pending" not in self.wake_state()
+        step("dropped fire: a loop job already being fired whose run has ended is started once more in the same tick, labelled in the log, and the event is recorded",
+             raced.returncode == 0 and self.loop_runs() == before + 1 and retried["key"] in self.wake_state()["sent"]
              and "faker-kit-loop was already being fired" in raced.stderr and "retrying once now" in raced.stderr, raced.stderr[-300:] + json.dumps(self.wake_state()))
         self.say_news([old], [question, first_ask, retried, held])
         before = self.loop_runs()
@@ -1439,12 +1439,12 @@ class Gates:
         self.set_last_run(None)
         refused = self.tick(BABYSIT)
         (self.hermes / "cron-run-skipped").unlink()
-        step("dropped fire: a loop job still in flight is not started again, the event is kept as a pending key in the state with a log line, and nothing is lost",
-             refused.returncode == 0 and self.loop_runs() == before and held["key"] not in self.wake_state()["sent"] and self.wake_state().get("pending") == [held["key"]]
+        step("dropped fire: a loop job still in flight is not started again, the event stays unsent with a log line, and nothing is lost",
+             refused.returncode == 0 and self.loop_runs() == before and held["key"] not in self.wake_state()["sent"] and set(self.wake_state()) == {"sent"}
              and "the next gate run starts it" in refused.stderr, refused.stderr[-300:] + json.dumps(self.wake_state()))
         self.tick(BABYSIT)
-        step("dropped fire: the next run starts the loop for the pending event, records it and clears the pending key, and the run after starts nothing",
-             self.loop_runs() == before + 1 and held["key"] in self.wake_state()["sent"] and "pending" not in self.wake_state() and self.tick(BABYSIT).returncode == 0
+        step("dropped fire: the next run starts the loop for the unsent event and records it, and the run after starts nothing",
+             self.loop_runs() == before + 1 and held["key"] in self.wake_state()["sent"] and self.tick(BABYSIT).returncode == 0
              and self.loop_runs() == before + 1, json.dumps(self.wake_state()))
         self.reset_wake()
         self.reset()
