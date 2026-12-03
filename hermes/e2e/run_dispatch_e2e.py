@@ -335,7 +335,9 @@ if args[0] == "api":
         answer({"content": base64.b64encode(state["files"][name].encode()).decode()})
     elif route == prefix + "/pulls":
         query = urllib.parse.parse_qs(split.query)
-        if query.get("state", ["open"])[0] == "all":
+        if query.get("state", ["open"])[0] == "all" and "head" not in query and query.get("sort") == ["created"]:
+            answer([pull_row(p) for p in sorted(state["pulls"], key=lambda p: p.get("created_at", ""), reverse=True)])
+        elif query.get("state", ["open"])[0] == "all":
             read_fails("branch_pulls")
             owner, _, branch = query.get("head", [""])[0].partition(":")
             own = [] if state.get("branch_query_misses") else [pull_row(p) for p in state["pulls"] if p["branch"] == branch and pull_row(p)["head"]["repo"]["owner"]["login"] == owner]
@@ -5156,6 +5158,9 @@ SCENARIOS: dict[str, Callable[[Ctx], None]] = {
     "hot-load": scenario_hot_load,
     "hot-load-upgrade": scenario_hot_load_upgrade,
     "webhook-heal": scenario_webhook_heal,
+    "canary": lambda c: importlib.import_module("canary_scenario").canary_scenario(c.run(), MACHINE_YAML),
+    "canary-gate": lambda c: importlib.import_module("canary_scenario").gate_scenario(c.run()),
+    "canary-install": lambda c: install_wake_gate_scenario(c.run(), c.root / "canary-install", importlib.import_module("canary_scenario").install_scenario),
     "ci-classification": lambda c: ci_classification_scenario.ci_classification_scenario(c.run(), shop_and_crm, ready_head, check_run, OwnerBed, BOT),
     "ready": lambda c: ready_scenario.ready_scenario(c.run(), check_run, workflow_run, CI_PATH),
     "checkout-lock": lambda c: checkout_lock_scenario.checkout_lock_scenario(c.run(), TWO_PROJECT_MACHINE_YAML, shop_and_crm, BOT),

@@ -1,0 +1,280 @@
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from faker_kit_canary import day_of, key_for, line_for
+from faker_kit_reports import SessionReports
+from kanban_scenario import BOT, CHIEF, PROJECT, REPO, Board, ledger
+from metrics_scenario import bot_records, chief_records
+
+if TYPE_CHECKING:
+    from run_dispatch_e2e import Run
+
+HERMES = Path(__file__).resolve().parent.parent
+MINUTE = 60
+HOUR = 3600
+DAY = 86400
+STAMP = "%Y-%m-%dT%H:%M:%SZ"
+TASK = "Canary task for project"
+FAULT = "Canary fault:"
+CANARY = '\ncanary:\n  bot: {bot}\n  at: "09:00"\n'
+
+
+def canary_scenario(run: Run, machine_yaml: str) -> None:
+    os.environ["TZ"] = "UTC"
+    time.tzset()
+    bots = run.team / "bots.yaml"
+    bots.write_text(bots.read_text().replace("bots:\n", f"bots:\n  {CHIEF}:\n    role: chief\n", 1))
+    (run.hermes / "profiles" / CHIEF).mkdir(parents=True, exist_ok=True)
+    machine = run.team / "machine.yaml"
+    plain = machine_yaml
+    configured = machine_yaml + CANARY.format(bot=BOT)
+    run.update_gh(lambda state: state.update(pulls=[]))
+    morning = run.clock + HOUR
+
+    def chief(*argv: str) -> tuple[int, str, str]:
+        return run.kit(*argv, bot=CHIEF)
+
+    def tick() -> dict:
+        code, out, err = chief("canary", "tick")
+        assert code == 0, err
+        return json.loads(out)
+
+    def status() -> dict:
+        code, out, err = chief("canary", "--json")
+        assert code == 0, err
+        return json.loads(out)
+
+    def stamp(moment: float) -> str:
+        return time.strftime(STAMP, time.gmtime(moment))
+
+    def add_pull(number: int, created: float, **extra: object) -> None:
+        run.update_gh(lambda state: state["pulls"].append({**run.pull(number, f"{number:040x}"), "created_at": stamp(created), "branch": f"claude/canary-{number}", **extra}))
+
+    def merge_pull(number: int, merged: float, text: str) -> None:
+        def change(state: dict) -> None:
+            next(p for p in state["pulls"] if p["number"] == number).update(state="closed", merged_at=stamp(merged))
+            state["files"]["canary.txt"] = text + "\n"
+        run.update_gh(change)
+
+    def reports() -> SessionReports:
+        return SessionReports(run.team, BOT, lambda: run.clock)
+
+    def silent(said: dict) -> bool:
+        return said["kind"] is None and said["text"] == ""
+
+    refusals = []
+    for text, needle in ((plain + CANARY.format(bot="nobody"), "must be one of the project bots"),
+                         (configured.replace('at: "09:00"', 'at: "9am"'), "is not valid"),
+                         (configured.replace('at: "09:00"', 'at: "09:00"\n  extra: 1'), "takes only bot and at"),
+                         (configured.replace(f"chief:\n  bot: {CHIEF}\n", ""), "needs a chief bot")):
+        machine.write_text(text)
+        code, _, err = chief("canary")
+        refusals.append(code == 1 and needle in err)
+    run.step("the canary needs the chief, a project bot of this machine and a clock time, and the check refuses anything else", all(refusals), str(refusals))
+
+    machine.write_text(plain)
+    code, out, err = chief("canary")
+    said = tick()
+    run.step("with no canary in the machine config the command says so, a tick says nothing, and no state is created",
+             code == 0 and "no canary" in out and silent(said) and not (run.team / "canary").exists() and json.loads(chief("canary", "--json")[1]) == {"configured": False}, out + err)
+
+    machine.write_text(configured)
+    early = tick()
+    run.step("a tick before the configured time says nothing and starts nothing",
+             silent(early) and status()["stage"] == "idle", json.dumps(early))
+
+    run.clock = morning
+    today = day_of(run.clock)
+    key = key_for(today, REPO)
+    line = line_for(today, key)
+    started = tick()
+    again = tick()
+    run.step("at the configured time the tick hands the chief one fixed task for the project bot's repository, once, and a second tick repeats nothing",
+             started["kind"] == "task" and started["text"].startswith(f"{TASK} {PROJECT} (bot {BOT}, repository {REPO})") and f"`{line}`" in started["text"]
+             and "canary.txt" in started["text"] and "Change nothing else" in started["text"] and silent(again) and status()["stage"] == "asked", json.dumps(started)[:300])
+
+    quiet_ticks = [tick()]
+    run.clock += 2 * MINUTE
+    unit = "canary-unit"
+    first = reports().launch(unit, "0123456789abcdef")
+    quiet_ticks.append(tick())
+    launched = status()
+    run.clock += 3 * MINUTE
+    reports().record(unit, "0123456789abcdef", "working", "")
+    quiet_ticks.append(tick())
+    reported = status()
+    run.clock += 10 * MINUTE
+    add_pull(1, run.clock)
+    quiet_ticks.append(tick())
+    opened = status()
+    run.clock += 6 * MINUTE
+    merge_pull(1, run.clock, line)
+    quiet_ticks.append(tick())
+    done = status()
+    run.step("a full pass is silent at every tick and moves asked, launched, reported, opened, then back to idle with the day's result",
+             first is None and all(silent(s) for s in quiet_ticks) and [launched["stage"], reported["stage"], opened["stage"], done["stage"]] == ["launched", "reported", "opened", "idle"]
+             and done["history"][-1]["ok"] is True and done["history"][-1]["key"] == key, json.dumps(done["history"]))
+    run.step("the state keeps each step's duration in seconds so slowdowns can be measured",
+             done["history"][-1]["durations"] == {"launched": 2 * MINUTE, "reported": 3 * MINUTE, "opened": 10 * MINUTE, "merged": 6 * MINUTE}
+             and reported["durations"] == {"launched": 2 * MINUTE, "reported": 3 * MINUTE} and "deadline_seconds" in done, json.dumps(done["history"][-1]))
+    run.step("later ticks the same day start nothing and say nothing", all(silent(tick()) for _ in range(2)) and status()["stage"] == "idle", json.dumps(status()["history"]))
+
+    run.clock = morning + DAY
+    second_day = tick()
+    late = second_day["text"]
+    run.clock += 31 * MINUTE
+    fault = tick()
+    repeated = tick()
+    state = status()
+    run.step("a step past its deadline sends one plain fault that names the step, how long it waited and a link, and then the state is idle",
+             second_day["kind"] == "task" and fault["kind"] == "fault" and fault["stage"] == "launched" and fault["text"].startswith(FAULT) and "`launched`" in fault["text"]
+             and "started no coding session" in fault["text"] and "waited 31 minutes" in fault["text"] and f"https://github.com/{REPO}" in fault["text"] and state["stage"] == "idle"
+             and state["history"][-1]["ok"] is False and state["history"][-1]["failed_stage"] == "launched" and line_for(day_of(run.clock), key_for(day_of(run.clock), REPO)) in late,
+             json.dumps(fault)[:300])
+    run.step("a second tick does not repeat the fault and the same day starts no new check", silent(repeated) and silent(tick()), json.dumps(repeated))
+    run.clock += 2 * HOUR
+    run.step("a later tick the same day starts no new check", silent(tick()) and status()["stage"] == "idle", json.dumps(status()["history"][-1]))
+
+    run.clock = morning + 2 * DAY
+    third = tick()
+    unit = "canary-unit-2"
+    reports().launch(unit, "fedcba9876543210")
+    run.clock += 3 * MINUTE
+    reports().record(unit, "fedcba9876543210", "working", "")
+    waiting = tick()
+    run.clock += 55 * MINUTE
+    quiet = tick()
+    run.clock += 10 * MINUTE
+    stalled = tick()
+    again = tick()
+    run.step("the next day tries again, and a pull request that never opens is named as the missed step once",
+             third["kind"] == "task" and silent(waiting) and silent(quiet) and stalled["kind"] == "fault" and stalled["stage"] == "opened" and "opened no pull request" in stalled["text"]
+             and "within 60 minutes" in stalled["text"] and silent(again) and [row["failed_stage"] for row in status()["history"]] == [None, "launched", "opened"], json.dumps(stalled)[:300])
+
+    run.clock = morning + 3 * DAY
+    jobs = run.hermes / "profiles" / CHIEF / "cron"
+    jobs.mkdir(parents=True, exist_ok=True)
+    held_until = stamp(run.clock + 5 * HOUR).replace("Z", "+00:00")
+    (jobs / "jobs.json").write_text(json.dumps({"jobs": [{"name": "faker-kit-loop", "quota_hold_until": held_until}], "updated_at": held_until}))
+    held = tick()
+    run.clock += HOUR
+    (jobs / "jobs.json").write_text(json.dumps({"jobs": [{"name": "faker-kit-loop"}]}))
+    after = tick()
+    run.step("a day the model account is known to be out of quota is skipped quietly, and the check does not start late that day",
+             silent(held) and silent(after) and status()["stage"] == "idle" and len(status()["history"]) == 3, json.dumps(status())[:300])
+
+    run.clock = morning + 4 * DAY
+    fourth = tick()
+    run.step("the check resumes the day after a skipped day", fourth["kind"] == "task", json.dumps(fourth)[:200])
+
+    Board(run)
+    ledger(run)
+    run.clock = morning + 5 * DAY
+    machine.write_text(plain)
+    code, _, err = chief("loop", "migrate", "--apply")
+    assert code == 0, err
+    shown_before = chief("loop", "--all")[1]
+    digest_before = chief("loop", "digest")[1]
+    lines_before = chief("status", "--all")[1]
+    machine.write_text(configured)
+    shown_after = chief("loop", "--all")[1]
+    digest_after = chief("loop", "digest")[1]
+    lines_after = chief("status", "--all")[1]
+    run.step("the canary project's parts and project line leave the chief's loop, digest and status, and come back when the canary is removed",
+             f'"project": "{PROJECT}"' in shown_before and '"project": "shop"' not in shown_after and f'"project": "{PROJECT}"' in digest_before and f'"project": "{PROJECT}"' not in digest_after
+             and f"{PROJECT} (" in lines_before and f"{PROJECT} (" not in lines_after, shown_after[:200])
+
+    since = run.clock - 30 * DAY
+    dump_args = [sys.executable, str(HERMES / "lib" / "faker_kit_metrics_dump.py"), "--home", str(run.hermes), "--since", str(since), "--until", str(run.clock)]
+    chief_records(run.hermes / "profiles" / CHIEF / "state.db")
+    bot_records(run.profile / "state.db")
+
+    def dumped(text: str) -> dict:
+        machine.write_text(text)
+        done = subprocess.run(dump_args, capture_output=True, text=True, timeout=120, check=False)
+        assert done.returncode == 0, done.stderr
+        return json.loads(done.stdout)
+
+    with_canary, without_canary = dumped(configured), dumped(plain)
+    run.step("the metrics reader leaves the canary project's bot and parts out of what it reports, and reports them again without the canary",
+             BOT in without_canary["bots"] and BOT not in with_canary["bots"]
+             and not any(part["project"] == PROJECT for part in with_canary["chief"]["parts"]) and any(part["project"] == PROJECT for part in without_canary["chief"]["parts"]),
+             f"{sorted(with_canary['bots'])} / {sorted(without_canary['bots'])}")
+
+
+def render_gates(run: Run) -> tuple[Path, Path]:
+    folder = run.root / "canary-gates"
+    shutil.copytree(HERMES / "cron" / "scripts", folder)
+    wrapper = run.root / "canary-wrapper"
+    tokens = {"@WRAPPER@": str(wrapper), "@HERMES_HOME@": str(run.hermes / "profiles" / CHIEF), "@FAKER_KIT_HOME@": str(run.team), "@PATH@": run.env()["PATH"]}
+    for script in folder.glob("*.py"):
+        text = script.read_text()
+        for token, value in tokens.items():
+            text = text.replace(token, value)
+        script.write_text(text)
+    return folder, wrapper
+
+
+def gate_scenario(run: Run) -> None:
+    folder, wrapper = render_gates(run)
+    env = {**run.env(), "HERMES_HOME": str(run.hermes / "profiles" / CHIEF), "PYTHONPATH": str(HERMES / "lib")}
+
+    def tick(reply: str, code: int = 0) -> subprocess.CompletedProcess[str]:
+        wrapper.write_text(f"#!/bin/sh\n[ \"$1 $2\" = \"canary tick\" ] || exit 9\nprintf '%s\\n' '{reply}'\nexit {code}\n")
+        wrapper.chmod(0o755)
+        return subprocess.run([sys.executable, str(folder / "faker-kit-canary-gate.py")], env=env, capture_output=True, text=True, timeout=60, check=False)
+
+    quiet = tick(json.dumps({"kind": None, "text": "", "stage": "idle"}))
+    task = tick(json.dumps({"kind": "task", "text": f"{TASK} shop (bot b, repository a/b).\nSet it.", "stage": "asked"}))
+    fault = tick(json.dumps({"kind": "fault", "text": f"{FAULT} stopped at `opened`.", "stage": "opened"}))
+    broken = tick("not json")
+    again = tick("not json")
+    crashed = tick("{}", 3)
+    run.step("the gate wakes the chief with the task or the fault text as printed, and costs no turn when there is nothing to say",
+             json.loads(quiet.stdout) == {"wakeAgent": False} and task.stdout.startswith(TASK) and "Set it." in task.stdout and fault.stdout.strip() == f"{FAULT} stopped at `opened`.",
+             f"{quiet.stdout!r} {task.stdout!r} {fault.stdout!r}")
+    run.step("a tick that cannot run is told once a day and then stays quiet",
+             broken.stdout.startswith(f"{FAULT} the daily check of the coding flow could not run") and "printed no JSON" in broken.stdout and json.loads(again.stdout) == {"wakeAgent": False}
+             and json.loads(crashed.stdout) == {"wakeAgent": False}, f"{broken.stdout!r} {again.stdout!r} {crashed.stdout!r}")
+
+
+def install_scenario(run: Run, hermes: Path, bot: str, chief: str, env: dict[str, str], work: Path) -> None:
+    wrapper = hermes / "bin" / "faker-kit"
+    owner_env = {key: value for key, value in env.items() if key != "HERMES_HOME"}
+    state = work / "home" / ".hermes" / "faker-kit"
+    jobs_file = hermes / "profiles" / chief / "jobs.json"
+    script = hermes / "profiles" / chief / "scripts" / "faker-kit-canary-gate.py"
+
+    def converge(text: str) -> subprocess.CompletedProcess[str]:
+        (state / "machine.yaml").write_text(text)
+        secret = state / "host-secret"
+        flags = ["--secret-stdin"] if secret.exists() else []
+        return subprocess.run([str(wrapper), "install", "--config", str(state / "machine.yaml"), *flags], env=owner_env, input=secret.read_text() if flags else "",
+                              capture_output=True, text=True, timeout=300, check=False)
+
+    def listed() -> dict[str, dict]:
+        return {job["name"]: job for job in json.loads(jobs_file.read_text())}
+
+    plain = (state / "machine.yaml").read_text()
+    run.step("a machine with no canary has no canary job and no gate script", "faker-kit-canary" not in listed() and not script.exists(), json.dumps(sorted(listed())))
+    done = converge(plain + CANARY.format(bot=bot))
+    job = listed().get("faker-kit-canary", {})
+    run.step("setting the canary creates one job on the chief that runs a gate script every ten minutes and delivers the agent's own words to the chief's chat",
+             done.returncode == 0 and job.get("schedule") == "every 10m" and job.get("skill") == "chief" and job.get("script") == "faker-kit-canary-gate.py" and not job.get("no_agent")
+             and job.get("deliver") == f"bot-chat:{chief}" and script.is_file() and "\nKIT_OWNED = True\n" in script.read_text() and '"@' not in script.read_text()
+             and "Canary task for project" in job.get("prompt", "") and "[SILENT]" in job.get("prompt", "") and "do not ask with clarify" in job.get("prompt", ""),
+             (done.stdout + done.stderr).strip()[-300:] or json.dumps(job)[:300])
+    same = converge(plain + CANARY.format(bot=bot))
+    run.step("running the install again with the same canary changes no job", same.returncode == 0 and listed().get("faker-kit-canary", {}).get("id") == job["id"],
+             (same.stdout + same.stderr).strip()[-200:])
+    removed = converge(plain)
+    run.step("taking the canary out of the machine config removes the job and its gate script", removed.returncode == 0 and "faker-kit-canary" not in listed() and not script.exists(),
+             json.dumps(sorted(listed())) + (removed.stdout + removed.stderr).strip()[-200:])
