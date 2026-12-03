@@ -1421,7 +1421,7 @@ class Gates:
 
     def reset_wake(self) -> None:
         shutil.rmtree(self.gates.parent / "chief-news", ignore_errors=True)
-        for name in ("cron-runs.log", "cron-run-fails", "cron-run-skipped", "cron-list-fails", "deliveries.log"):
+        for name in ("cron-runs.log", "cron-run-fails", "cron-run-skipped", "cron-run-turns.log", "cron-list-fails", "deliveries.log"):
             (self.hermes / name).unlink(missing_ok=True)
         self.set_loop_enabled(True)
 
@@ -1565,6 +1565,17 @@ class Gates:
         closed = self.tick(BABYSIT)
         step("chief wake: a pull request closed without a merge starts the loop once as well", clean(closed) and self.loop_runs() == 2 and "2|closed|" in self.wake_state()["sent"],
              json.dumps(self.wake_state()))
+        turns = self.hermes / "cron-run-turns.log"
+        outcome: dict[str, int] = {}
+        for label, number, parts, report in (("nothing due", 21, [], []), ("a part to report", 22, [], [part(3, "blocked", reported=None)])):
+            turns.write_text("")
+            self.program("loop", loop_json(parts, report))
+            self.say_news([old, pull(1), pull(2, "csv-two", "closed"), *(pull(n, f"csv-{n}") for n in range(21, number + 1))])
+            self.tick(BABYSIT)
+            outcome[label] = len(turns.read_text().splitlines())
+        turns.unlink()
+        self.program("loop", loop_json([]))
+        step("chief wake: an event's start costs a model turn only when the chief's own gate finds something due", outcome == {"nothing due": 0, "a part to report": 1}, json.dumps(outcome))
         runs, kept = self.loop_runs(), self.wake_state()
         noisy = {"unit": "csv-three", "number": 3, "state": "open", "draft": False, "head": "a" * 40,
                  "problems": {"changes_requested": [{"reviewer": "alice", "automated": False, "at": 1.0}], "ci": {"kind": "failed", "detail": "x", "at": 1.0},

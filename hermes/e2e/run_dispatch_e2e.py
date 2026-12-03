@@ -651,6 +651,9 @@ elif args[:1] == ["cron"]:
         if (root / "cron-run-fails").exists():
             sys.stderr.write("cron run: the scheduler is not reachable\n")
             sys.exit(5)
+        if unknown := [arg for arg in args[3:] if arg not in ("--if-needed", "--json")]:
+            sys.stderr.write(f"hermes: error: unrecognized arguments: {' '.join(unknown)}\n")
+            sys.exit(2)
         job = next(j for j in jobs if args[2] in (j["id"], j["name"]))
         if (root / "cron-run-skipped").exists():
             if (root / "cron-run-skipped").read_text() == "once":
@@ -659,6 +662,12 @@ elif args[:1] == ["cron"]:
             sys.exit(0)
         with (root / "cron-runs.log").open("a") as log:
             log.write(json.dumps([base.name, job["name"]]) + "\n")
+        if (root / "cron-run-turns.log").exists():
+            gated = subprocess.run([sys.executable, str(base / "scripts" / job["script"])], env={**os.environ, "HERMES_HOME": str(base)},
+                                   capture_output=True, text=True, check=False)
+            if not ("--if-needed" in args and gated.returncode == 0 and gated.stdout.strip().splitlines()[-1:] == ['{"wakeAgent": false}']):
+                with (root / "cron-run-turns.log").open("a") as log:
+                    log.write(json.dumps([base.name, job["name"]]) + "\n")
         out = subprocess.run([sys.executable, str(base / "scripts" / job["script"])], env={**os.environ, "HERMES_HOME": str(base)},
                              capture_output=True, text=True, check=False).stdout if job.get("no_agent") and job.get("script") else ""
         settled = not (root / "delivery-unsettled").exists()
