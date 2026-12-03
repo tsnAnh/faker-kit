@@ -9,7 +9,13 @@
     "coding rule": 140
   },
   "dispatch_skill": {
-    "core_bytes": 27000,
-    "babysit_wake_bytes": 29000
-  }
+    "core_bytes": 25300,
+    "babysit_wake_bytes": 27500
+  },
+  "chief_skill": {
+    "core_bytes": 18900,
+    "loop_wake_bytes": 20100,
+    "digest_wake_bytes": 19700
+  },
+  "operating_bytes": 11900
 }

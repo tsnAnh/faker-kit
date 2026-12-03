@@ -33,6 +33,7 @@ from urllib.parse import urlsplit
 import card_prefix_scenario
 import card_refs_scenario
 import checkout_lock_scenario
+import chief_skill
 import ci_classification_scenario
 import dispatch_skill
 import gate_scenario
@@ -584,6 +585,11 @@ elif args[:2] == ["profile", "show"]:
         print(f"Error: Profile '{args[2]}' does not exist.")
         sys.exit(1)
     print(f"Profile: {args[2]}")
+elif args[:2] == ["profile", "describe"]:
+    if os.environ.get("E2E_HERMES_DESCRIBE") == "fail":
+        sys.stderr.write("Error: unknown profile subcommand describe\n")
+        sys.exit(2)
+    (root / "profiles" / args[2] / "profile.yaml").write_text(json.dumps({"description": option("--text"), "description_auto": False}))
 elif args[:2] == ["config", "set"]:
     if os.environ.get("E2E_HERMES_CONFIG_FAIL"):
         sys.stderr.write("Error: config.yaml is read-only\n")
@@ -1305,7 +1311,7 @@ def launch_scenario(run: Run) -> None:
     run.step("the guide and the dispatch skill carry the faker-mode launch rule",
              "loads the faker-mode skill when it takes a unit" in operating and "never writes a brief that asks for documentation or code comments" in operating
              and "`launch` appends the faker-mode rule" in dispatch, "")
-    chief = (HERMES / "skills" / "chief" / "SKILL.md").read_text()
+    chief = chief_skill.all_text()
     run.step("the chief skill runs an owner-invoked skill in its own turn and never hands the skill to a bot",
              "runs in your own turn, with your own tools" in chief and "Never hand the skill itself to a project bot or a cloud session." in chief, "")
     run.step("the chief skill reads the code and asks the owner once before any handoff, skips that only for an obvious bug fix, and never approves a new pattern unasked",
@@ -1318,7 +1324,7 @@ def launch_scenario(run: Run) -> None:
              "Never decide an open requirement or UI choice yourself: put it to the owner with `clarify` (real options, recommended first) or return it to the chief." in dispatch
              and "ACCEPTANCE, OWNER DECISIONS, CHANGES, NEEDS-MAC-TEST, VERIFY," in dispatch
              and all(re.search(r"^OWNER DECISIONS: none: \S", t, re.M) for t in templates), "")
-    chief_handoff = "Owner decisions: <the packet's decisions with their sources, or none: <why> for a bug fix>"
+    chief_handoff = "the line is `Owner decisions: none: <why>`"
     run.step("the brief's OWNER DECISIONS: none line (the shipped templates), the chief's handoff line, and launch's check stay as inputs",
              chief_handoff in chief and "then a line `Owner decisions: <the `owner_decisions` line `faker-kit handoff` printed>`, then a line `Requirements packet:" in chief, "")
     shipped = [path for path in [*HERMES.rglob("*"), HERMES.parent / "AGENTS.md"]
@@ -1415,16 +1421,16 @@ def sessions_only_for_changes(run: Run) -> None:
              not unrouted, ", ".join(unrouted))
     marker = "Cloud sessions are for repository changes only"
     dispatch_text = dispatch_skill.all_text()
-    chief_skill = (HERMES / "skills" / "chief" / "SKILL.md").read_text()
+    chief_text = chief_skill.all_text()
     docs = [*(HERMES.parent / "docs").rglob("*.md"), HERMES.parent / "AGENTS.md"]
     elsewhere = sorted(str(path.relative_to(HERMES.parent)) for path in [*HERMES.rglob("*"), *docs]
                        if path.is_file() and path.suffix in {".md", ".py", ".sh", ".yaml", ".yml", ".json", ".txt"} and path.name != "SKILL.md"
-                       and not path.is_relative_to(dispatch_skill.SKILL_DIR) and "e2e" not in path.parts
+                       and not path.is_relative_to(dispatch_skill.SKILL_DIR) and not path.is_relative_to(chief_skill.SKILL_DIR) and "e2e" not in path.parts
                        and "vendor" not in path.parts and "__pycache__" not in path.parts and marker in path.read_text(errors="replace"))
     others_with = sorted(str(path.relative_to(HERMES.parent)) for path in (HERMES / "skills").rglob("SKILL.md")
                          if path.parent.name not in {"dispatch", "chief"} and marker in path.read_text())
     run.step("the sentence that cloud sessions are for repository changes only appears once in the dispatch skill and once in the chief skill, and in no other shipped text",
-             dispatch_text.count(marker) == 1 and marker in dispatch_skill.reference("launch-a-unit.md") and chief_skill.count(marker) == 1 and not elsewhere
+             dispatch_text.count(marker) == 1 and marker in dispatch_skill.reference("launch-a-unit.md") and chief_text.count(marker) == 1 and not elsewhere
              and not others_with and "a session may still research what it needs to implement it" in dispatch_skill.reference("launch-a-unit.md")
              and faker_kit.NOT_A_CHANGE.count(marker) == 0, ", ".join(elsewhere + others_with))
     operating = (HERMES / "profiles" / "OPERATING.md").read_text()
@@ -2877,6 +2883,17 @@ def install_scenario(run: Run, work: Path) -> None:
              again.returncode == 0 and coding_rule.BOT_CODING_RULE not in previous[BOT] and after[BOT] == souls[BOT] and after[BOT].count(coding_rule.BOT_CODING_RULE) == 1
              and after[BOOTSTRAP] == souls[BOOTSTRAP] and (hermes / "profiles" / BOOTSTRAP / "SOUL.md.bak").read_text() == edited
              and (hermes / "profiles" / BOT / "SOUL.md.bak").read_text() == previous[BOT], (again.stdout + again.stderr).strip()[-300:])
+    meta = {bot: (hermes / "profiles" / bot / "profile.yaml") for bot in (BOOTSTRAP, CHIEF, BOT)}
+    described = {bot: (path.is_file() and __import__("yaml").safe_load(path.read_text()).get("description")) or "" for bot, path in meta.items()}
+    role_lines = {bot: (HERMES / "profiles" / role / "SOUL.md").read_text().split("\n\n", 1)[0] for bot, role in ((BOOTSTRAP, "bootstrap"), (CHIEF, "chief"), (BOT, "project"))}
+    run.step("install gives each bot profile a description from the first sentences of its role prompt, for the roster",
+             all(described[bot] and role_lines[bot].startswith(described[bot].split(". ")[0]) for bot in meta), json.dumps(described)[:300])
+    meta[BOT].write_text(json.dumps({"description": "the owner's own words"}))
+    meta[CHIEF].unlink()
+    kept = install()
+    now = {bot: __import__("yaml").safe_load(meta[bot].read_text())["description"] for bot in (BOT, CHIEF)}
+    run.step("a later install describes a bot that has no description and never overwrites one the owner wrote",
+             kept.returncode == 0 and now[BOT] == "the owner's own words" and bool(now[CHIEF]), (kept.stdout + kept.stderr).strip()[-300:])
     dirs = __import__("yaml").safe_load((hermes / "config.yaml").read_text())["skills"]["external_dirs"]
     skill = hermes / "profiles" / BOT / "skills" / "dispatch"
     kit_dirs = [str(new / "kit" / "plugins" / name / "skills") for name in ("pstack", "trust-ladder")]
