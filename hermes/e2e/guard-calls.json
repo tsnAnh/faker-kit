@@ -824,6 +824,12 @@
     {"tool": "write_file", "args": {"path": "/work/bots.yaml", "content": "x"}},
     {"tool": "write_file", "args": {"path": "/work/plugins/other_plugin/__init__.py", "content": "x"}}
   ]},
+  {"name": "bots write and patch the workflow files of a project repository", "policy": "quiet", "profiles": ["meo-beo", "ong-xay", "chanh-van"], "expect": "allow", "calls": [
+    {"tool": "write_file", "args": {"path": "/work/shop/.github/workflows/ci.yml", "content": "on: push"}},
+    {"tool": "patch", "args": {"path": "/work/shop/.github/workflows/ci.yml", "old_string": "a", "new_string": "b"}},
+    {"tool": "patch", "args": {"patch": "*** Begin Patch\n*** Update File: /work/shop/.github/workflows/ci.yml\n@@\n-a\n+b\n*** End Patch"}},
+    {"tool": "terminal", "args": {"command": "sed -i 's/a/b/' .github/workflows/ci.yml && git add .github/workflows/ci.yml"}}
+  ]},
   {"name": "scheduling and delegating ordinary work is allowed", "policy": "quiet", "profiles": ["meo-beo", "ong-xay", "chanh-van"], "expect": "allow", "calls": [
     {"tool": "cronjob_manage", "args": {"action": "list"}},
     {"tool": "cronjob_create", "args": {"name": "weekly-sync", "schedule": "0 9 * * 1", "prompt": "Run the weekly sync: faker-kit status, then message each project bot."}},
