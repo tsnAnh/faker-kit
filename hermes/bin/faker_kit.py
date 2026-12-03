@@ -39,7 +39,7 @@ from faker_kit_asks import finished_units, owner_asks
 from faker_kit_attempts import MergedCheck, Verdict, earlier_attempts, judge, merged_answer, merged_of, named_elsewhere, owner_of, replacement_of, unit_pulls_of, work_owners
 from faker_kit_backfill import backfill, backfill_refs
 from faker_kit_batch import HeldRunners, read_steps, run_steps
-from faker_kit_canary import Canary, GithubWorld, Plan, Said, quota_held
+from faker_kit_canary import Canary, GithubWorld, Plan, Said, quota_held, turn_failed
 from faker_kit_card_watch import (
     LAUNCH_RUN,
     STALE_LAUNCH_REASON,
@@ -3237,7 +3237,8 @@ class Kit:
             return None
         project = next(p for p in (machine.projects if machine else ()) if p.bot == setting.bot)
         profiles = [self.profiles.home(name) for name in dict.fromkeys((setting.bot, *([machine.chief] if machine and machine.chief else [])))]
-        world = GithubWorld(Gh(self.home, "canary", project.repo, self.run), SessionReports(self.home, setting.bot, self.now), lambda: quota_held(profiles, self.now()))
+        world = GithubWorld(Gh(self.home, "canary", project.repo, self.run), SessionReports(self.home, setting.bot, self.now), lambda: quota_held(profiles, self.now()),
+                            lambda since: turn_failed(self.profiles.home(str(machine.chief if machine else "")) / "cron" / "jobs.json", since))
         return Canary(self.home, Plan(setting.bot, project.project, project.repo, setting.at), world, self.now)
 
     def canary_command(self, action: str, as_json: bool) -> object:

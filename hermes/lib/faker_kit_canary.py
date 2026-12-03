@@ -12,11 +12,13 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Protocol
 
+from faker_kit_cron_list import StoreUnreadable, stored_last_run
 from faker_kit_gh import Gh, Refused
 from faker_kit_reports import VERIFY_SUFFIX, SessionReports
 
 FOLDER = "canary"
 STATE_FILE = "state.json"
+JOB = "faker-kit-canary"
 VERSION = 1
 FILE = "canary.txt"
 KEEP_DAYS = 30
@@ -60,6 +62,8 @@ class World(Protocol):
 
     def quota_held(self) -> bool: ...
 
+    def turn_failed(self, since: float) -> bool: ...
+
 
 @dataclass
 class Record:
@@ -69,6 +73,7 @@ class Record:
     key: str = ""
     bot: str = ""
     entered: dict[str, float] = field(default_factory=dict)
+    told_at: float = 0.0
     unit: str | None = None
     pr: int | None = None
     pr_url: str | None = None
@@ -116,13 +121,15 @@ def parse_record(data: object) -> Record:
     if (stage != IDLE and stage not in STAGES) or not isinstance(entered, dict) or not isinstance(history, list):
         raise Refused("the canary state is not in the expected shape; move canary/state.json aside and the next tick starts fresh")
     text = {name: str(data.get(name) or "") for name in ("day", "skip", "key", "bot")}
-    return Record(stage=stage, **text, entered={str(k): float(v) for k, v in entered.items() if k in STAGES and isinstance(v, (int, float))},
+    told_at = data.get("told_at")
+    return Record(stage=stage, **text, told_at=float(told_at) if isinstance(told_at, (int, float)) else 0.0,
+                  entered={str(k): float(v) for k, v in entered.items() if k in STAGES and isinstance(v, (int, float))},
                   unit=str(data["unit"]) if data.get("unit") else None, pr=pr if isinstance(pr, int) and not isinstance(pr, bool) else None,
                   pr_url=str(data["pr_url"]) if data.get("pr_url") else None, history=[row for row in history if isinstance(row, dict)])
 
 
 def record_fields(record: Record) -> dict[str, object]:
-    return {"version": VERSION, "stage": record.stage, "day": record.day, "skip": record.skip, "key": record.key, "bot": record.bot, "entered": record.entered,
+    return {"version": VERSION, "stage": record.stage, "day": record.day, "skip": record.skip, "key": record.key, "bot": record.bot, "entered": record.entered, "told_at": record.told_at,
             "unit": record.unit, "pr": record.pr, "pr_url": record.pr_url, "history": record.history}
 
 
@@ -188,7 +195,7 @@ class Canary:
             record.skip = today
             return Said()
         record.stage, record.day, record.key = ASKED, today, key_for(today, self.plan.repo)
-        record.entered, record.unit, record.pr, record.pr_url = {ASKED: now}, None, None, None
+        record.entered, record.told_at, record.unit, record.pr, record.pr_url = {ASKED: now}, now, None, None, None
         return Said("task", self.task(record), ASKED)
 
     def task(self, record: Record) -> str:
@@ -210,6 +217,9 @@ class Canary:
             said = Said("fault", self.fault(record, missing, waited, seen), missing)
             self.settle(record, now, None, missing)
             return said
+        if record.stage == ASKED and self.world.turn_failed(record.told_at or asked):
+            record.told_at = now
+            return Said("task", self.task(record), ASKED)
         return Said()
 
     def progress(self, record: Record, seen: Seen, now: float) -> None:
@@ -251,6 +261,15 @@ def stamp_of(text: object) -> float | None:
     return moment.replace(tzinfo=moment.tzinfo or UTC).timestamp()
 
 
+def turn_failed(jobs_file: Path, since: float) -> bool:
+    try:
+        last = stored_last_run(jobs_file, JOB)
+    except StoreUnreadable:
+        return False
+    ran = stamp_of(last.at) if last is not None else None
+    return last is not None and ran is not None and ran > since and not last.finished
+
+
 def quota_held(profiles: list[Path], now: float) -> bool:
     for home in profiles:
         try:
@@ -266,11 +285,14 @@ def quota_held(profiles: list[Path], now: float) -> bool:
 
 
 class GithubWorld:
-    def __init__(self, gh: Gh, reports: SessionReports, quota_held: Callable[[], bool]) -> None:
-        self.gh, self.reports, self.held = gh, reports, quota_held
+    def __init__(self, gh: Gh, reports: SessionReports, quota_held: Callable[[], bool], turn_failed: Callable[[float], bool]) -> None:
+        self.gh, self.reports, self.held, self.failed = gh, reports, quota_held, turn_failed
 
     def quota_held(self) -> bool:
         return self.held()
+
+    def turn_failed(self, since: float) -> bool:
+        return self.failed(since)
 
     def seen(self, line: str, asked_at: float) -> Seen:
         launched = sorted((r for r in self.reports.all() if r.launched >= asked_at and not r.unit.endswith(VERIFY_SUFFIX)), key=lambda r: r.launched)
