@@ -378,6 +378,10 @@ if args[0] == "api":
             save()
         answer(row)
     elif route.startswith(prefix + "/compare/"):
+        reach = state.get("compare_status", {}).get(route.rsplit("/compare/", 1)[-1])
+        if reach is not None:
+            answer({"status": reach})
+            raise SystemExit
         start = state.get("merge_bases", {}).get(route.rsplit("...", 1)[-1])
         if start is not None:
             answer({"merge_base_commit": {"sha": start}})
@@ -5139,6 +5143,7 @@ SCENARIOS: dict[str, Callable[[Ctx], None]] = {
     "summary-items": lambda c: summary_items_scenario.summary_scenario(c.run()),
     "session-conflicts": lambda c: session_conflicts_scenario.conflicts_scenario(c.run()),
     "session-ci": lambda c: session_ci_scenario.ci_scenario(c.run(), check_run, workflow_run, CI_PATH),
+    "session-ci-base": lambda c: session_ci_scenario.base_excuse_scenario(c.run(), check_run, workflow_run, CI_PATH),
     "pending-merge": lambda c: pending_merge_scenario.pending_merge_scenario(c.run(), open_gates, OwnerBed),
     "merge-gate": lambda c: merge_verdict_scenario.merge_verdict_scenario(c.run(), open_gates, OwnerBed, add_review_noise),
     "merged-gates": lambda c: merged_gates_scenario.merged_gates_scenario(c.run(), open_gates),

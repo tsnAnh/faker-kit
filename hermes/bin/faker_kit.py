@@ -227,6 +227,8 @@ from faker_kit_refs import belongs_elsewhere, ensure_prefix, find_ref, foreign, 
 from faker_kit_refusals import Refusals
 from faker_kit_reports import (
     ANSWER_CHARS,
+    DONE,
+    FAILED,
     NONCE_FIELD,
     NOTE_FIELD,
     STATE_FIELD,
@@ -2737,8 +2739,9 @@ class Kit:
         opened: list[str] = []
         logins: list[str] = []
         reports = SessionReports(self.home, caller.name, self.now)
-        base = red.BaseRed(gh, next((c.slug for c in cards.values() if c.slug.startswith(red.MAIN_UNIT_PREFIX) and self.open_unit(c, caller)), None))
-        for pull in gh.open_pulls():
+        open_pulls = gh.open_pulls()
+        base = red.BaseRed(gh, self.main_fix(cards, caller, open_pulls, reports))
+        for pull in open_pulls:
             number, unit = int(pull["number"]), unit_of(pull)
             head = str((pull.get("head") or {}).get("sha") or "")
             tries = (unit, f"{unit}{red.REPLACEMENT_SUFFIX}") if unit else ()
@@ -2781,15 +2784,26 @@ class Kit:
                 rows[number] = updated
                 continue
             inherited = [] if card.slug.startswith(red.MAIN_UNIT_PREFIX) else base.also_failing(pull, names)
-            if len(inherited) == len(names):
+            holds = bool(inherited) and base.waits(pull, runs, statuses, self.now())
+            if holds and len(inherited) == len(names):
                 rows[number] = base.row(pull, names)
                 continue
-            own = red.short([name for name in names if name not in inherited])
-            rows[number] = self.ci_action(caller, kanban, card, fact, next_unit, wait, own, red.short(inherited), pull, dry_run)
+            own = red.short([name for name in names if not holds or name not in inherited])
+            rows[number] = self.ci_action(caller, kanban, card, fact, next_unit, wait, own, red.short(inherited), holds, pull, dry_run)
         for row in rows.values():
             if row["decision"] in (red.MAIN_ACTION, red.FIX_ACTION, red.REPLACE) and "line" in row:
                 row["line"] = f"{row['line']} (repository {caller.repo})"
         return {"dry_run": dry_run, "open": opened, "ci": [rows[n] for n in sorted(rows)]}
+
+    def main_fix(self, cards: dict[str, Card], caller: Bot, open_pulls: list[dict], reports: SessionReports) -> red.MainFix | None:
+        card = next((c for c in cards.values() if c.slug.startswith(red.MAIN_UNIT_PREFIX) and self.open_unit(c, caller)), None)
+        if card is None or card.header is None:
+            return None
+        numbers = set(pull_numbers(card.header))
+        heads = tuple(str((p.get("head") or {}).get("sha") or "") for p in open_pulls if int(p["number"]) in numbers)
+        report = reports.read(card.slug)
+        sessioned = any(s and SESSION_ID.fullmatch(s) for s in (session_of(card.header), *card.header.lines("Session"))) or bool(card.header.fields.get("Thread"))
+        return red.MainFix(card.slug, heads, sessioned and (report is None or report.state not in (FAILED, DONE)))
 
     @staticmethod
     def open_unit(card: Card, caller: Bot) -> bool:
@@ -2828,13 +2842,15 @@ class Kit:
         if updated is not None:
             return updated, True
         inherited = base.also_failing(pull, failed)
-        if len(inherited) == len(failed):
+        holds = bool(inherited) and base.waits(pull, runs, statuses, self.now())
+        if holds and len(inherited) == len(failed):
             return base.row(pull, failed), True
-        names = red.short([name for name in failed if name not in inherited])
-        line = red.fix_line(number, head, unit or red.fix_unit(number), str((pull.get("head") or {}).get("ref") or ""), names)
+        names = red.short([name for name in failed if not holds or name not in inherited])
+        line = red.fix_line(number, head, unit or red.fix_unit(number), str((pull.get("head") or {}).get("ref") or ""), names, [] if holds else red.short(inherited),
+                            str((pull.get("base") or {}).get("ref") or ""))
         return {**row, "decision": red.FIX_ACTION, "action": red.FIX_ACTION, "failing": names, "unit": unit or red.fix_unit(number), "line": line}, True
 
-    def ci_action(self, caller: Bot, kanban: Kanban, card: Card, fact: Facts, next_unit: str | None, wait: float, names: list[str], on_base: list[str], pull: dict, dry_run: bool) -> dict:
+    def ci_action(self, caller: Bot, kanban: Kanban, card: Card, fact: Facts, next_unit: str | None, wait: float, names: list[str], on_base: list[str], holds: bool, pull: dict, dry_run: bool) -> dict:
         decision = red.decide(fact, next_unit, wait)
         branch = str((pull.get("head") or {}).get("ref") or "")
         row: dict[str, object] = {"pr": fact.number, "head": fact.head, "decision": decision, "action": "none", "draft": fact.draft, "failing": names}
@@ -2860,7 +2876,7 @@ class Kit:
                 return {**row, "action": "none", "reason": "this head was already handled"}
             if decision == red.STEER:
                 kanban.edit_body(fresh.id, with_ci_followup(fresh.header, fact.head, self.stamp()))
-                message = red.followup_message(fact.number, names, on_base, str((pull.get("base") or {}).get("ref") or ""))
+                message = red.followup_message(fact.number, names, on_base, str((pull.get("base") or {}).get("ref") or ""), holds)
                 if t3:
                     call = {"tool": "mcp__t3code__t3_thread_send", "args": {"threadId": thread, "message": message}}
                     return {**row, "action": "steer-t3", "thread": thread, "call": call,

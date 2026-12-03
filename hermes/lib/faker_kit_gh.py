@@ -279,6 +279,9 @@ class Gh:
     def merge_base(self, base: str, head: str) -> str:
         return str((self.json(f"repos/{self.repo}/compare/{base}...{head}").get("merge_base_commit") or {}).get("sha") or "")
 
+    def compare_status(self, base: str, head: str) -> str:
+        return str(self.json(f"repos/{self.repo}/compare/{base}...{head}?per_page=1").get("status") or "")
+
     def update_branch(self, number: int, head: str) -> None:
         self.run(["api", "-X", "PUT", f"repos/{self.repo}/pulls/{int(number)}/update-branch", "-f", f"expected_head_sha={head}"])
 
