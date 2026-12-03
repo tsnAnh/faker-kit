@@ -75,7 +75,8 @@ def ci_scenario(run: Run, check_run: Callable[..., dict], workflow_run: Callable
 
     cases: list[tuple[int, str, dict, str | None]] = [
         (51, "red-code", {}, SESSION), (52, "red-billing", {}, SESSION), (53, "red-never-started", {}, SESSION), (54, "red-queued", {}, SESSION),
-        (55, "red-silent", {}, SESSION), (56, "red-third", {}, SESSION), (57, "red-t3", {}, None), (58, "late-2", {}, SESSION), (59, "red-unlabeled", {"labels": []}, SESSION),
+        (55, "red-silent", {}, SESSION), (56, "red-third", {}, SESSION), (57, "red-t3", {}, None), (58, "late-2", {}, SESSION),
+        (65, "fix-pr-65", {}, SESSION), (59, "red-unlabeled", {"labels": []}, SESSION),
         (60, "red-no-session", {}, None), (61, "red-inside-window", {}, SESSION), (62, "green-code", {}, SESSION), (63, "red-draft", {"draft": True}, SESSION),
         (64, "red-running-over", {}, SESSION),
     ]
@@ -87,7 +88,7 @@ def ci_scenario(run: Run, check_run: Callable[..., dict], workflow_run: Callable
     running = {**check_run("check", suite(64), "", "in_progress"), "id": 8064, "started_at": ago(361)}
 
     def seed(state: dict) -> None:
-        for number in (51, 55, 56, 57, 58, 59, 60, 61, 63):
+        for number in (51, 55, 56, 57, 58, 59, 60, 61, 63, 65):
             put(state, number, sha(number), [failing(number)])
         put(state, 52, sha(52), [billing])
         state["annotations"]["8052"] = [{"message": PAYMENTS}]
@@ -107,6 +108,7 @@ def ci_scenario(run: Run, check_run: Callable[..., dict], workflow_run: Callable
     add_text("red-third", f"CI follow-up: head {sha(56, 8)} {stamp(300)}")
     add_text("red-third", f"CI follow-up: head {sha(56, 9)} {stamp(120)}")
     add_text("late-2", f"CI follow-up: head {sha(58)} {stamp(46)}")
+    add_text("fix-pr-65", f"CI follow-up: head {sha(65)} {stamp(46)}")
     add_text("red-inside-window", f"CI follow-up: head {sha(61)} {stamp(5)}")
 
     named = project("session", "ci", "12")
@@ -116,12 +118,12 @@ def ci_scenario(run: Run, check_run: Callable[..., dict], workflow_run: Callable
 
     mutations, before_claude, before_writes = board.mutations(), claude_calls(run), len(writes(run))
     rows = pass_over("--dry-run")
-    wants = {51: "would steer", 52: "none", 53: "none", 54: "none", 55: "would replace", 56: "tell-owner", 57: "would steer", 58: "tell-owner", 59: "none", 60: "tell-owner",
+    wants = {51: "would steer", 52: "none", 53: "none", 54: "none", 55: "would replace", 56: "tell-owner", 57: "would steer", 58: "would replace", 65: "tell-owner", 59: "none", 60: "tell-owner",
              61: "none", 62: "none", 63: "would steer", 64: "none"}
     got = {n: rows.get(n, {}).get("action") for n in wants}
     run.step("session ci --dry-run: a code failure is followed up (draft or ready, session or T3 thread), a silent one after the window is handed to the bot to replace, "
-             "a third failing head and a unit with no session "
-             "or already a replacement go to the owner; billing, never started, queued, green, unlabeled and a follow-up inside the window start nothing",
+             "a replacement gets one fix unit of its own, a third failing head, a unit with no session and a fix unit that failed need a person; "
+             "billing, never started, queued, green, unlabeled and a follow-up inside the window start nothing",
              got == wants and rows[51]["failing"] == ["build"], json.dumps(got) + json.dumps({n: rows.get(n, {}).get("reason") for n in (51, 55)}))
     run.step("session ci --dry-run: sends no message, starts no session, edits no card and writes nothing to GitHub",
              claude_calls(run) == before_claude and board.mutations() == mutations and len(writes(run)) == before_writes, f"calls={claude_calls(run) - before_claude}")
@@ -139,7 +141,8 @@ def ci_scenario(run: Run, check_run: Callable[..., dict], workflow_run: Callable
              and f"CI follow-up: head {sha(51)} " in board.body(key("red-code")) and f"CI follow-up: head {sha(63)} " in board.body(key("red-draft")), json.dumps(live[51]))
     text = steers[0]["argv"][3]
     run.step("session ci: the message names the pull request and its failing checks, says fix on the existing branch, rerun and push, opens nothing new, and carries no pull request text",
-             text == "PR #51 has failing checks: build. Read the failing logs, fix the cause on your existing branch, rerun the checks you ran and push. Do not open a new pull request or branch."
+             text == ("PR #51 has failing checks: build. If main is ahead of your branch, merge it first (it may hold the fix). Read the failing logs, fix the cause on your existing branch, "
+                      "run the same commands CI runs and push. Do not open a new pull request or branch.")
              and "Change for" not in text, text[:200])
     t3 = live[57]
     run.step("session ci: a T3 unit is steered with its thread message path, recorded once, and no claude session is touched for it",
@@ -148,13 +151,15 @@ def ci_scenario(run: Run, check_run: Callable[..., dict], workflow_run: Callable
              json.dumps(t3)[:300])
     second = live[55]
     run.step("session ci: a head still red after the window with no new push starts no session and closes no card: the gate line tells the bot to replace the unit once, with the real close and "
-             "unit commands, the branch and the failing checks, and a unit that already is a replacement goes to the owner instead",
+             "unit commands, the branch and the failing checks, and a replacement is followed by the pull request's one fix unit, which is never replaced again",
              second["action"] == "replace" and second["unit"] == "red-silent" and not starts and "claude/red-silent" in second["line"] and "build" in second["line"]
              and "faker-kit loop close red-silent --as superseded" in second["line"] and "faker-kit loop unit red-silent-2" in second["line"]
-             and board.by_key()[key("red-silent")]["status"] != "archived" and key("red-silent-2") not in board.by_key() and live[58]["action"] == "tell-owner",
+             and board.by_key()[key("red-silent")]["status"] != "archived" and key("red-silent-2") not in board.by_key() and live[58]["action"] == "replace"
+             and "faker-kit loop unit fix-pr-58" in live[58]["line"]
+             and live[65]["action"] == "tell-owner",
              json.dumps(second)[:400])
     run.step("session ci: the owner lines are the same as in the dry run and nothing was sent or started for them",
-             {n: live[n].get("line") for n in (56, 58, 60)} == {n: rows[n]["line"] for n in (56, 58, 60)} and live[56]["line"] == f"PR #56 has failing checks again after 2 follow-ups, head {sha(56)}"
+             {n: live[n].get("line") for n in (56, 60, 65)} == {n: rows[n]["line"] for n in (56, 60, 65)} and live[56]["line"] == f"PR #56 has failing checks again after 2 follow-ups, head {sha(56)}"
              and live[60]["line"].endswith(f"no session to ask, head {sha(60)}"), json.dumps(live[56]))
 
     mutations, before_claude = board.mutations(), claude_calls(run)
@@ -184,6 +189,50 @@ def ci_scenario(run: Run, check_run: Callable[..., dict], workflow_run: Callable
     third = pass_over()
     run.step("session ci: a third failing head goes to the owner and sends nothing", third[51]["action"] == "tell-owner" and "after 2 follow-ups" in third[51]["line"]
              and claude_calls(run) == before_claude + 1, json.dumps(third[51]))
+
+    before_claude, mutations = claude_calls(run), board.mutations()
+    doctor = {**check_run("doctor", suite(90), "failure"), "id": 9001, "completed_at": ago(1)}
+    units = [(90, "early-red"), (91, "main-red"), (92, "main-red-too"), (93, "both-red"), (94, "went-idle")]
+    run.update_gh(lambda gh: gh["pulls"].extend({**run.pull(n, sha(n)), "body": f"Unit: {unit}\n\nChange for {unit}", "branch": f"claude/{unit}"} for n, unit in units))
+
+    def seed_base(gh: dict) -> None:
+        gh["check_runs"]["main"] = [doctor, check_run("build", 1, "success")]
+        put(gh, 90, sha(90), [{**failing(90), "completed_at": ago(1)}, check_run("slow", suite(90), "", "in_progress")])
+        put(gh, 91, sha(91), [doctor])
+        put(gh, 92, sha(92), [doctor])
+        put(gh, 93, sha(93), [doctor, failing(93)])
+        put(gh, 94, sha(94), [failing(94)])
+    run.update_gh(seed_base)
+    for number, unit in units:
+        assert project("loop", "unit", unit, "--title", f"Visitors see change {number}", "--pr", str(number))[0] == 0
+        add_footer(unit, f"Session: https://claude.ai/code/{SESSION}")
+    add_text("went-idle", f"CI follow-up: head {sha(94)} {stamp(14)}")
+    reports = run.team / "reports" / BOT
+    reports.mkdir(parents=True, exist_ok=True)
+    (reports / "went-idle.json").write_text(json.dumps({
+        "version": 1, "unit": "went-idle", "nonce": "0" * 16, "launched": run.clock - 3600, "session": None, "state": "idle", "note": "", "at": run.clock - 13 * 60,
+        "explicit_state": None, "explicit_note": "", "explicit_at": None, "answering": None, "answered": None, "pr": None, "head": ""}))
+    based = pass_over()
+    run.step("session ci: a head whose other checks still run is followed up once they finish, with every failing check in the one message",
+             based[90]["action"] == "none" and "other checks" in based[90]["reason"] and f"head {sha(90)}" not in board.body(key("early-red")), json.dumps(based[90]))
+    main_unit = based[91].get("unit", "")
+    run.step("session ci: pull requests that fail only what main fails too get no follow-up; the bot gets one line, for one unit that fixes main",
+             based[91]["action"] == "launch-main-fix" and main_unit.startswith("fix-main-doctor-") and f"faker-kit loop unit {main_unit} --title" in based[91]["line"]
+             and based[92]["action"] == "none" and "fixes it there" in based[92]["reason"], json.dumps([based[91], based[92]])[:500])
+    said = [c["argv"][3] for c in sent()[before_claude:]]
+    run.step("session ci: a pull request that also fails a check of its own is followed up for that one only and told to leave main's",
+             based[93]["action"] == "steered" and based[93]["failing"] == ["build"] and len(said) == 1
+             and "failing checks: build." in said[0] and "Leave doctor: main fails it too" in said[0], str(said)[:400])
+    run.step("session ci: a session that went idle after the follow-up without a push is replaced after 12 minutes instead of 45",
+             based[94]["action"] == "replace" and "faker-kit loop unit went-idle-2" in based[94]["line"], json.dumps(based[94])[:300])
+    assert project("loop", "unit", main_unit, "--title", "Main passes its doctor check", "--pr", "95")[0] == 0
+    add_footer(main_unit, f"Session: https://claude.ai/code/{SESSION}")
+    run.update_gh(lambda gh: (gh["pulls"].append({**run.pull(95, sha(95)), "body": f"Unit: {main_unit}\n\nFix", "branch": "claude/fix-main"}), put(gh, 95, sha(95), [doctor]),
+                              put(gh, 90, sha(90), [failing(90), check_run("slow", suite(90), "failure")])))
+    fixing = pass_over()
+    run.step("session ci: while the unit that fixes main is open no second one is asked for, and its own pull request is followed up for the check it has to fix",
+             fixing[91]["action"] == "none" and main_unit in fixing[91]["reason"] and fixing[95]["action"] == "steered" and fixing[95]["failing"] == ["doctor"]
+             and fixing[90]["failing"] == ["build", "slow"] and fixing[90]["action"] == "steered", json.dumps([fixing[91], fixing[95], fixing[90]])[:600])
 
     extras = [(80, {}), (81, {}), (82, {"labels": []}), (83, {"author": "someone-else"}), (84, {})]
     run.update_gh(lambda gh: gh["pulls"].extend({**run.pull(n, sha(n)), "body": f"Change {n}", "branch": f"claude/fix-{n}", **extra} for n, extra in extras))

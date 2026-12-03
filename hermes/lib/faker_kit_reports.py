@@ -225,6 +225,10 @@ class SessionReports:
     def read(self, unit: str) -> Report | None:
         return read_report(self.path(unit)) if UNIT.match(unit) else None
 
+    def rested_at(self, unit: str) -> float | None:
+        report = self.read(unit)
+        return report.at if report is not None and report.state in (IDLE, BLOCKED, DONE, FAILED) else None
+
     def write(self, report: Report) -> None:
         target = self.path(report.unit)
         temp = target.with_name(f".{target.name}.{os.getpid()}")

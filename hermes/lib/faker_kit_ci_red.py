@@ -1,11 +1,17 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass, field
 
 from faker_kit_conflicts import BRANCH, FOLLOWUP_TIMEOUT_SECONDS, Facts, not_ours
+from faker_kit_gh import Gh, Refused
 from faker_kit_merge import Outcome, parse_checks
+from faker_kit_reviews import instant
 
 RED_WINDOW_SECONDS = FOLLOWUP_TIMEOUT_SECONDS
+RESTED_WINDOW_SECONDS = 12 * 60
+SETTLE_SECONDS = 10 * 60
+SETTLING = "other checks of this head still run, so the follow-up waits for the whole list"
 MAX_STEERS = 2
 REPLACEMENT_SUFFIX = "-2"
 UNIT_ID_CHARS = 64
@@ -17,23 +23,57 @@ NO_ACTION = "none"
 STEER = "steer"
 REPLACE = "replace"
 TELL_OWNER = "tell-owner"
+FIX_ACTION = "launch-fix"
+FIX_UNIT_PREFIX = "fix-pr-"
+MAIN_ACTION = "launch-main-fix"
+MAIN_UNIT_PREFIX = "fix-main-"
 
 
-def decide(facts: Facts, replacement: bool) -> str:
+def fix_unit(number: int) -> str:
+    return f"{FIX_UNIT_PREFIX}{number}"
+
+
+def successor(unit: str, number: int) -> str | None:
+    if unit.startswith(FIX_UNIT_PREFIX):
+        return None
+    again = f"{unit}{REPLACEMENT_SUFFIX}"
+    return fix_unit(number) if unit.endswith(REPLACEMENT_SUFFIX) or len(again) > UNIT_ID_CHARS else again
+
+
+def slug_of(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:40].strip("-") or "checks"
+
+
+def settling(runs: list[dict], statuses: list[dict], now: float) -> bool:
+    if not any(check.outcome is Outcome.PENDING for check in parse_checks(runs, statuses)):
+        return False
+    ends = [instant(run.get("completed_at")) for run in runs if run.get("status") == "completed" and parse_checks([run], [])[0].outcome is Outcome.FAILED]
+    known = [at for at in ends if at is not None]
+    return bool(known) and now - min(known) < SETTLE_SECONDS
+
+
+def window(followups: tuple[tuple[str, float], ...], head: str, rested_at: float | None) -> float:
+    here = [at for sent, at in followups if sent == head]
+    return RESTED_WINDOW_SECONDS if here and rested_at is not None and rested_at >= max(here) else RED_WINDOW_SECONDS
+
+
+def decide(facts: Facts, next_unit: str | None, wait: float = RED_WINDOW_SECONDS) -> str:
     if not_ours(facts) is not None:
         return NO_ACTION
     here = [at for head, at in facts.followups if head == facts.head]
     if here:
-        if facts.now - max(here) < RED_WINDOW_SECONDS:
+        if facts.now - max(here) < wait:
             return NO_ACTION
-        return TELL_OWNER if replacement or len(facts.unit or "") + len(REPLACEMENT_SUFFIX) > UNIT_ID_CHARS else REPLACE
+        return REPLACE if next_unit else TELL_OWNER
     return TELL_OWNER if len(facts.followups) >= MAX_STEERS else STEER
 
 
-def failed_checks(runs: list[dict], statuses: list[dict]) -> list[str]:
+def failed_names(runs: list[dict], statuses: list[dict]) -> list[str]:
     names = [check.name for check in parse_checks(runs, statuses) if check.outcome is Outcome.FAILED]
-    cleaned = [UNSAFE_NAME.sub("?", " ".join(name.split()))[:NAME_CHARS] for name in names]
-    shown = list(dict.fromkeys(cleaned))
+    return list(dict.fromkeys(UNSAFE_NAME.sub("?", " ".join(name.split()))[:NAME_CHARS] for name in names))
+
+
+def short(shown: list[str]) -> list[str]:
     more = len(shown) - MAX_NAMES
     return shown[:MAX_NAMES] + ([f"and {more} more"] if more > 0 else [])
 
@@ -41,7 +81,7 @@ def failed_checks(runs: list[dict], statuses: list[dict]) -> list[str]:
 def owner_line(facts: Facts, reason: str) -> str:
     head = f"PR #{facts.number}"
     if reason == "replaced":
-        return f"{head} still has failing checks after the follow-up and no new push in {RED_WINDOW_SECONDS // 60} minutes, and this unit is already a replacement, head {facts.head}"
+        return f"{head} still has failing checks after the follow-up and no new push, and the pull request already had its fix session, head {facts.head}"
     if reason == "cap":
         return f"{head} has failing checks again after {MAX_STEERS} follow-ups, head {facts.head}"
     if reason == "no-session":
@@ -49,28 +89,30 @@ def owner_line(facts: Facts, reason: str) -> str:
     return f"{head} has failing checks and the follow-up was not delivered, head {facts.head}"
 
 
-def followup_message(number: int, names: list[str]) -> str:
+def followup_message(number: int, names: list[str], on_base: list[str], base: str) -> str:
     listed = ", ".join(names) or "its checks"
-    return (f"PR #{number} has failing checks: {listed}. Read the failing logs, fix the cause on your existing branch, rerun the checks you ran and push. "
-            "Do not open a new pull request or branch.")
+    target = base if BRANCH.match(base) else "the base branch"
+    inherited = f" Leave {', '.join(on_base)}: {target} fails it too and another unit fixes it there." if on_base else ""
+    return (f"PR #{number} has failing checks: {listed}. If {target} is ahead of your branch, merge it first (it may hold the fix). Read the failing logs, fix the cause on your existing branch, "
+            f"run the same commands CI runs and push. Do not open a new pull request or branch.{inherited}")
 
 
-def replace_line(facts: Facts, unit: str, branch: str, names: list[str]) -> str:
+def replace_line(facts: Facts, unit: str, next_unit: str, branch: str, names: list[str]) -> str:
     target = branch if BRANCH.match(branch) else "the pull request's branch"
     listed = ", ".join(names) or "its checks"
-    reason = f"failing checks, no push after the follow-up; replaced by {unit}{REPLACEMENT_SUFFIX}"
-    return (f"PR #{facts.number} still fails {listed} on head {facts.head}, {RED_WINDOW_SECONDS // 60} minutes after the follow-up and with no new push. "
+    reason = f"failing checks, no push after the follow-up; replaced by {next_unit}"
+    return (f"PR #{facts.number} still fails {listed} on head {facts.head} after the follow-up and with no new push. "
             f"The kit never relaunches it (a second paid session); you replace it once, never while the first session can still push. "
-            f"Run faker-kit loop close {unit} --as superseded --reason \"{reason}\", then faker-kit loop unit {unit}{REPLACEMENT_SUFFIX} --title \"<the unit's title>\", "
-            f"write its brief again (continue branch {target}, open no new pull request, name {listed}) and launch it; a second replacement needs the owner")
+            f"Run faker-kit loop close {unit} --as superseded --reason \"{reason}\", then faker-kit loop unit {next_unit} --title \"<the unit's title>\" --pr {facts.number}, "
+            f"write its brief again (continue branch {target}, open no new pull request, name {listed}) and launch it")
 
 
-FIX_ACTION = "launch-fix"
-FIX_UNIT_PREFIX = "fix-pr-"
-
-
-def fix_unit(number: int) -> str:
-    return f"{FIX_UNIT_PREFIX}{number}"
+def main_line(number: int, unit: str, names: list[str], base: str) -> str:
+    listed, target = ", ".join(names), base if BRANCH.match(base) else "the default branch"
+    return (f"PR #{number} fails only what {target} fails too ({listed}), so its own session cannot fix it and every pull request stays red until {target} is green. Fix it once: run "
+            f"faker-kit loop unit {unit} --title \"<what the fix changes>\", write its brief (CHANGES: repository: make {listed} pass on {target}; "
+            f"a new branch from {target}, its own pull request to {target}) "
+            "and launch it with faker-kit launch. Launch one session only, leave the other pull requests alone, and do not ask the owner")
 
 
 def fix_line(number: int, head: str, unit: str, branch: str, names: list[str]) -> str:
@@ -80,3 +122,36 @@ def fix_line(number: int, head: str, unit: str, branch: str, names: list[str]) -
             f"write its brief (CHANGES: repository: fix the failing checks of PR #{number}; continue branch {target}, open no new pull request, name {listed}) and launch it with faker-kit launch. "
             "Launch one session only (the same unit id is the same card, and launch refuses a card that already has a session or a launch claim), "
             "never merge, never open a second pull request, and do not ask the owner")
+
+
+@dataclass
+class BaseRed:
+    gh: Gh
+    unit: str | None
+    failing: dict[str, frozenset[str]] = field(default_factory=dict)
+    told: bool = False
+
+    def also_failing(self, pull: dict, names: list[str]) -> list[str]:
+        base = pull.get("base") or {}
+        branch = str(base.get("ref") or "")
+        if not names or not BRANCH.match(branch) or "/" in branch:
+            return []
+        if branch not in self.failing:
+            try:
+                self.failing[branch] = frozenset(failed_names(self.gh.check_runs(branch), self.gh.statuses(branch)))
+            except Refused:
+                self.failing[branch] = frozenset()
+        return [name for name in names if name in self.failing[branch]]
+
+    def row(self, pull: dict, names: list[str]) -> dict:
+        number, branch = int(pull["number"]), str((pull.get("base") or {}).get("ref") or "")
+        row = {"pr": number, "head": str((pull.get("head") or {}).get("sha") or ""), "decision": MAIN_ACTION, "action": "none", "failing": short(names)}
+        if self.unit or self.told:
+            return {**row, "reason": f"only what {branch} fails too is red, and {self.unit or 'one new unit'} fixes it there"}
+        try:
+            tip = slug_of(str(self.gh.commit(branch).get("sha") or ""))[:7]
+        except Refused as err:
+            return {**row, "action": "unreadable", "reason": str(err)[:160]}
+        self.told = True
+        unit = f"{MAIN_UNIT_PREFIX}{slug_of(names[0])}-{tip}"
+        return {**row, "action": MAIN_ACTION, "unit": unit, "line": main_line(number, unit, short(names), branch)}
