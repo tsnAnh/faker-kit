@@ -411,7 +411,7 @@ def chief_work(host: Host) -> None:
     notice = host.message("Cronjob Response: faker-kit-status\nfaker-kit notice: In flight: 1.", session=host.sid())
     host.step("guard: a cron notice delivered as a turn says it is not a request from the owner, and an owner message gets no context",
               notice is not None and "not a request from the owner" in notice["context"] and owner is None, "")
-    ack = "first text this turn, before any tool call, is one short line to the owner"
+    ack = "Your final text is the reply to that bot"
     peer = "Message from \U0001f916 crm bot (@sep-crm): what is the state of add search (#12)?"
 
     def as_bot(name: str) -> dict:
@@ -429,7 +429,7 @@ def chief_work(host: Host) -> None:
     host.policy(ask=False)
     notice_ack = host.message("Cronjob Response: faker-kit-status\nfaker-kit notice: In flight: 1.", session=host.sid())
     ack_text = fyi["context"] if fyi else ""
-    host.step("guard: a message from another bot, an FYI included, gets one short first-text reminder; an owner message, an unknown sender, and a forged author get none",
+    host.step("guard: a message from another bot, an FYI included, gets one short reply reminder; an owner message, an unknown sender, and a forged author get none",
               bool(fyi and from_chief and ack in ack_text and len(ack_text) < 900 and ack in from_chief["context"]) and owner is None and stranger is None and forged is None, ack_text)
     host.step("guard: a chief-work message and a cron notice keep their own context and gain the reminder once, and chief work without the go-ahead gets the reminder alone",
               bool(work_ack and boot_ack and notice_ack and work_ask) and "settle every open decision" in work_ack["context"] and work_ack["context"].count(ack) == 1
@@ -439,7 +439,7 @@ def chief_work(host: Host) -> None:
     rule = (
         "Any message you send another bot, and any reply to a message from another bot, is in English and terse: a few factual lines "
         "(result, evidence link or id, blocker). No greeting, no owner name or honorific, no Vietnamese, no emoji, no chat tone. "
-        "Text addressed to the owner, including the one line you write first in a turn another bot's message started, stays in the owner's language."
+        "In a turn another bot's message started, every line is for that bot: progress lines too, and nothing addressed to the owner. Only a `clarify` question for the owner is in the owner's language."
     )
     copies = {name: (HERMES / name).read_text() for name in ("profiles/OPERATING.md", "skills/dispatch/SKILL.md", "skills/bootstrap/SKILL.md", "skills/chief/SKILL.md")}
     drifted = {**copies, "skills/chief/SKILL.md": copies["skills/chief/SKILL.md"].replace("no emoji", "no emojis")}
