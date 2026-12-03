@@ -2715,17 +2715,29 @@ class Kit:
         cards = {c.key: c for c in kanban.cards(False) if c.key}
         rows: dict[int, dict] = {}
         opened: list[str] = []
+        logins: list[str] = []
         for pull in gh.open_pulls():
             number, unit = int(pull["number"]), unit_of(pull)
             head = str((pull.get("head") or {}).get("sha") or "")
             tries = (unit, f"{unit}{red.REPLACEMENT_SUFFIX}") if unit else ()
             card = next((found for name in tries if (found := cards.get(unit_key(str(caller.project), name))) is not None and self.conflict_card(kanban, found, caller, pull)), None)
-            fact = Facts(number, head, bool(pull.get("draft")), "open", from_fork(pull), unit, label_state(pull) == "labeled", card is not None, None, None,
-                         followup_times(ci_followups(card.header)) if card is not None and card.header else (), self.now())
+            if card is None:
+                card = self.header_bound_card(cards, caller, number)
+                unit = unit or (card.slug if card is not None else None)
+                if card is not None and card.header is not None and not (session_of(card.header) or card.header.lines("Session") or card.header.fields.get("Thread")):
+                    rows[number] = {"pr": number, "head": head, "decision": red.NO_ACTION, "action": "none", "reason": f"unit {card.slug} owns it and waits for its launch"}
+                    continue
+            if card is None:
+                rows[number], eligible = self.unbound_ci_row(gh, caller, pull, unit, logins)
+                if eligible:
+                    opened.append(told_key(number, head))
+                continue
+            fact = Facts(number, head, bool(pull.get("draft")), "open", from_fork(pull), unit, label_state(pull) == "labeled", True, None, None,
+                         followup_times(ci_followups(card.header)) if card.header else (), self.now())
             if not_ours(fact) is None:
                 opened.append(told_key(number, head))
-            replacement = card is not None and card.slug.endswith(red.REPLACEMENT_SUFFIX)
-            if card is None or red.decide(fact, replacement) == red.NO_ACTION:
+            replacement = card.slug.endswith(red.REPLACEMENT_SUFFIX)
+            if red.decide(fact, replacement) == red.NO_ACTION:
                 rows[number] = {"pr": number, "head": head, "decision": red.NO_ACTION, "action": "none", "reason": not_ours(fact) or "no failing checks are waiting on a follow-up"}
                 continue
             try:
@@ -2739,6 +2751,36 @@ class Kit:
                 continue
             rows[number] = self.ci_action(caller, kanban, card, fact, replacement, red.failed_checks(runs, statuses), str((pull.get("head") or {}).get("ref") or ""), dry_run)
         return {"dry_run": dry_run, "open": opened, "ci": [rows[n] for n in sorted(rows)]}
+
+    @staticmethod
+    def header_bound_card(cards: dict[str, Card], caller: Bot, number: int) -> Card | None:
+        return next((c for c in cards.values() if c.header is not None and not c.archived and c.status != "done" and c.assignee == caller.name
+                     and c.header.fields.get("Kind") == "unit" and number in pull_numbers(c.header)), None)
+
+    def unbound_ci_row(self, gh: Gh, caller: Bot, pull: dict, unit: str | None, logins: list[str]) -> tuple[dict, bool]:
+        number, head = int(pull["number"]), str((pull.get("head") or {}).get("sha") or "")
+        row: dict[str, object] = {"pr": number, "head": head, "decision": red.NO_ACTION, "action": "none", "draft": bool(pull.get("draft"))}
+        if from_fork(pull):
+            return {**row, "reason": "pull request comes from a fork"}, False
+        if label_state(pull) != "labeled":
+            return {**row, "reason": "not labeled faker-kit"}, False
+        if not logins:
+            try:
+                logins.append(self.acting_login(caller))
+            except Refused as err:
+                return {**row, "action": "unreadable", "reason": str(err)[:160]}, False
+        if str((pull.get("user") or {}).get("login") or "").lower() != logins[0].lower():
+            return {**row, "reason": "not opened by this machine's GitHub login"}, False
+        try:
+            runs, statuses = gh.check_runs(head), gh.statuses(head)
+            state = self.ci_state(gh, head, runs, statuses)
+        except Refused as err:
+            return {**row, "action": "unreadable", "reason": str(err)[:160]}, True
+        if state.kind != "failed":
+            return {**row, "reason": f"checks are {state.kind}, which starts nothing"}, True
+        names = red.failed_checks(runs, statuses)
+        line = red.fix_line(number, head, unit or red.fix_unit(number, head), str((pull.get("head") or {}).get("ref") or ""), names)
+        return {**row, "decision": red.FIX_ACTION, "action": red.FIX_ACTION, "failing": names, "unit": unit or red.fix_unit(number, head), "line": line}, True
 
     def ci_action(self, caller: Bot, kanban: Kanban, card: Card, fact: Facts, replacement: bool, names: list[str], branch: str, dry_run: bool) -> dict:
         decision = red.decide(fact, replacement)

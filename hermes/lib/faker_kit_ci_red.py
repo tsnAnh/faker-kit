@@ -63,3 +63,20 @@ def replace_line(facts: Facts, unit: str, branch: str, names: list[str]) -> str:
             f"The kit never relaunches it (a second paid session); you replace it once, never while the first session can still push. "
             f"Run faker-kit loop close {unit} --as superseded --reason \"{reason}\", then faker-kit loop unit {unit}{REPLACEMENT_SUFFIX} --title \"<the unit's title>\", "
             f"write its brief again (continue branch {target}, open no new pull request, name {listed}) and launch it; a second replacement needs the owner")
+
+
+FIX_ACTION = "launch-fix"
+FIX_UNIT_PREFIX = "fix-pr-"
+HEAD_CHARS = 7
+
+
+def fix_unit(number: int, head: str) -> str:
+    return f"{FIX_UNIT_PREFIX}{number}-{head[:HEAD_CHARS]}"
+
+
+def fix_line(number: int, head: str, unit: str, branch: str, names: list[str]) -> str:
+    target = branch if BRANCH.match(branch) else "the pull request's branch"
+    listed = ", ".join(names) or "its checks"
+    return (f"PR #{number} fails {listed} on head {head} and no unit card owns it. Fix it on its own head, once: run faker-kit loop unit {unit} --title \"<what the fix changes>\" --pr {number}, "
+            f"write its brief (CHANGES: repository: fix the failing checks of PR #{number}; continue branch {target}, open no new pull request, name {listed}) and launch it with faker-kit launch. "
+            "Launch one session only (the launch refuses a second while a card or claim for the pull request exists), never merge, never open a second pull request, and do not ask the owner")
