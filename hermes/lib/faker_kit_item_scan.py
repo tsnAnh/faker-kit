@@ -5,7 +5,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from faker_kit_card_watch import session_of
-from faker_kit_cloud import SESSION_ID, CloudError, SessionArchived
+from faker_kit_cloud import SESSION_ID, CloudError, SessionArchived, SessionFenced
 from faker_kit_gh import Gh, Refused
 from faker_kit_items import (
     CHANGES_REQUESTED,
@@ -93,6 +93,9 @@ def send(scan: Scan, card: Card, item: Item, unit: str, session: str, row: dict)
         scan.steer(session, steer_message(item, unit))
     except SessionArchived:
         return {**row, "action": "steer-failed", "line": f"{label_of(item, card.id)}: session {session} is archived and takes no follow-up, so the item waits on {scan.bot} as a ready card"}
+    except SessionFenced as err:
+        scan.kanban.edit_body(fresh.id, fresh.header)
+        return {**row, "action": "steer-failed", "line": f"{label_of(item, card.id)}: {err}"}
     except CloudError:
         scan.kanban.edit_body(fresh.id, fresh.header)
         return {**row, "action": "steer-failed", "line": f"{label_of(item, card.id)}: the follow-up to session {session} was not delivered; the next tick tries again"}

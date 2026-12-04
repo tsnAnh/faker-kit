@@ -6,7 +6,7 @@ from pathlib import Path
 
 import faker_kit_ci_log as ci_log
 from faker_kit_gh import Refused
-from faker_kit_story import MAIN_KEY_PREFIX, MAIN_RED, RED, STUCK, Seen, decide, seen_of
+from faker_kit_story import MAIN_KEY_PREFIX, MAIN_RED, RED, STUCK, TWO_WRITERS, WRITERS_KEY_PREFIX, Seen, decide, seen_of
 
 KIT_OWNED = True
 
@@ -48,6 +48,14 @@ def snapshot_main(home: Path, bot: str, project: str, now: float) -> list[dict] 
             and row["key"].startswith(f"{MAIN_KEY_PREFIX}{project}|") and isinstance(row.get("failed"), list) and all(isinstance(name, str) for name in row["failed"])]
 
 
+def snapshot_writers(home: Path, bot: str, project: str, now: float) -> list[dict]:
+    snapshot = fresh_snapshot(home, bot, now)
+    rows = snapshot.get("writers") if snapshot is not None else None
+    fields = ("key", "project", "branch", "kept", "second", "line")
+    return [row for row in (rows[:MAX_ROWS_PER_BOT] if isinstance(rows, list) else []) if isinstance(row, dict) and all(isinstance(row.get(name), str) for name in fields)
+            and row["project"] == project and row["key"].startswith(f"{WRITERS_KEY_PREFIX}{project}|")]
+
+
 def log_excerpt(seen: Seen, read: LogReader) -> str | None:
     for job in seen.jobs:
         try:
@@ -73,6 +81,11 @@ def main_story(home: Path, bots: list[tuple[str, str]], told: set[str], now: flo
     return rows, forget
 
 
+def writers_story(home: Path, bots: list[tuple[str, str]], told: set[str], now: float) -> list[dict]:
+    return [{**{name: row[name] for name in ("project", "branch", "kept", "second", "line")}, "events": [TWO_WRITERS], "keys": [row["key"]]}
+            for bot, project in bots for row in snapshot_writers(home, bot, project, now) if row["key"] not in told]
+
+
 def owner_story(home: Path, bots: list[tuple[str, str]], told: set[str], now: float, read: LogReader) -> dict:
     rows, scopes = [], []
     for bot, project in bots:
@@ -84,7 +97,7 @@ def owner_story(home: Path, bots: list[tuple[str, str]], told: set[str], now: fl
             rows.append({"project": seen.project, "pr": seen.number, "unit": seen.unit, "url": seen.url, "events": list(story.events), "failed": list(seen.failed),
                          "fixing": seen.fixing, "log": log_excerpt(seen, read) if RED in story.events or STUCK in story.events else None, "keys": list(story.keys)})
     default_rows, forget = main_story(home, bots, told, now)
-    return {"story": [*rows, *default_rows], "scopes": scopes, "forget": forget}
+    return {"story": [*rows, *default_rows, *writers_story(home, bots, told, now)], "scopes": scopes, "forget": forget}
 
 
 def parse_told(raw: bytes) -> set[str]:
