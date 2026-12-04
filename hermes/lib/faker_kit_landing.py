@@ -90,6 +90,7 @@ class Verify:
 class Hold:
     reason: str
     owner: bool = False
+    unverified: bool = False
 
 
 Landing = Land | Verify | Hold
@@ -175,11 +176,11 @@ def pending_verdict(facts: Facts, why: str) -> Landing:
             return Hold("a verification session is checking this head")
         if held.state == REJECTED:
             if held.count >= VERIFICATION_LIMIT:
-                return Hold(f"the verification found problems twice ({VERIFICATION_LIMIT} verifications used) and it is still not approved", True)
+                return Hold(f"the verification found problems twice ({VERIFICATION_LIMIT} verifications used) and it is still not approved", True, True)
             return Hold("the verification found problems and the owning session has to fix and push them")
     used = held.count if held is not None else 0
     if used >= VERIFICATION_LIMIT:
-        return Hold(f"{VERIFICATION_LIMIT} verifications were used and none approved it", True)
+        return Hold(f"{VERIFICATION_LIMIT} verifications were used and none approved it", True, True)
     if not facts.reporting:
         return Hold("it needs a verification session and this machine takes no session reports (no webhook address), so none can run", True)
     return Verify(why)

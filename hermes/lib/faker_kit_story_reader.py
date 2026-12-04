@@ -15,7 +15,7 @@ from faker_kit_merge import PASSING_CONCLUSIONS, CiState, Outcome, from_fork, la
 from faker_kit_reconcile import CLOSED_UNIT_STATES
 from faker_kit_reports import SessionReports
 from faker_kit_reviews import instant
-from faker_kit_session_card import ci_followups
+from faker_kit_session_card import ci_followups, owner_hold
 from faker_kit_story import CHIEF_ORIGIN, CI_GREEN, CI_OTHER, CI_RED, CLOSED, MERGED_STATE, MERGED_WINDOW_SECONDS, OPEN, OWNER_ORIGIN, TOLD_ORIGINS, Seen
 from faker_kit_text import pull_numbers
 from faker_kit_units import unit_index
@@ -114,13 +114,13 @@ class Reader:
     def seen(self, item: Followed, detail: dict) -> Seen | None:
         number, state = item.number, state_of(detail)
         author = str((detail.get("user") or {}).get("login") or "").lower()
-        if (item.origin not in TOLD_ORIGINS or item.unit.startswith(KIT_UNIT_PREFIXES) or unit_of(detail) != item.unit or from_fork(detail)
+        if (item.origin not in TOLD_ORIGINS or item.unit.startswith(KIT_UNIT_PREFIXES) or item.unit not in (named := str(unit_of(detail)), f"{named}{red.REPLACEMENT_SUFFIX}") or from_fork(detail)
                 or label_state(detail) != "labeled" or author != self.login.lower()):
             return None
         head = str((detail.get("head") or {}).get("sha") or "")
         merged = instant(detail.get("merged_at"))
         quiet = Seen(self.project, number, item.unit, item.origin, str(detail.get("html_url") or f"https://github.com/{self.gh.repo}/pull/{number}"), state, bool(detail.get("draft")),
-                     CI_OTHER, (), None, None if merged is None else max(0.0, self.now - merged), False, item.unit in self.asked, False, NOBODY, ())
+                     CI_OTHER, (), None, None if merged is None else max(0.0, self.now - merged), False, item.unit in self.asked, "", NOBODY, ())
         if state != OPEN or quiet.draft or not head:
             return quiet
         runs, statuses = self.gh.check_runs(head), self.gh.statuses(head)
@@ -129,7 +129,8 @@ class Reader:
         pushed = instant(((self.gh.commit(head).get("commit") or {}).get("committer") or {}).get("date"))
         quiet = replace(quiet, idle=None if pushed is None else max(0.0, self.now - pushed))
         if kind == "passed":
-            return replace(quiet, ci=CI_GREEN)
+            held = self.cards.get(unit_key(self.project, item.unit))
+            return replace(quiet, ci=CI_GREEN, owner_reason=owner_hold(held.header, head) if held is not None and held.header is not None else "")
         if kind != "failed" or pending:
             return quiet
         ended, fixing = self.red_facts(item.unit, number, quiet.draft, head)

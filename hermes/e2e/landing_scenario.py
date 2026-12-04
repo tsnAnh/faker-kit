@@ -522,4 +522,25 @@ def landing_scenario(run: Run, machine_yaml: str, check_run: Callable[..., dict]
     secrets = [HOOK_KEY, token, *(found[2:3] if found else ())]
     run.step("landing: no webhook secret, token or key of any verification reached the GitHub or Hermes call logs or a card, and the nonce reached only cards, never GitHub",
              found is not None and not [s[:8] for s in secrets if s in logs + cards] and found[1] not in run.gh_log.read_text() and found[1] in cards, "")
+    pr(60, "needs-mac", additions=500, extra={"Verify": f"rejected {head_of(60)} 2 {run.clock - 60} - {'a' * 16} -"})
+    no_mac = land()
+    held_first = field("needs-mac", "Owner-hold")
+    guard = run.team / "guard.yaml"
+    kept_guard = guard.read_text()
+    guard.write_text(kept_guard + "\nt3code_projects:\n  acme/shop: proj-mac\n")
+    with_mac = land()
+    handoff = next((line["line"] for line in with_mac["lines"] if line["key"] == f"60:{head_of(60)}:mac"), "")
+    held_then, held_now = field("needs-mac", "Owner-hold"), [row["owner"] for row in with_mac["holds"] if row["pr"] == 60]
+    run.step("landing: a pull request the cloud rejected twice is kept for the owner on its card, and with a T3 project for the repository the bot hands it to the Mac and nobody asks the owner",
+             any(line["key"] == f"60:{head_of(60)}:owner" and "the chief ask the owner" in line["line"] for line in no_mac["lines"]) and held_now == [False] and held_then == ""
+             and held_first.startswith(f"{head_of(60)} the verification found problems twice")
+             and "NEEDS-MAC-TEST: yes" in handoff and "on its own branch dispatch/" in handoff and "loop close needs-mac --as superseded" in handoff and "loop unit needs-mac-2" in handoff
+             and "--pr 60" in handoff, json.dumps([held_first, held_then, held_now, handoff[:700]]))
+    closed = project("loop", "close", "needs-mac", "--as", "superseded", "--reason", "continued on the Mac by needs-mac-2")
+    opened = project("loop", "unit", "needs-mac-2", "--title", "Visitors search on the Mac", "--pr", "60")
+    again = land()
+    run.step("landing: the two card commands of that line work, the new unit owns the pull request, and its result is checked afresh",
+             closed[0] == 0 and opened[0] == 0 and any(row["pr"] == 60 and row["unit"] == "needs-mac-2" and row.get("action") == "started" for row in again["verifying"]),
+             closed[2] + opened[2] + json.dumps(again)[:500])
+    guard.write_text(kept_guard)
     run.step("landing: no pull request merged twice", len(merged()) == len(set(merged())), json.dumps(merged()))
