@@ -70,6 +70,7 @@ from faker_kit_cards import (
     complete_card,
     create_unit,
     hold,
+    owning_card,
     ref_view,
     refresh_work,
     retitle_card,
@@ -82,6 +83,7 @@ from faker_kit_ci_log import READ_BYTES as LOG_READ_BYTES
 from faker_kit_ci_log import READ_SECONDS as LOG_READ_SECONDS
 from faker_kit_cloud import CHECKOUT, EFFORT_LEVELS, SESSION_ID, Cloud, CloudError, SessionFenced, trust_checkout
 from faker_kit_conflicts import (
+    BRANCH,
     NO_ACTION,
     REPOLL,
     STEER,
@@ -225,7 +227,7 @@ from faker_kit_pickup import BACKEND_FIELD, DEFAULT_T3CODE, T3CODE_BACKEND, Slot
 from faker_kit_profiles import Profiles
 from faker_kit_prompt import brief_notice, ci_wait_notice, describe, placeholder_status, prompt_of, status_footer
 from faker_kit_public_path import Redirected, diagnose
-from faker_kit_ready import BULK_DRAFT_HOLD, DRAFT_HOLD, mark_ready, ready_pass, unit_hold
+from faker_kit_ready import BULK_DRAFT_HOLD, DRAFT_HOLD, WRONG_BASE, mark_ready, ready_pass, unit_hold, unowned
 from faker_kit_reconcile import CardPass, CardSettler, LoopSettler, Tracked, Unreadable, card_item, counts, ledger_items, mark_unit, reconcile, render, seen_pull, tsv_items
 from faker_kit_refresh import CURRENT_PREFIX, clean_source, exclusive, installed_commit, latest_main, recorded_source, refresh
 from faker_kit_refs import belongs_elsewhere, ensure_prefix, find_ref, foreign, known_ref
@@ -1065,7 +1067,7 @@ class Kit:
                 raise Refused(f"#{pr} is already {'merged' if data.get('merged_at') else str(data.get('state'))}")
             default = gh.default_branch()
             if (data.get("base") or {}).get("ref") != default:
-                raise Refused(f"#{pr} targets another branch than the default branch {default}; only the owner merges it on GitHub")
+                raise Refused(f"#{pr} {WRONG_BASE} {default}; only the owner merges it on GitHub")
             if data.get("draft") and not may_ready:
                 raise Refused((BULK_DRAFT_HOLD if owner_approved else DRAFT_HOLD).format(number=pr))
             if data.get("mergeable") is False:
@@ -1728,7 +1730,8 @@ class Kit:
         default = gh.default_branch()
         own = [pull for pull in gh.open_pulls() if not from_fork(pull)]
         finder = self.pull_finder(caller)
-        return [self.pr_line(gh, pull, default, finder) for pull in own[:STATUS_PRS]] or ["no open pull requests"]
+        holder = self.pull_holder(caller)
+        return [self.pr_line(gh, pull, default, finder, holder) for pull in own[:STATUS_PRS]] or ["no open pull requests"]
 
     def pull_finder(self, bot: Bot) -> Callable[[dict], str | None]:
         owners: PullOwners | None = None
@@ -1736,17 +1739,33 @@ class Kit:
         def find(pull: dict) -> str | None:
             nonlocal owners
             unit = unit_of(pull)
-            if unit is not None or not cutover(self.home):
+            if not cutover(self.home):
                 return unit
             try:
                 kanban = self.kanban(bot)
                 if kanban.board().dispatch_mode != EXTERNAL:
-                    return None
+                    return unit
                 owners = owners or PullOwners(kanban, str(bot.project))
                 return owners.of(pull)[0]
             except KanbanError:
-                return None
+                return unit
         return find
+
+    def pull_holder(self, bot: Bot) -> Callable[[dict], str | None]:
+        board: list[Kanban] = []
+        cards: dict[str, Card] = {}
+
+        def held(pull: dict) -> str | None:
+            if bot.role != "project" or not cutover(self.home):
+                return None
+            try:
+                if not board:
+                    board.append(self.kanban(bot))
+                    cards.update({c.key: c for c in board[0].cards(True) if c.key} if board[0].board().dispatch_mode == EXTERNAL else {})
+                return unit_hold(pull, str(bot.repo), str(bot.project), bot.name, cards, board[0])[0] if cards else None
+            except KanbanError:
+                return None
+        return held
 
     def news(self, bot: Bot) -> dict:
         cards = self.review_cards(bot)
@@ -1836,7 +1855,7 @@ class Kit:
         drafts = sum(1 for p in pulls if p.get("draft"))
         return f"{head}: open {len(pulls)} (draft {drafts}, ready {len(pulls) - drafts})"
 
-    def pr_line(self, gh: Gh, pull: dict, default: str, find_unit: Callable[[dict], str | None]) -> str:
+    def pr_line(self, gh: Gh, pull: dict, default: str, find_unit: Callable[[dict], str | None], held: Callable[[dict], str | None]) -> str:
         number = int(pull["number"])
         detail = gh.pull(number)
         head = str((detail.get("head") or {}).get("sha") or "")
@@ -1846,6 +1865,8 @@ class Kit:
         labels = label_state(detail)
         if labels != "labeled":
             gate = f"blocked: {unlabeled_text(labels)}"
+        elif isinstance(verdict, Merge) and not pull.get("draft") and (hold := held(detail)) is not None:
+            gate = f"blocked: {hold}"
         mergeable = {True: "mergeable", False: "conflicts", None: "mergeable unknown"}[detail.get("mergeable")]
         unit = find_unit(detail)
         updated = str(pull.get("updated_at") or "")
@@ -2241,7 +2262,14 @@ class Kit:
         except LandingStop as stop:
             return self.land_stopped(caller, kanban, pull, card, stop, dry_run, started, memo, out)
         except Refused as err:
-            out["waiting"].append({**row, "reason": scrub(str(err))[:200]})
+            reason = scrub(str(err))[:200]
+            out["waiting"].append({**row, "reason": reason})
+            if WRONG_BASE in reason:
+                base = str((pull.get("base") or {}).get("ref") or "")
+                out["lines"].append({"key": f"{number}:{head}:base", "line": (
+                    f"faker-kit loop land: #{number} (unit {card.slug}) targets the branch {base if BRANCH.match(base) else 'of another pull request'}, not the default branch, so it never lands. "
+                    "When that branch's own pull request is still open, wait for it. When it is merged or closed, retarget this one with gh pr edit --base to the default branch, "
+                    "or close it with a comment when the default branch already holds its change")})
             return 0
         out["merged"].append({**row, **({"card": landed["card"]} if "card" in landed else {})})
         out["landed"].append(f"#{number}")
@@ -2260,9 +2288,16 @@ class Kit:
         found: dict[str, tuple[dict, Card]] = {}
         for pull in self.open_pulls_of_repo(caller, repo):
             reason, card = unit_hold(pull, repo, project, caller.name, cards, kanban) if not pull.get("draft") else ("a draft", None)
+            head_key = told_key(int(pull["number"]), str((pull.get("head") or {}).get("sha") or ""))
             if reason is None and card is not None:
                 found[card.id] = (pull, card)
-                out["open"].append(f"{pull['number']}:{(pull.get('head') or {}).get('sha')}")
+                out["open"].append(head_key)
+            elif reason is not None and not pull.get("draft") and unowned(pull, card, caller.name):
+                out["holds"].append({"pr": int(pull["number"]), "unit": unit_of(pull), "head": head_key.partition(":")[2][:12], "reason": reason, "owner": False})
+                out["open"].append(head_key)
+                out["lines"].append({"key": f"{head_key}:unowned", "line": (
+                    f"faker-kit loop land: #{pull['number']} is open and no pass can land it: {reason}. Fix it now: when its work goes on, put it on one open unit card with "
+                    f"faker-kit loop unit <unit-id> --title \"<phrase>\" --pr {pull['number']}; when it is obsolete, close it on GitHub and say why in a comment")})
         cord = self.cord(caller.name)
         if cord:
             return {**out, "stopped": cord.describe()}
@@ -2323,6 +2358,9 @@ class Kit:
         is_chief = caller.role == "chief"
         checkpoint = Checkpoint(self.home, caller.name, "reconcile")
         open_units = self.open_units(caller) if writes and not is_chief else {}
+        bound = self.bind_named(caller, kanban, cards, open_units)
+        if bound:
+            cards = kanban.cards(True)
         claims_waiting = any(claimable(c, str(caller.project), caller.name, open_units) or extendable(c, str(caller.project), caller.name) for c in cards)
         discover = self.discoverer(caller, cards)
         source = (CardPass(kanban, cards, "part", repos, budget, checkpoint, discover=discover) if is_chief
@@ -2331,6 +2369,7 @@ class Kit:
         found = reconcile(source.items(), read, settler, source.done)
         found.reach = source.reach
         out = render(found, "apply" if writes else "report")
+        out["bound"] = bound
         if writes and caller.role == "project":
             out["sessions"] = self.watch_sessions(caller, kanban, kanban.cards(True) if found.merged or found.closed else cards, budget.share(WATCH_SHARE))
             watched = kanban.cards(True)
@@ -2353,13 +2392,26 @@ class Kit:
                             self.refresh_parent_work(kanban, unit, str(caller.repo))
         return out
 
+    def bind_named(self, caller: Bot, kanban: Kanban, cards: list[Card], open_units: dict[tuple[str, str], dict]) -> list[dict]:
+        bound: list[dict] = []
+        for card in cards:
+            pull = open_units.get((str(caller.project), card.slug)) if self.open_unit(card, caller) and open_card(card) else None
+            if pull is None or card.header is None or int(pull["number"]) in pull_numbers(card.header) or label_state(pull) != "labeled":
+                continue
+            numbers = sorted({*pull_numbers(card.header), int(pull["number"])})
+            header = card.header.with_fields({"PRs": ",".join(str(n) for n in numbers)})
+            with contextlib.suppress(KanbanError), Loop(self.home, caller.name).locked():
+                if kanban.edit_body_if_changed(card.id, refresh_text(header, card.title, str(caller.repo)), card.header):
+                    bound.append({"unit": card.slug, "card": card.id, "pr": int(pull["number"])})
+        return bound
+
     def watch_sessions(self, caller: Bot, kanban: Kanban, cards: list[Card], budget: Budget) -> list[dict]:
         pulls = {unit: pull for (project, unit), pull in self.open_units(caller).items() if project == caller.project}
         taken = {str((p.get("head") or {}).get("ref") or "") for p in self.open_pulls_of_repo(caller, str(caller.repo))}
         gh = Gh(self.home, caller.name, str(caller.repo), self.run)
         scan = Pass(kanban, gh, str(caller.project), caller.name, str(caller.repo), self.now(), pulls, taken, lambda: self.acting_login(caller),
                     lambda: Loop(self.home, caller.name).locked(), budget.spent,
-                    not read_pickup(self.home).enabled, SessionReports(self.home, caller.name, self.now), self.idle_steer(caller, kanban))
+                    not read_pickup(self.home).enabled, Checkpoint(self.home, caller.name, "watch"), SessionReports(self.home, caller.name, self.now), self.idle_steer(caller, kanban))
         return watch_sessions(scan, [c for c in cards if not c.archived])
 
     def unit_heads(self, bot: Bot, cards: list[Card]) -> dict[int, str]:
@@ -2847,13 +2899,15 @@ class Kit:
             return {"dry_run": dry_run, "skipped": "the Kanban cutover is not done, so no unit card owns a pull request and no follow-up is sent", "open": [], "conflicts": []}
         gh = Gh(self.home, caller.name, str(caller.repo), self.run)
         kanban = self.kanban(caller)
-        cards = {c.key: c for c in kanban.cards(False) if c.key}
+        board = kanban.cards(False)
+        owners: dict[int, Card] = {}
         facts: dict[int, Facts] = {}
         rows: dict[int, dict] = {}
         listed: dict[int, dict] = {}
         for pull in gh.open_pulls():
             number, unit = int(pull["number"]), unit_of(pull)
-            card = cards.get(unit_key(str(caller.project), unit)) if unit else None
+            card = owning_card(board, str(caller.project), pull)
+            unit = card.slug if card is not None else unit
             known = Facts(number, str((pull.get("head") or {}).get("sha") or ""), bool(pull.get("draft")), "open", from_fork(pull), unit, label_state(pull) == "labeled",
                           card is not None and self.conflict_card(kanban, card, caller, pull), None, None,
                           followup_times(conflict_followups(card.header)) if card is not None and card.header else (), self.now())
@@ -2862,6 +2916,8 @@ class Kit:
                 rows[number] = {"pr": number, "head": known.head, "decision": NO_ACTION, "action": "none", "reason": reason}
                 continue
             facts[number], listed[number] = known, pull
+            if card is not None:
+                owners[number] = card
         pulls, unreadable = read_settled(gh.pull, sorted(facts), self.sleep, self.now)
         for number, why in unreadable.items():
             rows[number] = {"pr": number, "head": facts[number].head, "decision": NO_ACTION, "action": "unreadable", "reason": why[:160]}
@@ -2870,7 +2926,7 @@ class Kit:
                 continue
             fact = with_detail(facts[number], pull)
             base = str((pull.get("base") or {}).get("ref") or "")
-            rows[number] = self.conflict_action(caller, kanban, cards[unit_key(str(caller.project), str(fact.unit))], fact, base, dry_run)
+            rows[number] = self.conflict_action(caller, kanban, owners[number], fact, base, dry_run)
         return {"dry_run": dry_run, "open": [told_key(f.number, f.head) for f in facts.values()], "conflicts": [rows[n] for n in sorted(rows)]}
 
     def conflict_action(self, caller: Bot, kanban: Kanban, card: Card, fact: Facts, base: str, dry_run: bool) -> dict:
@@ -2884,7 +2940,9 @@ class Kit:
         if decision != STEER:
             return row
         session = next((s for s in (session_of(card.header) if card.header else None, *(card.header.lines("Session") if card.header else [])) if s and SESSION_ID.fullmatch(s)), None)
-        if session is None:
+        t3 = card.header is not None and card.header.fields.get(BACKEND_FIELD) == T3CODE_BACKEND
+        thread = card.header.fields.get("Thread") if t3 and card.header is not None else None
+        if not (thread if t3 else session):
             return {**row, "action": TELL_OWNER, "line": owner_line(fact, base, "no-session")}
         if dry_run:
             return {**row, "action": "would steer", "session": session}
@@ -2896,8 +2954,12 @@ class Kit:
             if decide_conflict(replace(fact, followups=followup_times(conflict_followups(fresh.header)))) != STEER:
                 return {**row, "action": "none", "reason": "a follow-up for this head is already recorded"}
             kanban.edit_body(fresh.id, with_conflict_followup(fresh.header, fact.head, self.stamp()))
+            if t3:
+                call = steer_call(str(thread), followup_message(fact.number, base))
+                return {**row, "action": "steer-t3", "thread": thread, "call": call,
+                        "line": f"PR #{fact.number} conflicts with its base and unit {card.slug} runs in T3 Code: send this once with the tool named, then nothing else: {json.dumps(call)}"}
             try:
-                self.steer_session(caller, session, followup_message(fact.number, base))
+                self.steer_session(caller, str(session), followup_message(fact.number, base))
             except CloudError:
                 return {**row, "action": TELL_OWNER, "line": owner_line(fact, base, "delivery")}
         return {**row, "action": "steered", "session": session}
@@ -2907,7 +2969,8 @@ class Kit:
             return {"dry_run": dry_run, "skipped": "the Kanban cutover is not done, so no unit card owns a pull request and nothing is sent", "open": [], "ci": []}
         gh = Gh(self.home, caller.name, str(caller.repo), self.run)
         kanban = self.kanban(caller)
-        cards = {c.key: c for c in kanban.cards(False) if c.key}
+        board = kanban.cards(False)
+        cards = {c.key: c for c in board if c.key}
         rows: dict[int, dict] = {}
         opened: list[str] = []
         logins: list[str] = []
@@ -2918,10 +2981,11 @@ class Kit:
         for pull in open_pulls:
             number, unit = int(pull["number"]), unit_of(pull)
             head = str((pull.get("head") or {}).get("sha") or "")
-            tries = (unit, f"{unit}{red.REPLACEMENT_SUFFIX}") if unit else ()
-            card = next((found for name in tries if (found := cards.get(unit_key(str(caller.project), name))) is not None and self.conflict_card(kanban, found, caller, pull)), None)
-            if card is None:
-                card = self.header_bound_card(cards, caller, number)
+            card = owning_card(board, str(caller.project), pull)
+            if card is not None and not self.conflict_card(kanban, card, caller, pull):
+                card = None
+            if card is None or card.slug != unit:
+                card = card or self.header_bound_card(cards, caller, number)
                 unit = unit or (card.slug if card is not None else None)
                 if card is not None and card.header is not None and not (session_of(card.header) or card.header.lines("Session") or card.header.fields.get("Thread")):
                     rows[number] = {"pr": number, "head": head, "decision": red.NO_ACTION, "action": "none", "reason": f"unit {card.slug} owns it and waits for its launch"}
@@ -2963,7 +3027,7 @@ class Kit:
                 rows[number] = base.row(pull, names)
                 continue
             own = red.short([name for name in names if not holds or name not in inherited])
-            rows[number] = self.ci_action(caller, kanban, card, fact, next_unit, wait, own, red.short(inherited), holds, pull, dry_run)
+            rows[number] = self.ci_action(caller, kanban, card, fact, next_unit, wait, own, red.short(inherited), holds, pull, dry_run, base)
         landed, alive = Aftermath(gh, store, base, self.now(), dry_run, Hooks(partial(self.revert_card, caller, kanban), partial(self.trace_landing, caller, kanban))).run()
         for row in [*rows.values(), *landed]:
             if row["decision"] in (red.MAIN_ACTION, red.FIX_ACTION, red.REPLACE) and "line" in row:
@@ -3058,18 +3122,23 @@ class Kit:
                             str((pull.get("base") or {}).get("ref") or ""))
         return {**row, "decision": red.FIX_ACTION, "action": red.FIX_ACTION, "failing": names, "unit": unit or red.fix_unit(number), "line": line}, True
 
-    def ci_action(self, caller: Bot, kanban: Kanban, card: Card, fact: Facts, next_unit: str | None, wait: float, names: list[str], on_base: list[str], holds: bool, pull: dict, dry_run: bool) -> dict:
+    def ci_action(self, caller: Bot, kanban: Kanban, card: Card, fact: Facts, next_unit: str | None, wait: float, names: list[str], on_base: list[str], holds: bool, pull: dict, dry_run: bool,
+                  base: red.BaseRed) -> dict:
         decision = red.decide(fact, next_unit, wait)
         branch = str((pull.get("head") or {}).get("ref") or "")
         row: dict[str, object] = {"pr": fact.number, "head": fact.head, "decision": decision, "action": "none", "draft": fact.draft, "failing": names}
         header = card.header
         assert header is not None
-        if decision == red.TELL_OWNER:
-            return {**row, "action": red.TELL_OWNER, "line": red.owner_line(fact, "replaced" if any(h == fact.head for h, _ in fact.followups) else "cap")}
         t3 = header.fields.get(BACKEND_FIELD) == T3CODE_BACKEND
         session = next((s for s in (session_of(header), *header.lines("Session")) if s and SESSION_ID.fullmatch(s)), None)
         thread = header.fields.get("Thread") if t3 else None
-        if decision == red.STEER and ((t3 and not thread) or (not t3 and session is None)):
+        unasked = decision == red.STEER and not (thread if t3 else session)
+        revived = base.revive(pull, row["failing"], dry_run) if unasked or decision in (red.TELL_OWNER, red.REPLACE) else None
+        if revived is not None:
+            return revived
+        if decision == red.TELL_OWNER:
+            return {**row, "action": red.TELL_OWNER, "line": red.owner_line(fact, "replaced" if any(h == fact.head for h, _ in fact.followups) else "cap")}
+        if unasked:
             return {**row, "action": red.TELL_OWNER, "line": red.owner_line(fact, "no-session")}
         if decision == red.REPLACE:
             return {**row, "action": f"would {decision}" if dry_run else "replace", "unit": card.slug, "line": red.replace_line(fact, card.slug, str(next_unit), branch, names)}

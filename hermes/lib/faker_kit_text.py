@@ -64,6 +64,9 @@ def work_sentence(units: list[tuple[str, str, str]]) -> str:
     return cut(sentence, MAX_WORK)
 
 
+SUMMARY_HEAD = re.compile(r"\A\s*(?:#{1,6}\s*)?(?:\*\*|__)?Closing summary\b[^\n:]{0,160}:(?:\*\*|__)?", re.I)
+
+
 def pull_numbers(header: Header) -> list[int]:
     found = {int(p) for p in header.fields.get("PRs", "").split(",") if p.isdigit()}
     found |= {int(p) for p in header.lines("PR") if p.isdigit()}

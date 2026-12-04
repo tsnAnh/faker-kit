@@ -25,11 +25,12 @@ from faker_kit_liveness import (
     stamp_of,
     stamp_time,
 )
+from faker_kit_passes import Checkpoint
 from faker_kit_reports import BLOCKED, DONE, FAILED, IDLE, IDLE_SECONDS, NONCE_FIELD, NOTE_FIELD, STATE_FIELD, SessionReports
 from faker_kit_reviews import instant
 from faker_kit_session_card import steered, steered_at
-from faker_kit_session_summary import MARKER, closing_comments
-from faker_kit_text import refresh
+from faker_kit_session_summary import closing_comments
+from faker_kit_text import SUMMARY_HEAD, refresh
 from faker_kit_thread import NEEDS_VERDICT, park
 
 KIT_OWNED = True
@@ -56,6 +57,7 @@ class Pass:
     locked: Callable[[], contextlib.AbstractContextManager[None]]
     spent: Callable[[], bool]
     verdict: bool
+    checkpoint: Checkpoint
     reports: SessionReports | None = None
     steer: Callable[[Card, str], bool] | None = None
     rows: list[dict] = field(default_factory=list)
@@ -77,10 +79,8 @@ def attribute(p: Pass, waiting: dict[str, float]) -> tuple[dict[str, list[tuple[
     if not waiting:
         return mine, ambiguous, True
     try:
-        refs = p.gh.pages(f"repos/{p.gh.repo}/git/matching-refs/heads/{BRANCH_PREFIX}")
-        for ref in refs:
-            name, sha = str(ref.get("ref") or "").removeprefix("refs/heads/"), str((ref.get("object") or {}).get("sha") or "")
-            when = commit_time(p.gh, sha) if sha and name not in p.taken else None
+        for name, sha, committed in p.gh.branch_tips(BRANCH_PREFIX):
+            when = instant(committed) if sha and name not in p.taken else None
             owners = [unit for unit, launched in waiting.items() if when is not None and launched <= when]
             if len(owners) == 1:
                 mine.setdefault(owners[0], []).append((float(when or 0), name, sha))
@@ -109,7 +109,7 @@ def output_of(p: Pass, fields: dict[str, str], unit: str, cards: list[Card], pr:
     if not compact:
         return f"{NO_OUTPUT} (no push, branch commit or pull request readable on GitHub)"
     if said:
-        parts.append(f"summary: {quoted(str(said['text']).removeprefix(MARKER).strip())[:120]} (PR #{pr} comment {said['id']})")
+        parts.append(f"summary: {quoted(SUMMARY_HEAD.sub('', str(said['text']), count=1).strip())[:120]} (PR #{pr} comment {said['id']})")
     if fields.get("Branch") and fields["Branch"] not in (UNATTRIBUTED, UNREADABLE):
         parts.append(f"branch: {fields['Branch']}")
     if files:
@@ -228,10 +228,13 @@ def watch_sessions(p: Pass, cards: list[Card]) -> list[dict]:
     waiting = {c.slug: float(launched_at(c.header.fields) or 0) for c in todo if c.header and c.slug not in p.open_pulls and not c.header.fields.get("PRs")
                and c.header.fields.get("Backend") != "t3code" and launched_at(c.header.fields) is not None}
     branches = attribute(p, waiting)
-    for index, card in enumerate(todo):
+    order = p.checkpoint.order(todo)
+    p.checkpoint.keep_only(todo)
+    for index, card in enumerate(order):
         if p.spent():
-            p.rows.append({"unreached": [c.slug for c in todo[index:]]})
+            p.rows.append({"unreached": [c.slug for c in order[index:]]})
             break
+        p.checkpoint.mark(card)
         try:
             p.rows.append(watch_card(p, card, cards, branches))
         except (Refused, KanbanError, ValueError) as err:

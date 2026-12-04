@@ -4,7 +4,7 @@ import contextlib
 import json
 import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -517,6 +517,21 @@ def bound_pr_url(rows: list[EvidenceRow]) -> str | None:
     return urls[0] if urls else None
 
 
+def open_unit(card: Card, project: str) -> bool:
+    fields = card.header.fields if card.header else {}
+    return fields.get("Kind") == "unit" and fields.get("Project") == project and not card.archived and card.status != "done" and fields.get("State") not in CLOSED
+
+
+def owning_card(cards: Iterable[Card], project: str, pull: dict) -> Card | None:
+    unit = unit_of(pull)
+    units = [c for c in cards if c.header is not None and c.header.fields.get("Kind") == "unit" and c.header.fields.get("Project") == project]
+    named = next((c for c in units if c.slug == unit), None) if unit else None
+    if named is not None and open_unit(named, project):
+        return named
+    recording = [c for c in units if c.header is not None and open_unit(c, project) and pull.get("number") in pull_numbers(c.header)]
+    return max(recording, key=lambda c: added_at(c.header.fields if c.header else {}) or 0.0) if recording else named
+
+
 class PullOwners:
     def __init__(self, kanban: Kanban, project: str) -> None:
         self.kanban, self.project = kanban, project
@@ -524,10 +539,11 @@ class PullOwners:
 
     def of(self, pull: dict) -> tuple[str | None, str | None]:
         unit = unit_of(pull)
-        if unit is not None:
-            return unit, None
         if self.loaded is None:
             self.loaded = self.kanban.cards(True)
+        if unit is not None:
+            owner = owning_card(self.loaded, self.project, pull)
+            return owner.slug if owner is not None else unit, None
         number, url = pull.get("number"), str(pull.get("html_url") or "")
         owners: list[str] = []
         for card in self.loaded:

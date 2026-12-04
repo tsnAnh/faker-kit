@@ -30,6 +30,10 @@ FIX_UNIT_PREFIX = "fix-pr-"
 MAIN_ACTION = "launch-main-fix"
 MAIN_UNIT_PREFIX = "fix-main-"
 UPDATE_ACTION = "update-branch"
+REVIVE_ACTION = "revive"
+MERGE_PARENTS = 2
+LACKS_BASE = ("behind", "diverged")
+RERUN_CONCLUSIONS = ("failure", "timed_out")
 
 
 def fix_unit(number: int) -> str:
@@ -229,6 +233,27 @@ class BaseRed:
         except Refused as err:
             return {**row, "reason": "its head just moved"} if "expected head sha" in str(err).lower() else None
         return {**row, "action": f"would {UPDATE_ACTION}" if dry_run else "updated", "reason": f"{branch} fixed these checks after this branch started, so {branch} was merged in"}
+
+    def revive(self, pull: dict, shown: object, dry_run: bool) -> dict | None:
+        number, head = int(pull["number"]), str((pull.get("head") or {}).get("sha") or "")
+        branch = str((pull.get("base") or {}).get("ref") or "")
+        row = {"pr": number, "head": head, "decision": REVIVE_ACTION, "action": "none", "failing": shown}
+        try:
+            if BRANCH.match(branch) and "/" not in branch and len(self.gh.commit(head).get("parents") or []) < MERGE_PARENTS and self.gh.compare_status(branch, head) in LACKS_BASE:
+                if not dry_run:
+                    self.gh.update_branch(number, head)
+                return {**row, "action": f"would {UPDATE_ACTION}" if dry_run else "updated", "reason": f"{branch} moved on since this head, so {branch} was merged in before anyone is asked"}
+        except Refused as err:
+            if "expected head sha" in str(err).lower():
+                return {**row, "reason": "its head just moved"}
+        try:
+            failed = [run for run in self.gh.head_runs(head) if run.get("conclusion") in RERUN_CONCLUSIONS and run.get("status") == "completed"]
+            first = [int(run["id"]) for run in failed if run.get("run_attempt") == 1]
+            for run in first if not dry_run else ():
+                self.gh.rerun_failed_jobs(run)
+        except Refused:
+            return None
+        return {**row, "action": "would rerun" if dry_run else "rerun", "reason": "its failed jobs run once more on the same head, because the failure may be flaky"} if first else None
 
     def fix_unit(self, branch: str, names: list[str]) -> tuple[str | None, str]:
         try:

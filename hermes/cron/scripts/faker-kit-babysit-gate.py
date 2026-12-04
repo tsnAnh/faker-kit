@@ -147,7 +147,7 @@ def conflict_lines(answers: gate.Answers) -> tuple[dict[str, str], set[str] | No
     if not isinstance(rows, list) or not isinstance(open_keys, list):
         return {"could-not-run": "faker-kit session conflicts could not run this tick; run faker-kit session conflicts"}, None
     found = {f"{row['pr']}:{row['head']}": f"faker-kit session conflicts: {row['line']}" for row in rows
-             if isinstance(row, dict) and row.get("action") == "tell-owner" and isinstance(row.get("line"), str) and isinstance(row.get("pr"), int) and isinstance(row.get("head"), str)}
+             if isinstance(row, dict) and row.get("action") in ("tell-owner", "steer-t3") and isinstance(row.get("line"), str) and isinstance(row.get("pr"), int) and isinstance(row.get("head"), str)}
     return found, {key for key in open_keys if isinstance(key, str)}
 
 

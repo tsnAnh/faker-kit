@@ -25,6 +25,8 @@ THREADS_QUERY = ("query($owner: String!, $name: String!, $number: Int!, $after: 
                  "comments(first: 1) { nodes { databaseId url body createdAt author { login __typename } } } } } } } }")
 READY_MUTATION = "mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) { pullRequest { isDraft } } }"
 REVERT_MUTATION = "mutation($id: ID!) { revertPullRequest(input: {pullRequestId: $id}) { revertPullRequest { number } } }"
+BRANCH_TIPS_QUERY = ("query($owner: String!, $name: String!, $prefix: String!, $after: String) { repository(owner: $owner, name: $name) { "
+                     "refs(refPrefix: $prefix, first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { name target { oid ... on Commit { committedDate } } } } } }")
 
 
 class Refused(Exception):
@@ -276,6 +278,24 @@ class Gh:
 
     def commit(self, sha: str) -> dict:
         return self.json(f"repos/{self.repo}/commits/{sha}")
+
+    def branch_tips(self, prefix: str) -> list[tuple[str, str, str]]:
+        owner, _, name = self.repo.partition("/")
+        found: list[tuple[str, str, str]] = []
+        after: str | None = None
+        for _page in range(PAGE_LIMIT):
+            args = ["api", "graphql", "-f", f"query={BRANCH_TIPS_QUERY}", "-f", f"owner={owner}", "-f", f"name={name}", "-f", f"prefix=refs/heads/{prefix}"]
+            try:
+                refs = json.loads(self.run([*args, *(["-f", f"after={after}"] if after else [])]))["data"]["repository"]["refs"]
+                for node in refs["nodes"]:
+                    target = node.get("target") or {}
+                    found.append((f"{prefix}{node['name']}", str(target.get("oid") or ""), str(target.get("committedDate") or "")))
+                more, after = bool(refs["pageInfo"]["hasNextPage"]), refs["pageInfo"]["endCursor"]
+            except (ValueError, KeyError, TypeError, AttributeError):
+                raise Refused(f"GitHub listed no readable branches under {prefix}") from None
+            if not more:
+                return found
+        raise Refused(f"more than {PAGE_LIMIT * PAGE_SIZE} branches under {prefix}")
 
     def merge_base(self, base: str, head: str) -> str:
         return str((self.json(f"repos/{self.repo}/compare/{base}...{head}").get("merge_base_commit") or {}).get("sha") or "")
