@@ -158,10 +158,11 @@ def conflicts_scenario(run: Run) -> None:
              and all(call["argv"][:2] == ["-p", "--cloud"] and call["argv"][2].endswith(SESSION) for n, call in by_pr.items() if n != 46)
              and board.mutations() == mutations + 7 and all(f"Conflict follow-up: head {sha(n)} " in board.body(key(unit)) for n, unit, _, _ in cases if n in (21, 22, 23, 27, 46) and unit),
              json.dumps(steered))
-    text = by_pr[21]["argv"][3]
+    text, _, order = by_pr[21]["argv"][3].partition("\n\n")
     run.step("session conflicts: the message names the pull request and base, says merge (never rebase or force-push), resolve, rerun the checks, push and open nothing new, with no pull request text",
              text == ("PR #21 conflicts with main. Merge origin/main into your existing branch (a merge commit, never a rebase or force-push, unless the project rule in AGENTS.md says rebase), "
-                      "resolve the conflicts, run the checks CI runs and push. Do not open a new pull request or branch.") and "Change for" not in text, text[:160])
+                      "resolve the conflicts, run the checks CI runs and push. Do not open a new pull request or branch.")
+             and "Change for" not in text and "new pull request comment that starts `Closing summary:`" in order, text[:160])
     run.step("session conflicts: a pull request GitHub reports unknown is re-polled in the same pass and steered when the second read says it conflicts",
              live[45]["action"] == "steered" and reads_of(45, gh_lines()[before_gh:]) == 2 and run.sleeps[sleeps:] == [5.0, 5.0], json.dumps(live[45]))
     run.step("session conflicts: a failed delivery is reported for the owner, once recorded so it is not tried again, and is the only one that failed",

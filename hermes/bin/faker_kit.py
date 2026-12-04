@@ -114,8 +114,9 @@ from faker_kit_guard.policy import (
     faker_kit_home,
     load_policy,
     parse_policy,
+    wrap_untrusted,
 )
-from faker_kit_guard.t3code import SECRET_SHAPES
+from faker_kit_guard.t3code import SECRET_SHAPES, started_threads
 from faker_kit_hooks import EVENT_LAYERS, Answered, identity_verdict, repair_step, stale_events, stale_state, verdict
 from faker_kit_host import GITHUB_CODES, Tool, clean, envelope, reconcile_tunnel, run_tool
 from faker_kit_import import GITHUB_REPO, ImportRefused
@@ -236,9 +237,11 @@ from faker_kit_reports import (
     ANSWER_CHARS,
     DONE,
     FAILED,
+    FOLLOWUP_CHARS,
     NONCE_FIELD,
     NOTE_FIELD,
     STATE_FIELD,
+    WORKING,
     Reporting,
     ReportRefused,
     SessionReports,
@@ -252,7 +255,18 @@ from faker_kit_reports import (
 )
 from faker_kit_routing import route_brief
 from faker_kit_runner import RunnerError, Services, Slot, build_image, check_slot, up
-from faker_kit_session_card import ci_followups, conflict_followups, steered, verify_followups, with_ci_followup, with_conflict_followup, with_steer, with_summary, with_verify_followup
+from faker_kit_session_card import (
+    ci_followups,
+    conflict_followups,
+    steered,
+    verify_followups,
+    with_ci_followup,
+    with_conflict_followup,
+    with_report_back,
+    with_steer,
+    with_summary,
+    with_verify_followup,
+)
 from faker_kit_session_summary import STEER_MESSAGE, closing_comments, read_summary
 from faker_kit_session_watch import Pass, session_id, watch_sessions
 from faker_kit_story import TOLD_ORIGINS, WRITERS_KEY_PREFIX
@@ -2359,7 +2373,8 @@ class Kit:
         checkpoint = Checkpoint(self.home, caller.name, "reconcile")
         open_units = self.open_units(caller) if writes and not is_chief else {}
         bound = self.bind_named(caller, kanban, cards, open_units)
-        if bound:
+        threads = self.record_threads(caller, kanban, cards) if writes and not is_chief else []
+        if bound or threads:
             cards = kanban.cards(True)
         claims_waiting = any(claimable(c, str(caller.project), caller.name, open_units) or extendable(c, str(caller.project), caller.name) for c in cards)
         discover = self.discoverer(caller, cards)
@@ -2369,11 +2384,12 @@ class Kit:
         found = reconcile(source.items(), read, settler, source.done)
         found.reach = source.reach
         out = render(found, "apply" if writes else "report")
-        out["bound"] = bound
+        out["bound"], out["threads"] = bound, threads
         if writes and caller.role == "project":
             out["sessions"] = self.watch_sessions(caller, kanban, kanban.cards(True) if found.merged or found.closed else cards, budget.share(WATCH_SHARE))
             watched = kanban.cards(True)
             out["asked"] = self.asked_rows(caller, watched)
+            out["said"] = self.said_rows(caller, watched)
             out["second_writers"] = self.record_second_writers(caller, kanban, watched)
             out["reports_pruned"] = self.prune_reports(caller, watched)
             with Loop(self.home, caller.name).locked():
@@ -2455,6 +2471,37 @@ class Kit:
                                  f"Answer it yourself when the card, the packet or the repository settles it; ask the owner only for a real owner decision. To answer, write the text into "
                                  f"~/.hermes/faker-kit/briefs/{caller.name}/answer-{card.slug}.md and run faker-kit session answer {card.slug} --text-file <that file>"})
         return rows
+
+    def said_rows(self, caller: Bot, cards: list[Card]) -> list[dict]:
+        reports = SessionReports(self.home, caller.name, self.now)
+        rows: list[dict] = []
+        for card in cards:
+            if not self.open_unit(card, caller) or card.header is None or not open_card(card):
+                continue
+            report = reports.read(card.slug)
+            if report is None or not report.summary or report.summary_at is None or report.nonce != card.header.fields.get(NONCE_FIELD):
+                continue
+            rows.append({"unit": card.slug, "card": card.id, "key": f"said:{card.slug}:{report.nonce}:{int(report.summary_at)}", "line": (
+                f"faker-kit session: unit {card.slug} (card {card.id}) ended its turn. This is its full closing message. Check it against the brief and what you asked for. When something is missing, "
+                f"or it asks what the card, the packet or the repository settles, write the text into ~/.hermes/faker-kit/briefs/{caller.name}/followup-{card.slug}.md and run "
+                f"faker-kit session followup {card.slug} --text-file <that file>; when nothing is, do nothing about it.\n"
+                + wrap_untrusted(f"session of unit {card.slug}", report.summary))})
+        return rows
+
+    def record_threads(self, caller: Bot, kanban: Kanban, cards: list[Card]) -> list[dict]:
+        started = started_threads(self.home, caller.name)
+        recorded: list[dict] = []
+        for card in cards:
+            thread = started.get(card.slug)
+            if thread is None or not self.open_unit(card, caller) or not open_card(card) or card.header is None:
+                continue
+            fields = card.header.fields
+            if fields.get(BACKEND_FIELD) != T3CODE_BACKEND or fields.get("Thread"):
+                continue
+            with contextlib.suppress(KanbanError), Loop(self.home, caller.name).locked():
+                record(kanban, card, "running", thread, str(caller.repo))
+                recorded.append({"unit": card.slug, "card": card.id, "thread": thread})
+        return recorded
 
     def prune_reports(self, caller: Bot, cards: list[Card]) -> list[str]:
         keep = {c.slug for c in cards if c.header is not None and c.header.fields.get("Kind") == "unit" and c.header.fields.get("Project") == caller.project and open_card(c)}
@@ -2795,7 +2842,7 @@ class Kit:
         problem = self.steer_problem(caller, session)
         if problem:
             raise SessionFenced(problem)
-        self.cloud.steer(session, message)
+        self.cloud.steer(session, with_report_back(message))
 
     def steer_problem(self, caller: Bot, session: str) -> str | None:
         mark = SESSION_MARK.search(session)
@@ -2847,7 +2894,7 @@ class Kit:
         if not hmac.compare_digest(reporting.key(fields.unit, fields.launch), fields.key):
             raise Refused("the report key does not match this unit's launch")
         try:
-            outcome = SessionReports(self.home, caller.name, self.now).record(fields.unit, fields.launch, fields.state, fields.note, fields.session)
+            outcome = SessionReports(self.home, caller.name, self.now).record(fields.unit, fields.launch, fields.state, fields.note, fields.session, fields.summary)
         except ReportRefused as err:
             raise Refused(str(err)) from None
         return {"state": outcome.state, "wake": outcome.wake, "duplicate": outcome.duplicate}
@@ -2876,7 +2923,7 @@ class Kit:
         except ReportRefused as err:
             raise Refused(str(err)) from None
         if t3:
-            call = {"tool": "mcp__t3code__t3_thread_send", "args": {"threadId": target, "message": text}}
+            call = steer_call(target, text)
             reports.end_answer(unit, report.nonce, True)
             return {"unit": unit, "answered": True, "call": call, "line": f"send this once with the tool named, then nothing else: {json.dumps(call)}"}
         try:
@@ -2886,6 +2933,42 @@ class Kit:
             raise Refused(f"the session was not answered and the question is still open, so the same command can run again: {err}") from None
         reports.end_answer(unit, report.nonce, True)
         return {"unit": unit, "answered": True, "session": target}
+
+    def session_followup(self, caller: Bot, unit: str, text_file: str) -> dict:
+        unit = str(self.ref_target(caller, unit))
+        if not UNIT_ID.match(unit):
+            raise Refused("session followup takes a unit id: faker-kit session followup <unit-id> --text-file <file>")
+        text = self.brief_text(caller.name, text_file, "--text-file").strip()
+        if not text or len(text) > FOLLOWUP_CHARS or SECRET_SHAPES.search(text):
+            raise Refused(f"the follow-up must be text of at most {FOLLOWUP_CHARS} characters and hold no token or key")
+        card = self.unit_card(caller, unit)[1]
+        if card is None or card.header is None or not open_card(card):
+            raise Refused(f"no open unit card for {unit} in {caller.project}; a finished unit gets a new unit, not a follow-up")
+        fields = card.header.fields
+        reports = SessionReports(self.home, caller.name, self.now)
+        report = reports.read(unit)
+        if report is not None and report.nonce == fields.get(NONCE_FIELD) and report.asking(self.now()):
+            raise Refused(f"unit {unit} waits for an answer to its question: run faker-kit session answer {unit} --text-file {text_file}")
+        t3 = fields.get(BACKEND_FIELD) == T3CODE_BACKEND
+        target = fields.get("Thread") if t3 else session_id(card.header)
+        if not target:
+            raise Refused(f"unit {unit} has no session or thread to send to")
+        out: dict = {"unit": unit, "sent": True}
+        if t3:
+            problem = self.steer_problem(caller, target)
+            if problem:
+                raise Refused(problem)
+            call = steer_call(target, text)
+            out.update(sent=False, call=call, line=f"send this once with the tool named, then nothing else: {json.dumps(call)}")
+        else:
+            try:
+                self.steer_session(caller, target, text)
+            except CloudError as err:
+                raise Refused(f"the session did not get the follow-up, so the same command can run again: {err}") from None
+            out["session"] = target
+        if report is not None and report.nonce == fields.get(NONCE_FIELD):
+            reports.record(unit, report.nonce, WORKING, "")
+        return out
 
     def conflict_card(self, kanban: Kanban, card: Card | None, caller: Bot, pull: dict) -> bool:
         fields = card.header.fields if card is not None and card.header else {}
@@ -3155,7 +3238,7 @@ class Kit:
                 kanban.edit_body(fresh.id, with_ci_followup(fresh.header, fact.head, self.stamp()))
                 message = red.followup_message(fact.number, names, on_base, str((pull.get("base") or {}).get("ref") or ""), holds)
                 if t3:
-                    call = {"tool": "mcp__t3code__t3_thread_send", "args": {"threadId": thread, "message": message}}
+                    call = steer_call(str(thread), message)
                     return {**row, "action": "steer-t3", "thread": thread, "call": call,
                             "line": f"PR #{fact.number} has failing checks and unit {card.slug} runs in T3 Code: send this once with the tool named, then nothing else: {json.dumps(call)}"}
                 try:
@@ -4353,7 +4436,7 @@ def parser() -> argparse.ArgumentParser:
     cmd.add_argument("--evidence", action="append", default=[], metavar="STAGE=REF", help="loop set: a one-line reference proving STAGE (built, installed, or verified); repeatable")
     cmd.add_argument("--all", action="store_true", help="loop show: closed entries too; loop check: also list duplicate evidence rows per card (read only)")
     cmd = sub.add_parser("session")
-    cmd.add_argument("action", choices=["summary", "steer", "conflicts", "ci", "verify", "report", "answer"])
+    cmd.add_argument("action", choices=["summary", "steer", "conflicts", "ci", "verify", "report", "answer", "followup"])
     cmd.add_argument("ref", nargs="?", metavar="UNIT-OR-PR", help="summary, steer: the unit id or pull request number; answer: the unit id; conflicts, ci and report take none")
     cmd.add_argument("--text-file", help="answer: a .md file in your briefs folder that holds the answer to the session's question")
     cmd.add_argument("--dry-run", action="store_true", help="summary: show what would be read and stored; conflicts: show which pull requests would get a follow-up; writes and sends nothing")
@@ -4478,8 +4561,12 @@ def run_command(args: argparse.Namespace, kit: Kit, who: str, stdin: IO[bytes]) 
             if not args.ref or not args.text_file or args.session or args.dry_run:
                 raise Refused("session answer takes a unit id and --text-file <file>, nothing else")
             return kit.session_answer(caller, args.ref, args.text_file)
+        if args.action == "followup":
+            if not args.ref or not args.text_file or args.session or args.dry_run:
+                raise Refused("session followup takes a unit id and --text-file <file>, nothing else")
+            return kit.session_followup(caller, args.ref, args.text_file)
         if args.text_file:
-            raise Refused("--text-file belongs to session answer only")
+            raise Refused("--text-file belongs to session answer and session followup only")
         if args.action == "conflicts":
             if args.ref or args.session:
                 raise Refused("session conflicts takes no unit, pull request or --session: it walks every open unit pull request of this project")

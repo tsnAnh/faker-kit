@@ -14,6 +14,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+from . import t3code
 from .policy import (
     RELAY_STAMP,
     Policy,
@@ -143,6 +144,11 @@ class Guard:
         return None
 
     def transform_tool_result(self, tool_name="", args=None, result=None, **_):  # noqa: ANN001, ANN003, ANN201
+        if tool_name == t3code.LAUNCH_TOOL:
+            try:
+                self._bounded(lambda: t3code.note_thread(self._load().home, self._profile(), args or {}, result))
+            except Exception:
+                logger.exception("faker-kit guard could not keep the thread of a launched unit; the bot records it with faker-kit loop thread")
         try:
             source = self._bounded(lambda: reader_source(self._load(), tool_name, args or {}))
         except Exception:

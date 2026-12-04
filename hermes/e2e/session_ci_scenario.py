@@ -138,12 +138,12 @@ def ci_scenario(run: Run, check_run: Callable[..., dict], workflow_run: Callable
     run.step("session ci: each red code failure gets exactly one claude -p --cloud message to its own unit's session, and the card records the head",
              sorted(n for n, row in live.items() if row.get("action") == "steered") == [51, 63] and len(steers) == 2 and all(c["argv"][2].endswith(SESSION) for c in steers)
              and f"CI follow-up: head {sha(51)} " in board.body(key("red-code")) and f"CI follow-up: head {sha(63)} " in board.body(key("red-draft")), json.dumps(live[51]))
-    text = steers[0]["argv"][3]
+    text, _, order = steers[0]["argv"][3].partition("\n\n")
     run.step("session ci: the message names the pull request and its failing checks, says fix on the existing branch, rerun and push, opens nothing new, and carries no pull request text",
              text == ("PR #51 has failing checks: build. If main is ahead of your branch, merge it first (it may hold the fix). Read the failing logs, fix the cause on your existing branch, "
                       "run the same commands CI runs and push. If you cannot run the checks here, push the fix from the logs anyway and say what was not run. "
                       "Do not open a new pull request or branch.")
-             and "Change for" not in text, text[:200])
+             and "Change for" not in text and "new pull request comment that starts `Closing summary:`" in order, text[:200])
     t3 = live[57]
     run.step("session ci: a T3 unit is steered with its thread message path, recorded once, and no claude session is touched for it",
              t3["action"] == "steer-t3" and t3["call"]["tool"] == "mcp__t3code__t3_thread_send" and t3["call"]["args"]["threadId"] == "thread-7"

@@ -96,7 +96,7 @@ def settle_cards(answers: gate.Answers) -> tuple[dict[str, str], dict[str, str],
                               "(the launch claims the card and allows one session per unit); a second replacement needs the owner")
         elif isinstance(row, dict):
             found[f"block-refused:{row.get('card')}:{row.get('detail', '')}"] = f"faker-kit loop reconcile: could not block unit {row.get('unit')} ({row.get('detail', '')}); the next pass retries"
-    for row in report.get("asked") or []:
+    for row in [*(report.get("asked") or []), *(report.get("said") or [])]:
         if isinstance(row, dict) and isinstance(row.get("key"), str) and isinstance(row.get("line"), str):
             found[row["key"]] = row["line"]
     for row in entries.get("refused") or []:
@@ -230,7 +230,7 @@ def settle_in_silence() -> None:
     answers = gate.run_batch(SETTLE)
     requests = request_notices(answers)
     settled, _, _ = settle_cards(answers)
-    once = {line for key, line in requests.items() if key != "could-not-run"} | {line for key, line in settled.items() if key.startswith(("blocked:", "asked:"))}
+    once = {line for key, line in requests.items() if key != "could-not-run"} | {line for key, line in settled.items() if key.startswith(("blocked:", "asked:", "said:"))}
     if once:
         write_told(read_told("held") | once, "held")
 
@@ -331,7 +331,7 @@ def main() -> None:
         *([wake.summary] if wake.summary else []),
         *wake.stuck,
     ]
-    reason = f"{REASON_PREFIX}{wake.reason}."
+    reason = f"{REASON_PREFIX}{wake.reason.partition(chr(10))[0]}."
     reads = references_to_read([reason, *body], issues)
     gate.say(
         reason,

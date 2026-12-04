@@ -5,7 +5,7 @@ import sys
 import faker_kit_gate as gate
 
 KIT_OWNED = True
-MAX_CHARS = 20_000
+MAX_CHARS = 100_000
 TIMEOUT_SECONDS = 20
 
 

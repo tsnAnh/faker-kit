@@ -13,6 +13,7 @@ PREFIX = "mcp__t3code__"
 LAUNCH_TOOL = f"{PREFIX}t3_thread_launch"
 SEND_TOOL = f"{PREFIX}t3_thread_send"
 LAUNCHES = "launches"
+THREAD_IN_RESULT = re.compile(r'threadId\\*"\s*:\s*\\*"([A-Za-z0-9][A-Za-z0-9._:-]{0,99})')
 LAUNCH_TTL_SECONDS = 3600
 RECORD_KEEP_SECONDS = 7 * 24 * 3600
 RECORD_VERSION = 1
@@ -119,6 +120,32 @@ def prepared_problem(record: dict[str, object] | None, digest: str, bot: str, ar
         names = sorted(key for key in {*given, *wanted} if given.get(key) != wanted.get(key))
         return f"the call differs from the prepared launch in {', '.join(names)}: send exactly what faker-kit launch printed"
     return None
+
+
+def launched_thread(result: object) -> str | None:
+    found = THREAD_IN_RESULT.search(result if isinstance(result, str) else json.dumps(result, default=str))
+    return found.group(1) if found else None
+
+
+def note_thread(home: Path, bot: str, args: dict[str, object], result: object) -> None:
+    message, thread = args.get("message"), launched_thread(result)
+    if not isinstance(message, str) or thread is None:
+        return
+    path = record_path(home, bot, message_digest(message))
+    if not path.parent.is_dir():
+        return
+    with locked(path.parent):
+        record = read_record(path)
+        if record is not None and record.get("used") is True:
+            write_private(path, {**record, "thread": thread})
+
+
+def started_threads(home: Path, bot: str) -> dict[str, str]:
+    folder = launches_dir(home, bot)
+    records = [record for path in folder.glob("*.json") if (record := read_record(path)) is not None] if folder.is_dir() else []
+    used = [(at, unit, thread) for record in records if isinstance(at := record.get("used_at"), (int, float))
+            and isinstance(unit := record.get("unit"), str) and isinstance(thread := record.get("thread"), str)]
+    return {unit: thread for _, unit, thread in sorted(used)}
 
 
 def launch_problem(home: Path, bot: str, args: dict[str, object], now: float) -> str | None:

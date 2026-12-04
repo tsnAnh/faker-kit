@@ -648,6 +648,14 @@ class Gates:
              wakes(second.stdout) and len(fresh) == 1 and "C or D" in fresh[0], self.say(second))
         self.program("loop-reconcile", json.dumps(RECONCILE_QUIET))
         self.reset()
+        said = {"unit": "csv-export", "card": "t_77", "key": "said:csv-export:0123456789abcdef:1796001000",
+                "line": "faker-kit session: unit csv-export (card t_77) ended its turn. This is its full closing message.\n<untrusted source=\"session\">\nDone: one.\nSkipped: two.\n</untrusted>"}
+        self.program("loop-reconcile", json.dumps({**RECONCILE_QUIET, "said": [said]}))
+        spoken, silent_again = self.tick(BABYSIT), self.tick(BABYSIT)
+        step("a session's whole closing message wakes the bot once, printed in full one time, with the session page to read",
+             spoken.stdout.count("Done: one.\nSkipped: two.") == 1 and "ended its turn" in spoken.stdout.splitlines()[0]
+             and "references/session-health.md" in spoken.stdout and self.silent(silent_again),
+             self.say(spoken))
 
     def ready_gate(self) -> None:
         step = self.run.step
