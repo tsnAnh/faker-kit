@@ -318,13 +318,15 @@ def summary_scenario(run: Run) -> None:
     says(38, f"Closing summary:\n\n**Done**\n{detail}\n**Open questions**\n- Should the export include archived orders?\n")
     first_tick = tick()
     second_tick = tick()
+    told = [r for r in json_of(project("item", "summaries"))["said"] if r["unit"] == "sum-gate"]
     says(38, f"Closing summary (update):\n\n**Done**\n{detail}- Covered the follow-up.\n\n**Open questions**\n- Should the export include archived orders?\n")
-    third_tick = tick()
-    heads = [[line for line in done.stdout.splitlines() if line.startswith("faker-kit session: unit sum-gate ")] for done in (first_tick, second_tick, third_tick)]
+    newer = [r for r in json_of(project("item", "summaries"))["said"] if r["unit"] == "sum-gate"]
+    heads = [[line for line in done.stdout.splitlines() if line.startswith("faker-kit session: unit sum-gate ")] for done in (first_tick, second_tick)]
     run.step("babysit gate: a session whose own hook sends no text still reaches its bot: the whole Closing summary comment is told once "
              "as untrusted data, and once more when a newer one is posted",
-             [len(found) for found in heads] == [1, 0, 1] and first_tick.stdout.count("Kept the old column order.") == 120 and "session followup sum-gate --text-file" in heads[0][0]
-             and "<untrusted source=" in first_tick.stdout and "Covered the follow-up." in third_tick.stdout, json.dumps(heads)[:400])
+             [len(found) for found in heads] == [1, 0] and first_tick.stdout.count("Kept the old column order.") == 120 and "session followup sum-gate --text-file" in heads[0][0]
+             and "<untrusted source=" in first_tick.stdout and len(told) == len(newer) == 1
+             and told[0]["key"] != newer[0]["key"] and "Covered the follow-up." in newer[0]["line"], json.dumps(heads)[:400])
     lines = [line for line in first_tick.stdout.splitlines() if line.startswith(GATE_LINE)]
     again_lines = [line for line in second_tick.stdout.splitlines() if line.startswith(GATE_LINE)]
     gate_card = cards("sum-gate")
