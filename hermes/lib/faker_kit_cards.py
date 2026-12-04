@@ -8,7 +8,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
-from faker_kit_attempts import MergedCheck
+from faker_kit_attempts import MergedCheck, predecessors
 from faker_kit_gh import scrub
 from faker_kit_guard.t3code import SECRET_SHAPES
 from faker_kit_kanban import ACCEPTANCE_CLASSIFICATIONS, CLAIM_TTL, AlreadyDone, Card, EvidenceRow, FailedCheck, Header, Kanban, KanbanError, NewCard, Receipt
@@ -436,6 +436,11 @@ def unit_source(home: Path, bot: str, project: str, unit_id: str) -> tuple[str, 
     return brief_source(home, bot, unit_id, None if unit_id in twice else found.get(unit_id))
 
 
+def replaced_part(kanban: Kanban, project: str, unit_id: str) -> int | None:
+    units = {c.slug: c.header.fields.get("Part", "") for c in kanban.cards(True) if c.header is not None and c.header.fields.get("Kind") == "unit" and c.header.fields.get("Project") == project}
+    return next((int(units[name]) for name in predecessors(unit_id, units) if units[name].isdigit()), None)
+
+
 def create_unit(kanban: Kanban, bot: str, project: str, repo: str, unit_id: str, part: int | None, prs: list[int], now: float, home: Path, title: str | None = None) -> dict:
     if not UNIT_ID.match(unit_id):
         raise LoopError("a unit id is lowercase letters, digits, and hyphens, at most 64 characters")
@@ -447,13 +452,14 @@ def create_unit(kanban: Kanban, bot: str, project: str, repo: str, unit_id: str,
     kanban.require_external()
     with numbered(home, bot):
         outcome, parent = DEFAULT_OUTCOME, None
+        key = unit_key(project, unit_id)
+        existing = kanban.find_card(key)
+        part = part if part is not None or existing is not None else replaced_part(kanban, project, unit_id)
         if part is not None:
             parent = kanban.find_card(part_key(part), archived=True)
             if parent is None or parent.header is None or parent.header.fields.get("Project") != project:
                 raise LoopError(f"no part {part} for {project}; ask the chief which part this unit serves")
             outcome = part_entry(parent)["outcome"]
-        key = unit_key(project, unit_id)
-        existing = kanban.find_card(key)
         registered = False
         recorded = sorted(set(prs))
         if existing is not None:
@@ -464,6 +470,8 @@ def create_unit(kanban: Kanban, bot: str, project: str, repo: str, unit_id: str,
             changes: dict[str, str | None] = {}
             if ",".join(str(p) for p in bound) != have.fields.get("PRs", ""):
                 changes = {"PRs": ",".join(str(p) for p in bound) or None, "Updated": str(float(now))}
+            if part is not None and not have.fields.get("Part"):
+                changes = {**changes, "Part": str(part), "Updated": str(float(now))}
             summary = None if have.text else unit_source(home, bot, project, unit_id)[0]
             kanban.edit_body_if_changed(existing.id, refresh(have.with_fields(changes), existing.title, repo, summary), have)
             card = existing

@@ -633,6 +633,12 @@ def kanban_scenario(run: Run, loop_store: type, loop_error: type[Exception]) -> 
              flat <= ALLOWED_VERBS and not tokens & forbidden and ("boards", "create") not in verbs, ",".join(sorted(flat)))
     claims = [profile for profile, rest in board.calls() if "claim" in rest[:3]]
     run.step("kanban: a claim is made only by the card's own assignee, to record evidence", claims and set(claims) == {CHIEF}, json.dumps(claims))
+    heir = json_of(project("loop", "unit", "parser-fix-2", "--title", "Visitors see the fixture again"))
+    late = json_of(project("loop", "unit", "late-part", "--title", "Visitors see it late"))
+    joined = json_of(project("loop", "unit", "late-part", "--part", "3"))
+    parts = {row["unit"]: row["part"] for row in json_of(project("loop", "show"))["units"]}
+    run.step("kanban: a replacement unit serves the part of the unit it replaces with no --part, and --part on a unit that has none is kept on its card",
+             heir["part"] == 3 and heir["linked"] is True and late["part"] is None and joined["linked"] is True and (parts["parser-fix-2"], parts["late-part"]) == (3, 3), json.dumps(parts))
 
 
 def head_of(n: int) -> str:
