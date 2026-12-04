@@ -195,7 +195,12 @@ class BaseRed:
         except Refused:
             return True
 
-    def waits(self, pull: dict, runs: list[dict], statuses: list[dict], now: float) -> bool:
+    def being_reverted(self, names: list[str]) -> bool:
+        return bool(names) and all(name in self.reverting for name in names)
+
+    def waits(self, pull: dict, inherited: list[str], runs: list[dict], statuses: list[dict], now: float) -> bool:
+        if self.being_reverted(inherited):
+            return True
         since = red_since(runs, statuses)
         if since is None or now - since >= BASE_EXCUSE_SECONDS:
             return False
@@ -237,7 +242,7 @@ class BaseRed:
         number, branch = int(pull["number"]), str((pull.get("base") or {}).get("ref") or "")
         row = {"pr": number, "head": str((pull.get("head") or {}).get("sha") or ""), "decision": MAIN_ACTION, "action": "none", "failing": short(names)}
         taken = sorted({self.reverting[name] for name in names if name in self.reverting})
-        if taken and all(name in self.reverting for name in names):
+        if self.being_reverted(names):
             return {**row, "reason": f"only what {branch} fails too is red, and {taken[0]} takes out the change that broke it"}
         if self.fix or self.told:
             return {**row, "reason": f"only what {branch} fails too is red, and {self.fix.unit if self.fix else 'one new unit'} fixes it there"}

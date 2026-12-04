@@ -2835,7 +2835,7 @@ class Kit:
                 rows[number] = updated
                 continue
             inherited = [] if card.slug.startswith(red.MAIN_UNIT_PREFIX) else base.also_failing(pull, names)
-            holds = bool(inherited) and base.waits(pull, runs, statuses, self.now())
+            holds = bool(inherited) and base.waits(pull, inherited, runs, statuses, self.now())
             if holds and len(inherited) == len(names):
                 rows[number] = base.row(pull, names)
                 continue
@@ -2912,7 +2912,7 @@ class Kit:
         if updated is not None:
             return updated, True
         inherited = base.also_failing(pull, failed)
-        holds = bool(inherited) and base.waits(pull, runs, statuses, self.now())
+        holds = bool(inherited) and base.waits(pull, inherited, runs, statuses, self.now())
         if holds and len(inherited) == len(failed):
             return base.row(pull, failed), True
         names = red.short([name for name in failed if not holds or name not in inherited])
