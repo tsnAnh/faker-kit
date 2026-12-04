@@ -60,6 +60,10 @@ class SessionArchived(CloudError):
     pass
 
 
+class SessionFenced(CloudError):
+    pass
+
+
 def session_effort(requested: str | None) -> tuple[str, dict[str, str | dict[str, str]]]:
     if requested is None:
         return DEFAULT_EFFORT, {"effort_defaulted": DEFAULT_EFFORT}

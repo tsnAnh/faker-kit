@@ -1581,6 +1581,13 @@ class Gates:
         step("main story: once the default branch is green the chief's story forgets the told cause, so the same cause red again is handed over again; no main field forgets nothing",
              gone.get("forget") == [row["key"]] and chief_reads(news, [])["story"][0]["keys"] == [row["key"]]
              and kit(self.chief_profile, "loop", "story", "--told-stdin", feed=json.dumps({"told": [row["key"]]})).get("forget") == [], json.dumps(gone)[:300])
+        two = {"key": "writers|shop|claude/dbl|dbl-new", "project": "shop", "branch": "claude/dbl", "kept": "dbl-old", "second": "dbl-new",
+               "line": "faker-kit session: two live sessions write branch claude/dbl of shop: unit dbl-new and the older unit dbl-old"}
+        (self.gates.parent / "chief-news" / f"{self.bot}.json").write_text(json.dumps({"sent": [], "story": {"at": time.time(), "rows": [], "writers": [two]}}))
+        handed = kit(self.chief_profile, "loop", "story", "--told-stdin", feed=json.dumps({"told": []})).get("story", [])
+        step("writers story: the chief's story hands a two-writers row over once, naming the kept and the second unit, and nothing once its key is told",
+             [r["events"] for r in handed] == [["two-writers"]] and handed[0]["kept"] == "dbl-old" and handed[0]["second"] == "dbl-new" and handed[0]["keys"] == [two["key"]]
+             and kit(self.chief_profile, "loop", "story", "--told-stdin", feed=json.dumps({"told": [two["key"]]})).get("story") == [], json.dumps(handed)[:300])
         update(lambda state: state["check_runs"].pop(main_head, None))
         if held is None:
             units.unlink()
@@ -1772,6 +1779,30 @@ class Gates:
         self.reset_wake()
         self.reset()
 
+    def writers_news(self) -> None:
+        step = self.run.step
+        self.reset()
+        self.reset_wake()
+        self.set_last_run(None)
+        self.serve(STATUS)
+        row = {"key": "writers|shop|claude/dbl|dbl-new", "project": "shop", "branch": "claude/dbl", "kept": "dbl-old", "second": "dbl-new",
+               "line": "faker-kit session: two live sessions write branch claude/dbl of shop: unit dbl-new and the older unit dbl-old"}
+
+        def sent() -> list[str]:
+            return sorted(key for key in (self.wake_state() or {}).get("sent", []) if key.startswith("writers|"))
+
+        self.say_news([], writers=[row])
+        self.tick(BABYSIT)
+        self.tick(BABYSIT)
+        step("writers news: two live sessions on one branch start the chief's loop job once, record the row key and keep the row for the chief in the seen-state file",
+             self.loop_runs() == 1 and sent() == [row["key"]] and [r["key"] for r in self.wake_file()["story"]["writers"]] == [row["key"]], json.dumps(sent()))
+        self.say_news([], writers=[])
+        self.tick(BABYSIT)
+        step("writers news: once the branch has one writer the key is forgotten and the loop job is not started again", sent() == [] and self.loop_runs() == 1, json.dumps(sent()))
+        self.program("news", None)
+        self.reset_wake()
+        self.reset()
+
     def owner_asks(self) -> None:
         step = self.run.step
         self.reset()
@@ -1830,5 +1861,6 @@ def fake_wake_scenario(run: Run, hermes: Path, bot: str, chief: str, env: dict[s
         gates.summaries()
         gates.chief_wake()
         gates.main_news()
+        gates.writers_news()
         gates.owner_asks()
         gates.loop()

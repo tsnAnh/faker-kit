@@ -39,7 +39,7 @@ import yaml
 from faker_kit_aftermath_watch import Aftermath, Hooks
 from faker_kit_andon import LABEL, MACHINE, Andon, AndonError, Cord, clean_reason, issue_body
 from faker_kit_asks import finished_units, owner_asks
-from faker_kit_attempts import MergedCheck, Verdict, earlier_attempts, judge, merged_answer, merged_of, named_elsewhere, owner_of, replacement_of, unit_pulls_of, work_owners
+from faker_kit_attempts import FOLLOW_UP, SESSION_MARK, MergedCheck, Verdict, earlier_attempts, judge, merged_answer, merged_of, named_elsewhere, owner_of, replacement_of, unit_pulls_of, work_owners
 from faker_kit_backfill import backfill, backfill_refs
 from faker_kit_batch import HeldRunners, read_steps, run_steps
 from faker_kit_canary import Canary, GithubWorld, Plan, Said, quota_held, turn_failed
@@ -80,7 +80,7 @@ from faker_kit_cards import (
 from faker_kit_cards import clean_reason as clean_item_reason
 from faker_kit_ci_log import READ_BYTES as LOG_READ_BYTES
 from faker_kit_ci_log import READ_SECONDS as LOG_READ_SECONDS
-from faker_kit_cloud import CHECKOUT, EFFORT_LEVELS, SESSION_ID, Cloud, CloudError, trust_checkout
+from faker_kit_cloud import CHECKOUT, EFFORT_LEVELS, SESSION_ID, Cloud, CloudError, SessionFenced, trust_checkout
 from faker_kit_conflicts import (
     NO_ACTION,
     REPOLL,
@@ -253,7 +253,7 @@ from faker_kit_runner import RunnerError, Services, Slot, build_image, check_slo
 from faker_kit_session_card import ci_followups, conflict_followups, steered, verify_followups, with_ci_followup, with_conflict_followup, with_steer, with_summary, with_verify_followup
 from faker_kit_session_summary import STEER_MESSAGE, closing_comments, read_summary
 from faker_kit_session_watch import Pass, session_id, watch_sessions
-from faker_kit_story import TOLD_ORIGINS
+from faker_kit_story import TOLD_ORIGINS, WRITERS_KEY_PREFIX
 from faker_kit_story_chief import MAX_TOLD_READ, owner_story, parse_told
 from faker_kit_story_reader import NOBODY, Followed, followed_cards, followed_units, read_story, state_of
 from faker_kit_story_reader import Reader as StoryReader
@@ -267,6 +267,19 @@ from faker_kit_touches import TOUCHES_FIELD, overlap_refusal, parse_touches
 from faker_kit_units import SESSION_URL
 from faker_kit_verify import Verifier, busy_session, comment_link, confirmed, read_verification, settled, steer_call, steer_message, verify_unit
 from faker_kit_webhook_heal import heal as heal_webhooks
+from faker_kit_writers import (
+    FENCED_FIELD,
+    SECOND_FIELD,
+    WRITES_FIELD,
+    branches_of,
+    double_writers,
+    predecessor_cards,
+    second_line,
+    second_sentence,
+    steer_refusal,
+    unit_cards,
+)
+from faker_kit_writers import refusal as writers_refusal
 from install_config import InstallError, config_set, hermes, mapping, value_at
 
 RECENT_CLOSED_PAGES = 3
@@ -586,6 +599,7 @@ class Kit:
         history = self.previous_attempts(caller, target, session_unit, text, checks)
         held = self.held_t3_launch(caller, target, session_unit, dispatch)
         unit_card_found = held or self.launch_card(caller, target, brief_file, dispatch, checks, touches)
+        branches, heads = self.launch_branches(target, session_unit, unit_card_found if held is None else None, text, checks)
         reporting = self.reporting(target)
         if check or show_prompt or text is None or dispatch is None or route is None:
             report = checks.report()
@@ -607,8 +621,8 @@ class Kit:
         workdir = self.home / "checkouts" / f"{owner}__{name}" / f"launch-{int(self.now())}-{digest}"
         unit = Path(brief_file).name.removesuffix(".md")
         extra = {BACKEND_FIELD: dispatch.backend if dispatch.backend == T3CODE_BACKEND else None, TOUCHES_FIELD: ", ".join(touches or ()) or None,
-                 NONCE_FIELD: nonce or None, STATE_FIELD: None, NOTE_FIELD: None}
-        claim = self.claim_for_launch(target, unit_card_found[0], unit_card_found[1], f"{dispatch.backend} launch {digest}", extra) if unit_card_found is not None and held is None else None
+                 NONCE_FIELD: nonce or None, STATE_FIELD: None, NOTE_FIELD: None, WRITES_FIELD: ",".join(branches) or None}
+        claim = self.claim_for_launch(target, unit_card_found[0], unit_card_found[1], f"{dispatch.backend} launch {digest}", extra, heads) if unit_card_found is not None and held is None else None
         reports = SessionReports(self.home, target.name, self.now)
         earlier = reports.launch(str(session_unit), nonce) if nonce and claim is not None else None
         try:
@@ -813,10 +827,40 @@ class Kit:
         if card.status != "ready":
             raise Refused(f"the unit card {card.id} for {unit} is {card.status}, not ready, so nothing was launched; faker-kit loop check names the fix")
 
-    def claim_for_launch(self, target: Bot, kanban: Kanban, card: Card, label: str, extra: dict[str, str | None]) -> tuple[int, Card]:
+    def launch_branches(self, target: Bot, unit: str | None, found: tuple[Kanban, Card] | None, text: str | None, checks: Checks) -> tuple[tuple[str, ...], dict[int, str]]:
+        if found is None or unit is None or text is None or found[1].header is None:
+            return (), {}
+        kanban, card = found
+        header = found[1].header
+        followed = [int(number) for number in FOLLOW_UP.findall(text)]
+        if not (pull_numbers(header) or followed or header.fields.get(WRITES_FIELD) or replacement_of(unit)):
+            return (), {}
+        project = str(target.project)
+        cards = kanban.cards(True)
+        own = [card, *predecessor_cards(unit, cards, project)]
+        heads = self.pull_heads(target, {*followed, *(n for c in own if c.header for n in pull_numbers(c.header))}, checks)
+        branches = tuple(sorted({b for c in own for b in branches_of(c, heads)} | {heads[n] for n in followed if n in heads}))
+        problem = writers_refusal(unit, branches, cards, project, heads, self.now())
+        if problem:
+            checks.run(partial(self.refuse, problem))
+        return branches, heads
+
+    def pull_heads(self, bot: Bot, numbers: set[int], checks: Checks | None = None) -> dict[int, str]:
+        if not numbers:
+            return {}
+        try:
+            pulls = self.open_pulls_of_repo(bot, str(bot.repo))
+        except Refused as err:
+            if checks is not None:
+                checks.note(f"open pull requests were not read, so branch writers of {bot.project} were not compared: {scrub(str(err))[:120]}")
+            return {}
+        return {int(p["number"]): ref for p in pulls if isinstance(p.get("number"), int) and (ref := str((p.get("head") or {}).get("ref") or ""))}
+
+    def claim_for_launch(self, target: Bot, kanban: Kanban, card: Card, label: str, extra: dict[str, str | None], heads: dict[int, str] | None = None) -> tuple[int, Card]:
         unit = card.slug
         with Loop(self.home, target.name).locked():
             kanban.require_external()
+            kanban.refresh()
             fresh = kanban.find_card(card.key or "")
             if fresh is not None and stale_launch(fresh, self.now()):
                 release_launch(kanban, fresh, STALE_LAUNCH_REASON, self.now(), str(target.repo), extra)
@@ -825,6 +869,7 @@ class Kit:
             assert fresh is not None and fresh.header is not None
             if kanban.live_run(fresh.id) is not None:
                 raise Refused(existing_session(fresh, unit))
+            self.fence_replaced(kanban, target, unit, extra.get(WRITES_FIELD) or "", heads or {})
             try:
                 run_id = kanban.claim(fresh.id, CLAIM_TTL, label)
             except KanbanError as err:
@@ -837,6 +882,19 @@ class Kit:
                     kanban.release(fresh.id, "faker-kit: the launch claim could not be recorded")
                 raise Refused(f"the unit card {fresh.id} for {unit} could not record the launch ({scrub(str(err))[:160]}), so no session was launched") from None
             return run_id, fresh
+
+    def fence_replaced(self, kanban: Kanban, target: Bot, unit: str, written: str, heads: dict[int, str]) -> None:
+        branches = [name for name in written.split(",") if name]
+        if not branches and replacement_of(unit) is None:
+            return
+        project = str(target.project)
+        cards = kanban.cards(True)
+        problem = writers_refusal(unit, branches, cards, project, heads, self.now())
+        if problem:
+            raise Refused(problem)
+        for old in predecessor_cards(unit, cards, project):
+            if old.header is not None and not old.archived and FENCED_FIELD not in old.header.fields and (old.header.lines("Session") or old.header.fields.get("Run")):
+                kanban.edit_body_if_changed(old.id, refresh_text(old.header.with_fields({FENCED_FIELD: f"{unit} {self.stamp()}"}), old.title, str(target.repo)), old.header)
 
     def launch_record(self, target: Bot, kanban: Kanban, claim: tuple[int, Card], session: str) -> dict:
         run_id, card = claim
@@ -1704,7 +1762,7 @@ class Kit:
         tracked = [{"unit": item.unit, "number": item.number, "state": state_of(details[item.number])} for item in items if item.origin == "chief"]
         chief = next((b.name for b in self.policy().bots.values() if b.role == "chief"), None)
         asks = owner_asks(cards, {str(bot.project): str(bot.repo)}, bot.name)
-        report = {"chief": chief, "tracked": tracked, "asks": asks, "story": self.story_rows(bot, gh, items, details, cards, asks)}
+        report = {"chief": chief, "tracked": tracked, "asks": asks, "story": self.story_rows(bot, gh, items, details, cards, asks), "writers": self.writer_rows(bot, cards)}
         main = self.main_rows(bot, gh, cards)
         return {**report, "main": main} if main is not None else report
 
@@ -2127,7 +2185,7 @@ class Kit:
                     f"then nothing else: {json.dumps(call)}")})
                 return
             try:
-                self.cloud.steer(str(session), message)
+                self.steer_session(caller, str(session), message)
             except CloudError:
                 out["lines"].append({"key": f"{number}:{held.head}:steer-failed", "line": (
                     f"faker-kit loop land: #{number} failed its independent verification and the kit could not reach the session of unit {card.slug}; "
@@ -2277,6 +2335,7 @@ class Kit:
             out["sessions"] = self.watch_sessions(caller, kanban, kanban.cards(True) if found.merged or found.closed else cards, budget.share(WATCH_SHARE))
             watched = kanban.cards(True)
             out["asked"] = self.asked_rows(caller, watched)
+            out["second_writers"] = self.record_second_writers(caller, kanban, watched)
             out["reports_pruned"] = self.prune_reports(caller, watched)
             with Loop(self.home, caller.name).locked():
                 out["claims"], skipped = hold_live_units(kanban, str(caller.project), caller.name, open_units, self.now(), str(caller.repo), budget)
@@ -2302,6 +2361,33 @@ class Kit:
                     lambda: Loop(self.home, caller.name).locked(), budget.spent,
                     not read_pickup(self.home).enabled, SessionReports(self.home, caller.name, self.now), self.idle_steer(caller, kanban))
         return watch_sessions(scan, [c for c in cards if not c.archived])
+
+    def unit_heads(self, bot: Bot, cards: list[Card]) -> dict[int, str]:
+        return self.pull_heads(bot, {n for c in cards if c.header and c.header.fields.get("Kind") == "unit" for n in pull_numbers(c.header)})
+
+    def record_second_writers(self, caller: Bot, kanban: Kanban, cards: list[Card]) -> list[dict]:
+        recorded: list[dict] = []
+        for found in double_writers(cards, str(caller.project), self.unit_heads(caller, cards), self.now()):
+            line = second_line(found)
+            if found.second.header is None or found.second.header.fields.get(SECOND_FIELD) == line:
+                continue
+            try:
+                with Loop(self.home, caller.name).locked():
+                    kanban.require_external()
+                    fresh = kanban.find_card(found.second.key or "")
+                    if fresh is None or fresh.header is None or fresh.header.fields.get(SECOND_FIELD) == line:
+                        continue
+                    kanban.edit_body(fresh.id, fresh.header.with_fields({SECOND_FIELD: line}))
+            except KanbanError:
+                continue
+            recorded.append({"unit": found.second.slug, "card": found.second.id, "branch": found.branch, "kept": found.kept.slug})
+        return recorded
+
+    def writer_rows(self, bot: Bot, cards: list[Card]) -> list[dict]:
+        project = str(bot.project)
+        return [{"key": f"{WRITERS_KEY_PREFIX}{project}|{found.branch}|{found.second.slug}", "project": project, "branch": found.branch, "kept": found.kept.slug,
+                 "second": found.second.slug, "line": second_sentence(project, found)}
+                for found in double_writers(cards, project, self.unit_heads(bot, cards), self.now())]
 
     def asked_rows(self, caller: Bot, cards: list[Card]) -> list[dict]:
         reports = SessionReports(self.home, caller.name, self.now)
@@ -2653,6 +2739,27 @@ class Kit:
             raise Refused(f"no unit card for {unit} in {caller.project}; faker-kit loop unit {unit} creates it")
         return self.steer_card(caller, kanban, found, session, unit)
 
+    def steer_session(self, caller: Bot, session: str, message: str) -> None:
+        problem = self.steer_problem(caller, session)
+        if problem:
+            raise SessionFenced(problem)
+        self.cloud.steer(session, message)
+
+    def steer_problem(self, caller: Bot, session: str) -> str | None:
+        mark = SESSION_MARK.search(session)
+        if mark is None or caller.role != "project" or not cutover(self.home):
+            return None
+        try:
+            cards = self.kanban(caller).cards(True)
+        except KanbanError:
+            return None
+        project = str(caller.project)
+        owner = next((c for c in unit_cards(cards, project) if c.header and mark[0] in " ".join([*c.header.lines("Session"), c.header.fields.get("Run", "")])), None)
+        if owner is None or owner.header is None:
+            return None
+        found = {n for c in cards if c.header and c.header.fields.get("Kind") == "unit" for n in pull_numbers(c.header)}
+        return steer_refusal(owner, cards, project, self.pull_heads(caller, found), self.now())
+
     def steer_card(self, caller: Bot, kanban: Kanban, found: Card, session: str, unit: str) -> dict:
         with Loop(self.home, caller.name).locked():
             kanban.require_external()
@@ -2663,7 +2770,7 @@ class Kit:
                 return {"unit": unit, "steered": False, "reason": "this unit's session was already asked once; it is never asked again", "card": fresh.id}
             kanban.edit_body(fresh.id, with_steer(fresh.header, session, self.stamp()))
             try:
-                self.cloud.steer(session, STEER_MESSAGE)
+                self.steer_session(caller, session, STEER_MESSAGE)
             except CloudError as err:
                 kanban.edit_body(fresh.id, fresh.header)
                 raise Refused(f"the session was not asked and the card is unchanged: {err}") from None
@@ -2721,7 +2828,7 @@ class Kit:
             reports.end_answer(unit, report.nonce, True)
             return {"unit": unit, "answered": True, "call": call, "line": f"send this once with the tool named, then nothing else: {json.dumps(call)}"}
         try:
-            self.cloud.steer(target, text)
+            self.steer_session(caller, target, text)
         except CloudError as err:
             reports.end_answer(unit, report.nonce, False)
             raise Refused(f"the session was not answered and the question is still open, so the same command can run again: {err}") from None
@@ -2790,7 +2897,7 @@ class Kit:
                 return {**row, "action": "none", "reason": "a follow-up for this head is already recorded"}
             kanban.edit_body(fresh.id, with_conflict_followup(fresh.header, fact.head, self.stamp()))
             try:
-                self.cloud.steer(session, followup_message(fact.number, base))
+                self.steer_session(caller, session, followup_message(fact.number, base))
             except CloudError:
                 return {**row, "action": TELL_OWNER, "line": owner_line(fact, base, "delivery")}
         return {**row, "action": "steered", "session": session}
@@ -2983,7 +3090,7 @@ class Kit:
                     return {**row, "action": "steer-t3", "thread": thread, "call": call,
                             "line": f"PR #{fact.number} has failing checks and unit {card.slug} runs in T3 Code: send this once with the tool named, then nothing else: {json.dumps(call)}"}
                 try:
-                    self.cloud.steer(str(session), message)
+                    self.steer_session(caller, str(session), message)
                 except CloudError:
                     return {**row, "action": red.TELL_OWNER, "line": red.owner_line(fact, "delivery")}
                 return {**row, "action": "steered", "session": session}
@@ -2991,7 +3098,7 @@ class Kit:
 
     def item_scan_deps(self, caller: Bot, kanban: Kanban) -> Scan:
         return Scan(kanban, Gh(self.home, caller.name, str(caller.repo), self.run), caller.name, str(caller.project), self.acting_login(caller), self.now, self.stamp,
-                    self.cloud.steer, lambda: Loop(self.home, caller.name).locked(), lambda card, pull: self.conflict_card(kanban, card, caller, pull))
+                    partial(self.steer_session, caller), lambda: Loop(self.home, caller.name).locked(), lambda card, pull: self.conflict_card(kanban, card, caller, pull))
 
     def item_command(self, caller: Bot, action: str, ref: str | None, reason: str | None, dry_run: bool, resolution: str | None = None) -> dict:
         if not cutover(self.home):

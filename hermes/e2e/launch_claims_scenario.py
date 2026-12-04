@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from kanban_scenario import BOT, CHIEF, PROJECT, Board, commit_of, head_of, json_of, ledger
+from one_writer_scenario import one_writer_steps
 from t3code_scenario import GOOD, claude_calls, dispatch, records, remove_dispatch
 
 if TYPE_CHECKING:
@@ -277,3 +278,5 @@ def launch_scenario(run: Run) -> None:
     run.update_gh(lambda state: state.__setitem__("fail_reads", []))
     run.step("launch claims: a launch whose earlier-attempt lookup failed still starts and says so in notice", unread[0] == 0
     and "earlier attempts of blind-2 were not looked for" in json_of(unread).get("notice", ""), unread[2])
+
+    one_writer_steps(run, board, unit_body)
