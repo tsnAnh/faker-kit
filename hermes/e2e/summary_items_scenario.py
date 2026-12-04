@@ -314,9 +314,19 @@ def summary_scenario(run: Run) -> None:
         env = {"PATH": "/usr/bin:/bin", "HERMES_HOME": str(run.profile)}
         return subprocess.run([sys.executable, str(scripts / "faker-kit-babysit-gate.py")], env=env, cwd=HERMES, capture_output=True, text=True, timeout=120, check=False)
 
-    says(38, "Closing summary:\n\n**Open questions**\n- Should the export include archived orders?\n")
+    detail = "- Kept the old column order.\n" * 120
+    says(38, f"Closing summary:\n\n**Done**\n{detail}\n**Open questions**\n- Should the export include archived orders?\n")
     first_tick = tick()
     second_tick = tick()
+    told = [r for r in json_of(project("item", "summaries"))["said"] if r["unit"] == "sum-gate"]
+    says(38, f"Closing summary (update):\n\n**Done**\n{detail}- Covered the follow-up.\n\n**Open questions**\n- Should the export include archived orders?\n")
+    newer = [r for r in json_of(project("item", "summaries"))["said"] if r["unit"] == "sum-gate"]
+    heads = [[line for line in done.stdout.splitlines() if line.startswith("faker-kit session: unit sum-gate ")] for done in (first_tick, second_tick)]
+    run.step("babysit gate: a session whose own hook sends no text still reaches its bot: the whole Closing summary comment is told once "
+             "as untrusted data, and once more when a newer one is posted",
+             [len(found) for found in heads] == [1, 0] and first_tick.stdout.count("Kept the old column order.") == 120 and "session followup sum-gate --text-file" in heads[0][0]
+             and "<untrusted source=" in first_tick.stdout and len(told) == len(newer) == 1
+             and told[0]["key"] != newer[0]["key"] and "Covered the follow-up." in newer[0]["line"], json.dumps(heads)[:400])
     lines = [line for line in first_tick.stdout.splitlines() if line.startswith(GATE_LINE)]
     again_lines = [line for line in second_tick.stdout.splitlines() if line.startswith(GATE_LINE)]
     gate_card = cards("sum-gate")
@@ -336,8 +346,8 @@ def summary_scenario(run: Run) -> None:
              and set(row) == {"kind", "key", "project", "unit", "card", "url"},
              json.dumps(row)[:300])
     listed_ask = next(r for r in listing() if r["card"] == gate_card[0]["card"])
-    run.step("owner asks: the row and the gate's line hold no text the session wrote, the card title is a neutral phrase and item id, and the quote is read in the wrapped card text",
-             "archived orders" not in json.dumps(row) and "archived orders" not in "\n".join(first_tick.stdout.splitlines()) and "archived orders" not in task(gate_card[0]["card"])["title"]
+    run.step("owner asks: the row and the item's gate line hold no text the session wrote, the card title is a neutral phrase and item id, and the quote is read in the wrapped card text",
+             "archived orders" not in json.dumps(row) and "archived orders" not in lines[0] and "archived orders" not in task(gate_card[0]["card"])["title"]
              and "archived orders" in listed_ask["text"] and "<untrusted" in listed_ask["text"], json.dumps(row)[:200])
 
     run.step("summary items: nothing above wrote to GitHub, started a session or merged", gh_writes() == written and claude_calls(run) == claude and not run.merged(),

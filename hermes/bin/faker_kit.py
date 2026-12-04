@@ -114,7 +114,6 @@ from faker_kit_guard.policy import (
     faker_kit_home,
     load_policy,
     parse_policy,
-    wrap_untrusted,
 )
 from faker_kit_guard.t3code import SECRET_SHAPES, started_threads
 from faker_kit_hooks import EVENT_LAYERS, Answered, identity_verdict, repair_step, stale_events, stale_state, verdict
@@ -245,6 +244,7 @@ from faker_kit_reports import (
     Reporting,
     ReportRefused,
     SessionReports,
+    clean_summary,
     new_nonce,
     parse_report,
     reporting_for,
@@ -257,6 +257,7 @@ from faker_kit_routing import route_brief
 from faker_kit_runner import RunnerError, Services, Slot, build_image, check_slot, up
 from faker_kit_session_card import (
     ci_followups,
+    closing_line,
     conflict_followups,
     steered,
     verify_followups,
@@ -267,7 +268,7 @@ from faker_kit_session_card import (
     with_summary,
     with_verify_followup,
 )
-from faker_kit_session_summary import STEER_MESSAGE, closing_comments, read_summary
+from faker_kit_session_summary import BODY_SUMMARY, STEER_MESSAGE, closing_comments, read_summary
 from faker_kit_session_watch import Pass, session_id, watch_sessions
 from faker_kit_story import TOLD_ORIGINS, WRITERS_KEY_PREFIX
 from faker_kit_story_chief import MAX_TOLD_READ, owner_story, parse_told
@@ -2481,12 +2482,18 @@ class Kit:
             report = reports.read(card.slug)
             if report is None or not report.summary or report.summary_at is None or report.nonce != card.header.fields.get(NONCE_FIELD):
                 continue
-            rows.append({"unit": card.slug, "card": card.id, "key": f"said:{card.slug}:{report.nonce}:{int(report.summary_at)}", "line": (
-                f"faker-kit session: unit {card.slug} (card {card.id}) ended its turn. This is its full closing message. Check it against the brief and what you asked for. When something is missing, "
-                f"or it asks what the card, the packet or the repository settles, write the text into ~/.hermes/faker-kit/briefs/{caller.name}/followup-{card.slug}.md and run "
-                f"faker-kit session followup {card.slug} --text-file <that file>; when nothing is, do nothing about it.\n"
-                + wrap_untrusted(f"session of unit {card.slug}", report.summary))})
+            rows.append({"unit": card.slug, "card": card.id, "key": f"said:{card.slug}:{report.nonce}:{int(report.summary_at)}",
+                         "line": closing_line(caller.name, card, "ended its turn", report.summary)})
         return rows
+
+    def commented_row(self, caller: Bot, card: Card, read: dict) -> dict | None:
+        text = clean_summary(str(read["whole"]), self.secrets_known())
+        report = SessionReports(self.home, caller.name, self.now).read(card.slug)
+        heard = report is not None and bool(report.summary) and card.header is not None and report.nonce == card.header.fields.get(NONCE_FIELD)
+        if heard or not BODY_SUMMARY.search(text):
+            return None
+        return {"unit": card.slug, "card": card.id, "key": f"closing:{card.slug}:{hashlib.sha256(text.encode()).hexdigest()[:16]}",
+                "line": closing_line(caller.name, card, f"posted its closing summary on #{read['pr']}", text)}
 
     def record_threads(self, caller: Bot, kanban: Kanban, cards: list[Card]) -> list[dict]:
         started = started_threads(self.home, caller.name)
@@ -3316,6 +3323,7 @@ class Kit:
         gh = Gh(self.home, caller.name, str(caller.repo), self.run)
         tally = self.summary_tally(caller, kanban)
         rows: list[dict] = []
+        said: list[dict] = []
         for card in kanban.cards(False):
             fields = card.header.fields if card.header else {}
             prs = [int(p) for p in fields.get("PRs", "").split(",") if p.isdigit()]
@@ -3325,12 +3333,14 @@ class Kit:
             try:
                 report = read_summary(gh, card.slug, max(prs), lambda: self.acting_login(caller), False)
                 if report["readable"]:
+                    closing = self.commented_row(caller, card, report)
+                    said.extend([closing] if closing else [])
                     rows.append(settle_summary(tally, card, summary_of(report), dry_run))
                 else:
                     rows.append({"unit": card.slug, "pr": max(prs), "items": [], "reason": report.get("reason")})
             except (Refused, KanbanError) as err:
                 rows.append({"unit": card.slug, "pr": max(prs), "items": [], "unreadable": scrub(str(err))[:160]})
-        return {"dry_run": dry_run, "units": rows, "lines": summary_lines(rows)}
+        return {"dry_run": dry_run, "units": rows, "lines": summary_lines(rows), "said": said}
 
     def andon_command(self, caller: Bot | None, action: str, words: list[str]) -> dict:
         project = caller is not None and caller.role == "project"

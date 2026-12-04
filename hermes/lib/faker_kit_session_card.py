@@ -3,7 +3,8 @@ from __future__ import annotations
 import re
 from dataclasses import replace
 
-from faker_kit_kanban import Header
+from faker_kit_guard.policy import wrap_untrusted
+from faker_kit_kanban import Card, Header
 
 SECTION_TITLE = "Session summary (a claim, not proof):"
 SECTION_END = "End of session summary."
@@ -45,6 +46,13 @@ def with_summary(header: Header, text: str, head: str, read_at: str) -> Header |
 
 def with_report_back(message: str) -> str:
     return f"{message}\n\n{REPORT_BACK}"
+
+
+def closing_line(bot: str, card: Card, event: str, text: str) -> str:
+    return (f"faker-kit session: unit {card.slug} (card {card.id}) {event}. This is its full closing message. Check it against the brief and what you asked for. When something is missing, "
+            f"or it asks what the card, the packet or the repository settles, write the text into ~/.hermes/faker-kit/briefs/{bot}/followup-{card.slug}.md and run "
+            f"faker-kit session followup {card.slug} --text-file <that file>; when nothing is, do nothing about it.\n"
+            + wrap_untrusted(f"session of unit {card.slug}", text))
 
 
 def steered(header: Header) -> bool:

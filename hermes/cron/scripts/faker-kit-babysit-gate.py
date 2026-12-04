@@ -205,6 +205,7 @@ def summary_item_lines(answers: gate.Answers) -> dict[str, str]:
     if not isinstance(rows, list):
         return {"could-not-run": "faker-kit item summaries could not read the closing summaries this tick; run faker-kit item summaries"}
     found = {str(row["key"]): f"faker-kit item summaries: {row['line']}" for row in rows if isinstance(row, dict) and isinstance(row.get("key"), str) and isinstance(row.get("line"), str)}
+    found.update({row["key"]: row["line"] for row in report.get("said") or [] if isinstance(row, dict) and isinstance(row.get("key"), str) and isinstance(row.get("line"), str)})
     for row in report.get("units") or []:
         if isinstance(row, dict) and row.get("unreadable"):
             found[f"unreadable:{row.get('unit')}:{row['unreadable']}"] = f"faker-kit item summaries: could not read the summary of unit {row.get('unit')} ({row['unreadable']}); the next tick retries"
