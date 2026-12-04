@@ -325,6 +325,12 @@ def summary_scenario(run: Run) -> None:
     first_tick = tick()
     second_tick = tick()
     told = [r for r in json_of(project("item", "summaries"))["said"] if r["unit"] == "sum-gate"]
+    unstarted = board.body(key("sum-gate"))
+    board.edit_card(key("sum-gate"), body=f"{unstarted}\nLaunch-at: {run.clock + 86400}")
+    stale = json_of(project("item", "summaries"))
+    board.edit_card(key("sum-gate"), body=unstarted)
+    run.step("item summaries: a closing summary older than the unit's own launch is another session's: it is not told again and makes no item",
+             not any(r["unit"] == "sum-gate" for r in stale["said"]) and next(r for r in stale["units"] if r["unit"] == "sum-gate")["items"] == [], json.dumps(stale["units"])[:300])
     says(38, f"Closing summary (update):\n\n**Done**\n{detail}- Covered the follow-up.\n\n**Open questions**\n- Should the export include archived orders?\n")
     newer = [r for r in json_of(project("item", "summaries"))["said"] if r["unit"] == "sum-gate"]
     heads = [[line for line in done.stdout.splitlines() if line.startswith("faker-kit session: unit sum-gate ")] for done in (first_tick, second_tick)]

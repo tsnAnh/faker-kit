@@ -543,4 +543,11 @@ def landing_scenario(run: Run, machine_yaml: str, check_run: Callable[..., dict]
              closed[0] == 0 and opened[0] == 0 and any(row["pr"] == 60 and row["unit"] == "needs-mac-2" and row.get("action") == "started" for row in again["verifying"]),
              closed[2] + opened[2] + json.dumps(again)[:500])
     guard.write_text(kept_guard)
+    pr(61, "shared-branch")
+    mate = "b" * 16
+    board.add_card(key("shared-mate"), "FK-61 shared-mate", unit_body("shared-mate", 61, GOAL, None, {"Launch-nonce": mate}), status="ready")
+    SessionReports(run.team, BOT, lambda: run.clock).launch("shared-mate", mate)
+    shared = land("--dry-run")
+    run.step("landing: a simple green pull request waits while the session of another open unit on it still runs", 61 not in [row["pr"] for row in shared["would_merge"]]
+             and any(row["pr"] == 61 and "just started" in row["reason"] for row in shared["holds"]), json.dumps(shared)[:600])
     run.step("landing: no pull request merged twice", len(merged()) == len(set(merged())), json.dumps(merged()))

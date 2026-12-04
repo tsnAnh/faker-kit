@@ -67,6 +67,11 @@ def one_writer_steps(run: Run, board: Board, unit_body: Callable[..., str]) -> N
              second[0] != 0 and "branch claude/owner-a already has a live writer: unit owner-a" in second[2] and f"session {first}" in second[2] and first.startswith("https://claude.ai/code/session_")
              and "no second session was launched" in second[2] and claude_calls(run) == before and card("second-b")["status"] == "ready", second[2])
 
+    open_unit("prose-d")
+    prose = launch("prose-d", "Continue pull request #901 on branch claude/owner-a, same pull request.\n")
+    run.step("one writer: a brief that only names the branch in its text is held to the same rule, with no pull request on its card and no FOLLOW-UP-TO line",
+             prose[0] != 0 and "branch claude/owner-a already has a live writer: unit owner-a" in prose[2] and claude_calls(run) == before, prose[2])
+
     open_unit("fix-pr-901", "--pr", "901")
     fix = launch("fix-pr-901")
     checked = json_of(project("launch", "--check", "--brief-file", str(brief("fix-pr-901"))))

@@ -188,7 +188,8 @@ def watch_card(p: Pass, card: Card, cards: list[Card], branches: tuple[dict, set
     if pr is not None:
         comments = p.gh.pages(f"repos/{p.gh.repo}/issues/{pr}/comments")
         basis = pull or p.gh.pull(pr)
-        done = closing_comments(basis, comments, p.login())
+        since = number(fields, "Launch-at") or 0.0
+        done = [c for c in closing_comments(basis, comments, p.login()) if (instant(c.get("created_at")) or p.now) >= since]
         said = {"text": str(done[-1].get("body") or ""), "id": done[-1].get("id")} if done else None
     steer_at = stamp_time(steered_at(card.header))
     launched = launched_at(fields)

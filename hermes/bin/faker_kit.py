@@ -51,6 +51,7 @@ from faker_kit_card_watch import (
     existing_session,
     extendable,
     hold_live_units,
+    launch_started,
     launching,
     live_unit,
     open_card,
@@ -853,20 +854,22 @@ class Kit:
         kanban, card = found
         header = found[1].header
         followed = [int(number) for number in FOLLOW_UP.findall(text)]
-        if not (pull_numbers(header) or followed or header.fields.get(WRITES_FIELD) or replacement_of(unit)):
+        names_branch = "branch" in text.lower()
+        if not (pull_numbers(header) or followed or header.fields.get(WRITES_FIELD) or replacement_of(unit) or names_branch):
             return (), {}
         project = str(target.project)
         cards = kanban.cards(True)
         own = [card, *predecessor_cards(unit, cards, project)]
-        heads = self.pull_heads(target, {*followed, *(n for c in own if c.header for n in pull_numbers(c.header))}, checks)
-        branches = tuple(sorted({b for c in own for b in branches_of(c, heads)} | {heads[n] for n in followed if n in heads}))
+        heads = self.pull_heads(target, {*followed, *(n for c in own if c.header for n in pull_numbers(c.header))}, checks, names_branch)
+        named = {name for name in heads.values() if names_branch and re.search(rf"(?<![\w./-]){re.escape(name)}(?![\w/-])", text)}
+        branches = tuple(sorted({b for c in own for b in branches_of(c, heads)} | {heads[n] for n in followed if n in heads} | named))
         problem = writers_refusal(unit, branches, cards, project, heads, self.now())
         if problem:
             checks.run(partial(self.refuse, problem))
         return branches, heads
 
-    def pull_heads(self, bot: Bot, numbers: set[int], checks: Checks | None = None) -> dict[int, str]:
-        if not numbers:
+    def pull_heads(self, bot: Bot, numbers: set[int], checks: Checks | None = None, every: bool = False) -> dict[int, str]:
+        if not numbers and not every:
             return {}
         try:
             pulls = self.open_pulls_of_repo(bot, str(bot.repo))
@@ -1389,7 +1392,8 @@ class Kit:
                 else:
                     items = len(blocking(kanban.cards(False), str(bot.project), card.slug))
                     reports = SessionReports(self.home, bot.name, self.now)
-                    busy = busy_session(reports.read(card.slug), card.header.fields.get(NONCE_FIELD, ""), self.now())
+                    writers = [card, *(c for c in kanban.cards(False) if c.id != card.id and self.open_unit(c, bot) and c.header is not None and pr in pull_numbers(c.header))]
+                    busy = next((found for c in writers if c.header is not None and (found := busy_session(reports.read(c.slug), c.header.fields.get(NONCE_FIELD, ""), self.now()))), "")
                     held = read_verification(card.header)
                     seen = settled(held, reports.read(verify_unit(card.slug)), self.now())
                     held = held if seen is not None and seen.state == APPROVED else seen
@@ -2825,7 +2829,7 @@ class Kit:
         report = read_summary(gh, unit, number, lambda: self.acting_login(caller))
         text, head = report.pop("text"), str(report["head"] or "")
         read = summary_of(report)
-        for name in ("whole", "body", "titles", "url"):
+        for name in ("whole", "body", "titles", "url", "at"):
             report.pop(name)
         card: dict[str, object] = {"action": "none", "reason": "no readable summary" if not text else "not stored"}
         if text and unit and cutover(self.home):
@@ -3358,7 +3362,10 @@ class Kit:
                 continue
             try:
                 report = read_summary(gh, card.slug, max(prs), lambda: self.acting_login(caller), False)
-                if report["readable"]:
+                at, launched = instant(report["at"]), launch_started(card)
+                if report["readable"] and at is not None and launched is not None and at.timestamp() < launched:
+                    rows.append({"unit": card.slug, "pr": max(prs), "items": [], "reason": "the newest closing summary is older than this unit's session"})
+                elif report["readable"]:
                     closing = self.commented_row(caller, card, report)
                     said.extend([closing] if closing else [])
                     rows.append(settle_summary(tally, card, summary_of(report), dry_run))
