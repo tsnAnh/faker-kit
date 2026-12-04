@@ -168,6 +168,10 @@ def owner_story_scenario(run: Run, check_run: Callable[..., dict]) -> None:
              asked.get("events") == ["owner-decides"] and asked["owner_reason"] == "it is over 1500 lines" and alone(held[73], told=asked["keys"]) == {}
              and alone({**held[73], "owner_reason": "another"}, told=asked["keys"]).get(73, {}).get("events") == ["owner-decides"]
              and alone(row_of(73, owner_reason="x", draft=True)) == {} and alone(row_of(73, owner_reason="x", ci="other")) == {}, json.dumps(asked)[:300])
+    spent = [f"{PROJECT}#73|red|1", *(f"{PROJECT}#73|msg|{n}" for n in range(1, 5))]
+    past = alone(held[73], told=spent).get(73, {})
+    run.step("loop story: the question only the owner can answer is asked even after the pull request spent its four messages, alone and once",
+             past.get("events") == ["owner-decides"] and alone(held[73], told=[*spent, *past["keys"]]) == {}, json.dumps(past)[:300])
     second = alone(row_of(72, ci="red"), told=[*red_told, f"{PROJECT}#72|green|1", f"{PROJECT}#72|msg|2"])
     run.step("loop story: a pull request that turns red again after a green starts a new phase and is told again, and a push to the same red phase is not", second.get(72, {}).get("events") == ["red"]
              and f"{PROJECT}#72|red|2" in second[72]["keys"] and alone(row_of(72, ci="red"), told=red_told) == {}, json.dumps(second)[:300])
@@ -175,7 +179,7 @@ def owner_story_scenario(run: Run, check_run: Callable[..., dict]) -> None:
     run.step("loop story: a red head with no push for 90 minutes is stuck once, and never while an owner question about it is open",
              alone(row_of(72, idle=long_idle), told=red_told).get(72, {}).get("events") == ["stuck"] and alone(row_of(72, idle=long_idle, asked=True), told=red_told) == {}
              and alone(row_of(72, idle=long_idle), told=[*red_told, f"{PROJECT}#72|stuck|1", f"{PROJECT}#72|msg|2"]) == {}, "")
-    run.step("loop story: a pull request gets at most four messages, then nothing, and a chief unit's merge is left to the chief's own news",
+    run.step("loop story: a pull request gets at most four messages, then no more progress, and a chief unit's merge is left to the chief's own news",
              alone(row_of(72, ci="green"), told=[*red_told, f"{PROJECT}#72|msg|2", f"{PROJECT}#72|msg|3", f"{PROJECT}#72|msg|4"]) == {}
              and alone(row_of(80, origin="chief")) == {} and alone(row_of(80)).get(80, {}).get("events") == ["merged"]
              and alone(row_of(80, merged_ago=25 * 3600.0)) == {}, "")

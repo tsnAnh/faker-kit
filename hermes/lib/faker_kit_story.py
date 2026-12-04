@@ -123,7 +123,7 @@ def open_events(seen: Seen, scope: str, told: Collection[str]) -> list[str]:
 
 def decide(seen: Seen, scope: str, told: Collection[str]) -> Story | None:
     """What the owner has not heard about this pull request yet, as at most one message. `told` holds every key already handed to the chief."""
-    if seen.origin not in TOLD_ORIGINS or messages_of(scope, told) >= MAX_MESSAGES:
+    if seen.origin not in TOLD_ORIGINS:
         return None
     if seen.state == MERGED_STATE:
         events = [MERGED] if merged_now(seen) and key(scope, MERGED) not in told else []
@@ -131,6 +131,8 @@ def decide(seen: Seen, scope: str, told: Collection[str]) -> Story | None:
         events = open_events(seen, scope, told)
     else:
         events = []
+    if messages_of(scope, told) >= MAX_MESSAGES:
+        events = [event for event in events if event == OWNER_DECIDES]
     if not events:
         return None
     phase = phase_of(scope, told)
