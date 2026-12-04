@@ -3133,9 +3133,9 @@ class Kit:
         session = next((s for s in (session_of(header), *header.lines("Session")) if s and SESSION_ID.fullmatch(s)), None)
         thread = header.fields.get("Thread") if t3 else None
         unasked = decision == red.STEER and not (thread if t3 else session)
-        revived = base.revive(pull, row["failing"], dry_run) if unasked or decision in (red.TELL_OWNER, red.REPLACE) else None
-        if revived is not None:
-            return revived
+        caught_up = base.catch_up(pull, row["failing"], dry_run) if unasked or decision in (red.TELL_OWNER, red.REPLACE) else None
+        if caught_up is not None:
+            return caught_up
         if decision == red.TELL_OWNER:
             return {**row, "action": red.TELL_OWNER, "line": red.owner_line(fact, "replaced" if any(h == fact.head for h, _ in fact.followups) else "cap")}
         if unasked:

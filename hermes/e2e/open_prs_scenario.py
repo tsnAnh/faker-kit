@@ -43,7 +43,7 @@ def open_prs_scenario(run: Run, check_run: Callable[..., dict], workflow_run: Ca
                 *([f"Run: 90 session {SESSION}"] if session else []), *extra]
         board.add_card(key(unit), unit, "\n".join(["**Goal:** Add a keyboard shortcut for the search box", "", "**Done means:** the shortcut works.", *notes, "", FOOTER, *rows]), status=status)
 
-    def pull(number: int, unit: str, *, green: bool = True, labeled: bool = True, mergeable: bool = True, parents: int = 1, behind: bool = False, attempt: int = 1) -> None:
+    def pull(number: int, unit: str, *, green: bool = True, labeled: bool = True, mergeable: bool = True, parents: int = 1, behind: bool = False) -> None:
         head = head_of(number)
 
         def change(gh: dict) -> None:
@@ -52,7 +52,7 @@ def open_prs_scenario(run: Run, check_run: Callable[..., dict], workflow_run: Ca
             gh["pull_files"][str(number)] = [{"filename": "src/part.py", "status": "modified", "patch": "@@ -1 +1 @@\n-a\n+b", "changes": 2}]
             gh["check_runs"][head] = [{**check_run("check", (200 + number) * 100, "success" if green else "failure"), "completed_at": stamp(60)}]
             gh["runs"][str(200 + number)] = {**workflow_run(head, path=ci_path, pulls=((number, "main"),), run_id=200 + number, branch=f"dispatch/unit-{number}"),
-                                             "status": "completed", "conclusion": "success" if green else "failure", "run_attempt": attempt}
+                                             "status": "completed", "conclusion": "success" if green else "failure"}
             gh.setdefault("commit_parents", {})[head] = [f"{number}{n}".rjust(40, "0") for n in range(parents)]
             gh.setdefault("compare_status", {})[f"main...{head}"] = "diverged" if behind else "ahead"
             gh["pr_comments"][str(number)] = []
@@ -110,18 +110,18 @@ def open_prs_scenario(run: Run, check_run: Callable[..., dict], workflow_run: Ca
              conflicts[75]["action"] == "steer-t3" and conflicts[75]["call"]["args"]["threadId"] == "thread-75" and "thread-75" in conflicts[75]["line"], json.dumps(conflicts[75])[:500])
 
     asked = tuple(f"CI follow-up: head {head_of(8000 + n)} {stamp(300 + n)}" for n in range(2))
-    for number, unit, options in ((81, "red-behind", {"behind": True}), (82, "red-flaky", {}), (83, "red-twice", {"attempt": 2}), (84, "red-merged-main", {"behind": True, "parents": 2})):
+    for number, unit, options in ((81, "red-behind", {"behind": True}), (82, "red-current", {}), (84, "red-merged-main", {"behind": True, "parents": 2})):
         card(unit, str(number), notes=asked)
         pull(number, unit, green=False, **options)
     rows = {row["pr"]: row for row in json_of(project("session", "ci"))["ci"]}
     state = run.gh_now()
-    run.step("open pull requests: a red one past its follow-ups gets main merged in when it is behind, else its failed jobs run once more, and only a failure that came back goes to a person",
-             {n: rows[n]["action"] for n in (81, 82, 83, 84)} == {81: "updated", 82: "rerun", 83: "tell-owner", 84: "rerun"}
-             and state.get("updated_branches") == [[81, head_of(81)]] and sorted(state.get("reruns", [])) == [282, 284], json.dumps({n: rows[n] for n in (81, 82, 83, 84)})[:900])
+    run.step("open pull requests: a red one past its follow-ups gets main merged in once when it is behind, nothing is run again, and one that is current or holds that merge goes to a person",
+             {n: rows[n]["action"] for n in (81, 82, 84)} == {81: "updated", 82: "tell-owner", 84: "tell-owner"}
+             and state.get("updated_branches") == [[81, head_of(81)]] and not state.get("reruns"), json.dumps({n: rows[n] for n in (81, 82, 84)})[:900])
 
     update = "Closing summary (update, after the paste fix):\nDone: pasting an image works.\nSkipped: none.\nOpen questions: none.\nBlockers: none."
     run.update_gh(lambda gh: gh["pr_comments"].update({"82": [
         {"id": 1, "user": {"login": AUTHOR}, "body": "Closing summary:\nDone: the first change.", "created_at": stamp(90)},
         {"id": 2, "user": {"login": AUTHOR}, "body": update, "created_at": stamp(5)}]}))
-    said = json_of(project("session", "summary", "red-flaky"))
+    said = json_of(project("session", "summary", "red-current"))
     run.step("open pull requests: a later `Closing summary (update, ...):` comment is the unit's summary, not the first one", "pasting an image works" in said["summary"], json.dumps(said)[:400])
