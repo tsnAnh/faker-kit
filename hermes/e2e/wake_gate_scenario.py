@@ -803,6 +803,11 @@ class Gates:
         again = self.tick(BABYSIT)
         step("conflict gate: a pull request still conflicting after its follow-up wakes the agent with one line, printed once per head",
              self.woke(loud, f"faker-kit session conflicts: {row['line']}") and lines == [f"faker-kit session conflicts: {row['line']}"] and self.silent(again), self.say(loud))
+        thread_row = {**row, "decision": "steer", "action": "steer-t3", "line": "PR #7 conflicts with its base and unit csv runs in T3 Code: send this once"}
+        self.program("session-conflicts", json.dumps({"dry_run": False, "open": [f"7:{head}"], "conflicts": [thread_row]}))
+        threaded, threaded_again = self.tick(BABYSIT), self.tick(BABYSIT)
+        step("conflict gate: a T3 unit's follow-up is printed once, also when the same head was already told for another reason",
+             "unit csv runs in T3 Code: send this once" in threaded.stdout and self.silent(threaded_again), self.say(threaded))
         step("conflict gate: the wake names the skill reference to read first, right after the issues listing",
              self.reads(loud) == ["references/pr-problems.md"]
              and loud.stdout.splitlines()[3].startswith("Read first:"), self.say(loud))
