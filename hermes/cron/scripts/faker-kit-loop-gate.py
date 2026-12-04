@@ -105,9 +105,10 @@ def owner_story() -> list[dict]:
     if not isinstance(rows, list) or not isinstance(scopes, list) or not all(story_row(row) for row in rows):
         sys.stderr.write("faker-kit gate: faker-kit loop story could not be read this run; the next run tries again\n")
         return []
-    kept = told | {key for row in rows for key in row["keys"]}
+    forgotten = report.get("forget") if isinstance(report, dict) else None
+    kept = (told | {key for row in rows for key in row["keys"]}) - {key for key in forgotten or [] if isinstance(key, str)}
     if len(kept) > MAX_TOLD_STORY:
-        kept = {key for key in kept if key.split("|", 1)[0] in scopes}
+        kept = {key for key in kept if key.split("|", 1)[0] in scopes or key.startswith("main|")}
     if kept != told:
         gate.write_told(JOB, kept, "story")
     return [{name: value for name, value in row.items() if name != "keys"} for row in rows]

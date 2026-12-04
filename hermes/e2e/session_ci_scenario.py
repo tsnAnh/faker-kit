@@ -417,3 +417,100 @@ def base_excuse_scenario(run: Run, check_run: Callable[..., dict], workflow_run:
     run.step("session ci base: once the main-fix unit has no session and no open pull request the wait ends, the owning sessions are steered, nobody is asked for a new main-fix unit",
              dead[101]["action"] == "steered" and expired in sent()[-1] and len(sent()) == before + 1 and dead[110]["action"] == "launch-fix" and expired in dead[110]["line"]
              and all(r["action"] != "launch-main-fix" for r in dead.values()), json.dumps([dead[101], dead[110]])[:500])
+
+    main_red_steps(run, board, check_run, workflow_run, ci_path, main_unit)
+
+
+def main_red_steps(run: Run, board: Board, check_run: Callable[..., dict], workflow_run: Callable[..., dict], ci_path: str, spent_unit: str) -> None:
+    def project(*argv: str) -> tuple[int, str, str]:
+        return run.kit(*argv, bot=BOT)
+
+    def ago(minutes: float) -> str:
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(run.clock - minutes * 60))
+
+    def sent() -> int:
+        return len(run.claude_log.read_text().splitlines()) if run.claude_log.exists() else 0
+
+    def broken(name: str, number: int) -> dict:
+        return {**check_run(name, 9000 + number, "failure"), "id": 9000 + number, "completed_at": ago(30), "html_url": f"https://github.com/acme/shop/actions/runs/{number}/job/{number + 1}"}
+
+    def head_is(version: int, runs: list[dict]) -> str:
+        head = sha(900, version)
+        run.update_gh(lambda gh: (gh.__setitem__("main_head", head), gh["check_runs"].__setitem__(head, runs), gh["check_runs"].__setitem__("main", runs)))
+        return head
+
+    def main_pass() -> tuple[list[dict], list[str], dict]:
+        done = project("session", "ci")
+        report = json.loads(done[1]) if done[0] == 0 else {"ci": [], "open": []}
+        return [row for row in report["ci"] if row["pr"] == 0], [key for key in report["open"] if key.startswith("main:")], report
+
+    def fix_cards() -> list[str]:
+        return [task["title"] for task in board.state()["tasks"] if task["status"] != "archived" and f"Key: faker-kit:{PROJECT}:fix-main-" in task["body"]]
+
+    run.update_gh(lambda gh: gh["pulls"].__setitem__(slice(None), []))
+    closed = project("loop", "close", spent_unit, "--reason", "e2e: its pull request merged", "--as", "superseded")
+    assert closed[0] == 0, closed
+    messages = sent()
+
+    first = head_is(1, [broken("build", 1)])
+    rows, opened, _ = main_pass()
+    row = rows[0] if rows else {}
+    run.step("main red: a default branch head classified failed gives one fix-main row with a line naming the repository, short head, failing check and run link, and an open cause key",
+             len(rows) == 1 and row.get("action") == "launch-main-fix" and str(row.get("unit", "")).startswith("fix-main-build-") and first[:7] in row.get("line", "")
+             and "build failed (https://github.com/acme/shop/actions/runs/1/job/2)" in row.get("line", "") and opened == [f"main:{row.get('cause')}"] and sent() == messages, json.dumps(row)[:400])
+    cause_build = row.get("cause")
+    assert project("loop", "unit", str(row["unit"]), "--title", "Make the build check pass on main")[0] == 0
+    again, still, _ = main_pass()
+    run.step("main red: once the bot made the fix unit, the same pass gives no second line and no second unit, and the cause stays open",
+             len(again) == 1 and again[0]["action"] == "none" and "fixes it on main" in again[0]["reason"] and "line" not in again[0] and still == opened and len(fix_cards()) == 1,
+             json.dumps(again)[:300])
+
+    head_is(2, [broken("build", 2)])
+    later, kept, _ = main_pass()
+    run.step("main red: a later head with the same failing checks is the same cause, so the key stays and nothing new is asked for", len(later) == 1 and later[0]["cause"] == cause_build
+             and "line" not in later[0] and kept == opened and len(fix_cards()) == 1, json.dumps(later)[:300])
+
+    assert project("loop", "close", str(row["unit"]), "--reason", "e2e: its fix is done", "--as", "junk")[0] == 0
+    head_is(3, [broken("lint", 3)])
+    other, moved, _ = main_pass()
+    run.step("main red: a different failing set is a new cause with its own line and unit", len(other) == 1 and other[0]["cause"] != cause_build and other[0].get("action") == "launch-main-fix"
+             and "lint failed" in other[0]["line"] and moved == [f"main:{other[0]['cause']}"], json.dumps(other)[:300])
+
+    billing = {**check_run("check", 9100, "failure"), "id": 9100, "started_at": ago(0.05), "completed_at": ago(0), "output": {"annotations_count": 1}}
+    run.update_gh(lambda gh: gh["annotations"].__setitem__("9100", [{"message": PAYMENTS}]))
+    head_is(4, [billing])
+    blocked = main_pass()
+    head = head_is(5, [])
+    run.update_gh(lambda gh: gh.setdefault("commit_dates", {}).__setitem__(head, ago(31)))
+    unstarted = main_pass()
+    head_is(6, [{**check_run("check", 9101, "", "queued"), "id": 9101, "created_at": ago(31)}])
+    queued = main_pass()
+    head_is(7, [{**check_run("check", 9102, "", "in_progress"), "id": 9102, "started_at": ago(361)}])
+    over = main_pass()
+    run.step("main red: billing, a head that never started, a queued run and a run over its time limit are not red, so they give no row and no open key",
+             all(not rows_ and not keys for rows_, keys, _ in (blocked, unstarted, queued, over)), json.dumps([blocked[:2], unstarted[:2], queued[:2], over[:2]]))
+
+    assert project("loop", "unit", str(other[0]["unit"]), "--title", "Make the lint check pass on main")[0] == 0
+    assert project("loop", "close", str(other[0]["unit"]), "--reason", "e2e: tidy", "--as", "junk")[0] == 0
+    head_is(8, [check_run("check", 9103, "success")])
+    green = main_pass()
+    head_is(9, [broken("build", 9)])
+    back, reopened, _ = main_pass()
+    run.step("main red: green clears the open key, and the same failing set red again is a line again (the gate forgets a told cause once its key left the open list)",
+             not green[0] and not green[1] and len(back) == 1 and back[0]["cause"] == cause_build and back[0].get("action") == "launch-main-fix" and reopened == [f"main:{cause_build}"],
+             json.dumps([green[:2], back])[:300])
+    assert project("loop", "unit", str(back[0]["unit"]), "--title", "Make the build check pass on main")[0] == 0
+    assert project("loop", "close", str(back[0]["unit"]), "--reason", "e2e: done", "--as", "junk")[0] == 0
+
+    run.update_gh(lambda gh: gh["pulls"].append({**run.pull(120, sha(120)), "body": "Unit: pr-120\n\nChange for pr-120", "branch": "claude/pr-120"}))
+    run.update_gh(lambda gh: (gh["check_runs"].__setitem__(sha(120), [broken("build", 20)]),
+                              gh["runs"].__setitem__("320", workflow_run(sha(120), path=ci_path, pulls=((120, "main"),), run_id=320, branch="claude/pr-120"))))
+    assert project("loop", "unit", "pr-120", "--title", "Visitors see change 120", "--pr", "120")[0] == 0
+    board.edit_card(f"faker-kit:{PROJECT}:pr-120", body=board.body(f"faker-kit:{PROJECT}:pr-120").rstrip("\n") + f"\nSession: https://claude.ai/code/{SESSION}")
+    _, _, report = main_pass()
+    by_pr = {row["pr"]: row for row in report["ci"]}
+    units = {row.get("unit") for row in report["ci"] if row.get("action") == "launch-main-fix"}
+    run.step("main red: a red pull request that fails what the default branch fails keeps its own line and unit, and the default branch row adds no second unit",
+             by_pr[120].get("action") == "launch-main-fix" and by_pr[0]["action"] == "none" and "line" not in by_pr[0] and len(units) == 1 and "pr-120" not in str(by_pr[0].get("unit")),
+             json.dumps([by_pr[120], by_pr[0]])[:400])
+

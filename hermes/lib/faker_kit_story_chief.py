@@ -6,7 +6,7 @@ from pathlib import Path
 
 import faker_kit_ci_log as ci_log
 from faker_kit_gh import Refused
-from faker_kit_story import RED, STUCK, Seen, decide, seen_of
+from faker_kit_story import MAIN_KEY_PREFIX, MAIN_RED, RED, STUCK, Seen, decide, seen_of
 
 KIT_OWNED = True
 
@@ -17,18 +17,35 @@ MAX_ROWS_PER_BOT = 64
 LogReader = Callable[[str, int], str]
 
 
-def snapshot_rows(home: Path, bot: str, project: str, now: float) -> list[Seen]:
-    """The pull requests a project bot's last gate run saw, or nothing when that run is old or unreadable."""
+def fresh_snapshot(home: Path, bot: str, now: float) -> dict | None:
     try:
         data = json.loads((home / "chief-news" / f"{bot}.json").read_text())
     except (OSError, ValueError):
-        return []
+        return None
     snapshot = data.get("story") if isinstance(data, dict) else None
-    at, rows = (snapshot.get("at"), snapshot.get("rows")) if isinstance(snapshot, dict) else (None, None)
-    if not isinstance(at, int | float) or isinstance(at, bool) or now - at > SNAPSHOT_FRESH_SECONDS or not isinstance(rows, list):
+    at = snapshot.get("at") if isinstance(snapshot, dict) else None
+    if not isinstance(at, int | float) or isinstance(at, bool) or now - at > SNAPSHOT_FRESH_SECONDS:
+        return None
+    return snapshot
+
+
+def snapshot_rows(home: Path, bot: str, project: str, now: float) -> list[Seen]:
+    snapshot = fresh_snapshot(home, bot, now)
+    rows = snapshot.get("rows") if snapshot is not None else None
+    if not isinstance(rows, list):
         return []
     seen = (seen_of(row) for row in rows[:MAX_ROWS_PER_BOT])
     return [found for found in seen if found is not None and found.project == project]
+
+
+def snapshot_main(home: Path, bot: str, project: str, now: float) -> list[dict] | None:
+    snapshot = fresh_snapshot(home, bot, now)
+    rows = snapshot.get("main") if snapshot is not None else None
+    if not isinstance(rows, list):
+        return None
+    fields = ("key", "project", "repo", "branch", "head", "url", "fixing", "line")
+    return [row for row in rows[:MAX_ROWS_PER_BOT] if isinstance(row, dict) and all(isinstance(row.get(name), str) for name in fields) and row["project"] == project
+            and row["key"].startswith(f"{MAIN_KEY_PREFIX}{project}|") and isinstance(row.get("failed"), list) and all(isinstance(name, str) for name in row["failed"])]
 
 
 def log_excerpt(seen: Seen, read: LogReader) -> str | None:
@@ -43,8 +60,20 @@ def log_excerpt(seen: Seen, read: LogReader) -> str | None:
     return None
 
 
+def main_story(home: Path, bots: list[tuple[str, str]], told: set[str], now: float) -> tuple[list[dict], list[str]]:
+    rows, forget = [], []
+    for bot, project in bots:
+        current = snapshot_main(home, bot, project, now)
+        if current is None:
+            continue
+        keys = {row["key"] for row in current}
+        forget += sorted(key for key in told if key.startswith(f"{MAIN_KEY_PREFIX}{project}|") and key not in keys)
+        rows += [{**{name: row[name] for name in ("project", "repo", "branch", "head", "url", "failed", "fixing", "line")}, "events": [MAIN_RED], "keys": [row["key"]]}
+                 for row in current if row["key"] not in told]
+    return rows, forget
+
+
 def owner_story(home: Path, bots: list[tuple[str, str]], told: set[str], now: float, read: LogReader) -> dict:
-    """What the owner has not heard yet about the pull requests of the work they asked for, one row per pull request, with the keys to record once it is handed on."""
     rows, scopes = [], []
     for bot, project in bots:
         for seen in snapshot_rows(home, bot, project, now):
@@ -54,7 +83,8 @@ def owner_story(home: Path, bots: list[tuple[str, str]], told: set[str], now: fl
                 continue
             rows.append({"project": seen.project, "pr": seen.number, "unit": seen.unit, "url": seen.url, "events": list(story.events), "failed": list(seen.failed),
                          "fixing": seen.fixing, "log": log_excerpt(seen, read) if RED in story.events or STUCK in story.events else None, "keys": list(story.keys)})
-    return {"story": rows, "scopes": scopes}
+    default_rows, forget = main_story(home, bots, told, now)
+    return {"story": [*rows, *default_rows], "scopes": scopes, "forget": forget}
 
 
 def parse_told(raw: bytes) -> set[str]:
