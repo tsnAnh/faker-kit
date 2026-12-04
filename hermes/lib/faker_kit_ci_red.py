@@ -30,6 +30,8 @@ FIX_UNIT_PREFIX = "fix-pr-"
 MAIN_ACTION = "launch-main-fix"
 MAIN_UNIT_PREFIX = "fix-main-"
 UPDATE_ACTION = "update-branch"
+MERGE_PARENTS = 2
+LACKS_BASE = ("behind", "diverged")
 
 
 def fix_unit(number: int) -> str:
@@ -229,6 +231,19 @@ class BaseRed:
         except Refused as err:
             return {**row, "reason": "its head just moved"} if "expected head sha" in str(err).lower() else None
         return {**row, "action": f"would {UPDATE_ACTION}" if dry_run else "updated", "reason": f"{branch} fixed these checks after this branch started, so {branch} was merged in"}
+
+    def catch_up(self, pull: dict, shown: object, dry_run: bool) -> dict | None:
+        number, head = int(pull["number"]), str((pull.get("head") or {}).get("sha") or "")
+        branch = str((pull.get("base") or {}).get("ref") or "")
+        row = {"pr": number, "head": head, "decision": UPDATE_ACTION, "action": "none", "failing": shown}
+        try:
+            if not BRANCH.match(branch) or "/" in branch or len(self.gh.commit(head).get("parents") or []) >= MERGE_PARENTS or self.gh.compare_status(branch, head) not in LACKS_BASE:
+                return None
+            if not dry_run:
+                self.gh.update_branch(number, head)
+        except Refused as err:
+            return {**row, "reason": "its head just moved"} if "expected head sha" in str(err).lower() else None
+        return {**row, "action": f"would {UPDATE_ACTION}" if dry_run else "updated", "reason": f"{branch} moved on since this head, so {branch} was merged in before anyone is asked"}
 
     def fix_unit(self, branch: str, names: list[str]) -> tuple[str | None, str]:
         try:

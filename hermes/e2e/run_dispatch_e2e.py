@@ -252,6 +252,11 @@ if args[0] == "api":
         state["deregistered"].append(route.rsplit("/", 1)[-1])
         save()
         print("{}")
+    elif route == "graphql" and "refPrefix" in fields.get("query", ""):
+        wanted = fields["prefix"].removeprefix("refs/heads/")
+        answer({"data": {"repository": {"refs": {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": [
+            {"name": b["name"].removeprefix(wanted), "target": {"oid": b["sha"], "committedDate": state.get("commit_dates", {}).get(b["sha"], "2026-10-01T00:00:00Z")}}
+            for b in state.get("branches", []) if b["name"].startswith(wanted)]}}}})
     elif route == "graphql" and "reviewThreads" in fields.get("query", ""):
         read_fails("review_threads")
         answer({"data": {"repository": {"pullRequest": {"reviewThreads": {"pageInfo": {"hasNextPage": False, "endCursor": None},
@@ -295,8 +300,6 @@ if args[0] == "api":
         answer({"sha": state["main_head"]})
     elif route.startswith(prefix + "/check-runs/") and route.endswith("/annotations"):
         answer(state["annotations"].get(route.split("/")[-2], []))
-    elif route == prefix + "/git/matching-refs/heads/claude/":
-        answer([{"ref": f"refs/heads/{b['name']}", "object": {"sha": b["sha"]}} for b in state.get("branches", [])])
     elif route == prefix + "/issues" and method == "GET":
         wanted = urllib.parse.parse_qs(split.query).get("labels", [""])[0]
         answer([bug for bug in state["bugs"] if bug["state"] == "open" and wanted in bug["labels"]])
@@ -5225,6 +5228,7 @@ SCENARIOS: dict[str, Callable[[Ctx], None]] = {
     "part-follows-units": lambda c: part_follows_units_scenario.part_follows_units_scenario(c.run()),
     "finished-units": lambda c: importlib.import_module("finished_units_scenario").finished_units_scenario(c.run()),
     "session-reports": lambda c: importlib.import_module("session_reports_scenario").reports_scenario(c.run(), MACHINE_YAML),
+    "open-prs": lambda c: importlib.import_module("open_prs_scenario").open_prs_scenario(c.run(), check_run, workflow_run, CI_PATH),
     "landing": lambda c: importlib.import_module("landing_scenario").landing_scenario(c.run(), MACHINE_YAML, check_run, workflow_run, CI_PATH),
     "kanban-text": lambda c: kanban_text_scenario.kanban_text_scenario(c.run()),
     "kanban-backfill": lambda c: kanban_text_scenario.kanban_backfill_scenario(c.run()),

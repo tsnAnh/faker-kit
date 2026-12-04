@@ -13,10 +13,10 @@ from faker_kit_items import (
     Item,
     quoted,
 )
+from faker_kit_text import SUMMARY_HEAD
 
 KIT_OWNED = True
 
-MARKER = "Closing summary:"
 MIN_COVER_CHARS = 15
 MAX_LINES = 400
 SECTION_CLASSES = {"skipped": FOLLOW_UP_WORK, "open questions": OWNER_QUESTION, "blockers": FOLLOW_UP_WORK, "notes": NOTE}
@@ -112,7 +112,7 @@ def scan_text(text: str, origin: str) -> list[Raw]:
         if line.lstrip().startswith("```"):
             fenced = not fenced
             continue
-        if fenced or not line.strip() or line.strip() == MARKER:
+        if fenced or not line.strip() or (SUMMARY_HEAD.match(line) and not SUMMARY_HEAD.sub("", line, count=1).strip()):
             continue
         head = heading_of(line) if not BULLET.match(line) or line.lstrip().startswith(("**", "__")) else None
         if head is not None:

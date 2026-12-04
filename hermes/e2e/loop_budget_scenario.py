@@ -276,7 +276,7 @@ def loop_budget_scenario(run: Run) -> None:
     run.update_gh(lambda state: (state["pulls"].extend(landing), state.setdefault("commit_dates", {}).update({p["head"]: stamp for p in landing})))
 
     def gate_kill(args: list[str], input: str | None = None) -> str:
-        if any("matching-refs" in a for a in args):
+        if any("refPrefix" in a for a in args):
             raise TimeoutError("the gate's timeout killed the pass while it watched sessions")
         return meter.gh(args, input)
 
