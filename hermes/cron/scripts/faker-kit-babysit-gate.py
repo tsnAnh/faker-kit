@@ -96,7 +96,7 @@ def settle_cards(answers: gate.Answers) -> tuple[dict[str, str], dict[str, str],
                               "(the launch claims the card and allows one session per unit); a second replacement needs the owner")
         elif isinstance(row, dict):
             found[f"block-refused:{row.get('card')}:{row.get('detail', '')}"] = f"faker-kit loop reconcile: could not block unit {row.get('unit')} ({row.get('detail', '')}); the next pass retries"
-    for row in report.get("asked") or []:
+    for row in [*(report.get("asked") or []), *(report.get("said") or [])]:
         if isinstance(row, dict) and isinstance(row.get("key"), str) and isinstance(row.get("line"), str):
             found[row["key"]] = row["line"]
     for row in entries.get("refused") or []:
@@ -146,7 +146,7 @@ def conflict_lines(answers: gate.Answers) -> tuple[dict[str, str], set[str] | No
     open_keys = report.get("open") if isinstance(report, dict) else None
     if not isinstance(rows, list) or not isinstance(open_keys, list):
         return {"could-not-run": "faker-kit session conflicts could not run this tick; run faker-kit session conflicts"}, None
-    found = {f"{row['pr']}:{row['head']}": f"faker-kit session conflicts: {row['line']}" for row in rows
+    found = {f"{row['pr']}:{row['head']}" + (":steer-t3" if row["action"] == "steer-t3" else ""): f"faker-kit session conflicts: {row['line']}" for row in rows
              if isinstance(row, dict) and row.get("action") in ("tell-owner", "steer-t3") and isinstance(row.get("line"), str) and isinstance(row.get("pr"), int) and isinstance(row.get("head"), str)}
     return found, {key for key in open_keys if isinstance(key, str)}
 
@@ -230,7 +230,7 @@ def settle_in_silence() -> None:
     answers = gate.run_batch(SETTLE)
     requests = request_notices(answers)
     settled, _, _ = settle_cards(answers)
-    once = {line for key, line in requests.items() if key != "could-not-run"} | {line for key, line in settled.items() if key.startswith(("blocked:", "asked:"))}
+    once = {line for key, line in requests.items() if key != "could-not-run"} | {line for key, line in settled.items() if key.startswith(("blocked:", "asked:", "said:"))}
     if once:
         write_told(read_told("held") | once, "held")
 
@@ -267,7 +267,7 @@ def main() -> None:
     flagged, still_open = conflict_lines(answers)
     told_conflicts = read_told("conflicts")
     conflicts = [line for key, line in flagged.items() if key not in told_conflicts]
-    kept = {key for key in told_conflicts if still_open is None or key in still_open} | set(flagged)
+    kept = {key for key in told_conflicts if still_open is None or key.removesuffix(":steer-t3") in still_open} | set(flagged)
     if kept != told_conflicts:
         write_told(kept, "conflicts")
     red, ci_open = ci_lines(answers)
@@ -331,7 +331,7 @@ def main() -> None:
         *([wake.summary] if wake.summary else []),
         *wake.stuck,
     ]
-    reason = f"{REASON_PREFIX}{wake.reason}."
+    reason = f"{REASON_PREFIX}{wake.reason.partition(chr(10))[0]}."
     reads = references_to_read([reason, *body], issues)
     gate.say(
         reason,

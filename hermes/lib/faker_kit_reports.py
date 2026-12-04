@@ -42,9 +42,11 @@ IDLE_SECONDS = 15 * 60
 IDLE_THRESHOLDS = (IDLE_SECONDS, 3 * IDLE_SECONDS)
 NOTE_CHARS = 300
 ANSWER_CHARS = 2000
+FOLLOWUP_CHARS = 6000
 ANSWER_HOLD_SECONDS = 600
 FIELD_CHARS = 4000
-MAX_PAYLOAD_BYTES = 16_000
+SUMMARY_CHARS = 12_000
+MAX_PAYLOAD_BYTES = 100_000
 KEEP_SECONDS = 14 * 24 * 3600
 NONCE_BYTES = 8
 SESSION_ID = re.compile(r"\A[A-Za-z0-9_.:/-]{1,120}\Z")
@@ -83,6 +85,7 @@ class Fields:
     state: str
     note: str
     session: str
+    summary: str = ""
 
 
 def reporting_for(webhook_url: str | None, bot: str, project: str, webhook_secret: str) -> Reporting | None:
@@ -107,6 +110,8 @@ class Report:
     answered: float | None
     pr: int | None = None
     head: str = ""
+    summary: str = ""
+    summary_at: float | None = None
 
     @property
     def reported(self) -> bool:
@@ -136,14 +141,20 @@ def new_nonce() -> str:
     return secrets.token_hex(NONCE_BYTES)
 
 
-def clean_note(raw: str, known: tuple[str, ...] = ()) -> str:
-    text = ANSI.sub(" ", raw)
-    text = CONTROL.sub(" ", text)
+def without_secrets(text: str, known: tuple[str, ...]) -> str:
     for value in known:
         if value:
             text = text.replace(value, REMOVED)
-    text = LONG_HEX.sub(REMOVED, SECRET_SHAPES.sub(REMOVED, TOKEN_SHAPES.sub(REMOVED, text)))
-    return " ".join(text.split())[:NOTE_CHARS]
+    return LONG_HEX.sub(REMOVED, SECRET_SHAPES.sub(REMOVED, TOKEN_SHAPES.sub(REMOVED, text)))
+
+
+def clean_note(raw: str, known: tuple[str, ...] = ()) -> str:
+    return " ".join(without_secrets(CONTROL.sub(" ", ANSI.sub(" ", raw)), known).split())[:NOTE_CHARS]
+
+
+def clean_summary(raw: str, known: tuple[str, ...] = ()) -> str:
+    lines = without_secrets("\n".join(CONTROL.sub(" ", line).rstrip() for line in ANSI.sub(" ", raw).splitlines()), known).strip()
+    return lines if len(lines) <= SUMMARY_CHARS else f"{lines[:SUMMARY_CHARS]}\n[cut at {SUMMARY_CHARS} characters]"
 
 
 def number(value: object) -> float | None:
@@ -170,13 +181,14 @@ def read_report(path: Path) -> Report | None:
     return Report(unit, nonce, launched, session if isinstance(session, str) else None, state, text_of(data.get("note")), at,
                   explicit if isinstance(explicit, str) else None, text_of(data.get("explicit_note")), number(data.get("explicit_at")),
                   number(data.get("answering")), number(data.get("answered")), bound if isinstance(bound, int) and not isinstance(bound, bool) else None,
-                  text_of(data.get("head")))
+                  text_of(data.get("head")), text_of(data.get("summary")), number(data.get("summary_at")))
 
 
 def fields_of(report: Report) -> dict[str, object]:
     return {"version": VERSION, "unit": report.unit, "nonce": report.nonce, "launched": report.launched, "session": report.session, "state": report.state, "note": report.note,
             "at": report.at, "explicit_state": report.explicit_state, "explicit_note": report.explicit_note, "explicit_at": report.explicit_at,
-            "answering": report.answering, "answered": report.answered, "pr": report.pr, "head": report.head}
+            "answering": report.answering, "answered": report.answered, "pr": report.pr, "head": report.head,
+            "summary": report.summary, "summary_at": report.summary_at}
 
 
 def parse_report(raw: bytes, known: tuple[str, ...] = ()) -> Fields:
@@ -194,6 +206,9 @@ def parse_report(raw: bytes, known: tuple[str, ...] = ()) -> Fields:
         if not isinstance(value, str) or len(value) > FIELD_CHARS:
             raise ReportRefused("the report holds a field that is not short text")
         found[name] = value
+    said = data.get("summary", "")
+    if not isinstance(said, str):
+        raise ReportRefused("the report holds a summary that is not text")
     if not UNIT.match(found["unit"]):
         raise ReportRefused("the report names no unit")
     if not NONCE.match(found["launch"]) or not KEY.match(found["key"]):
@@ -202,7 +217,7 @@ def parse_report(raw: bytes, known: tuple[str, ...] = ()) -> Fields:
         raise ReportRefused("the report names no known state")
     if found["session"] and not SESSION_ID.match(found["session"]):
         found["session"] = ""
-    return Fields(found["unit"], found["launch"], found["key"], found["state"], clean_note(found["note"], known), found["session"])
+    return Fields(found["unit"], found["launch"], found["key"], found["state"], clean_note(found["note"], known), found["session"], clean_summary(said, known))
 
 
 class SessionReports:
@@ -258,23 +273,28 @@ class SessionReports:
             else:
                 self.write(before)
 
-    def record(self, unit: str, nonce: str, state: str, note: str, session: str = "") -> Outcome:
+    def record(self, unit: str, nonce: str, state: str, note: str, session: str = "", summary: str = "") -> Outcome:
         with self.locked():
             found = self.read(unit)
             if found is None or not hmac.compare_digest(found.nonce, nonce):
                 raise ReportRefused("the report is not for this unit's current launch")
             now = self.now()
             known = session or found.session
+            said = bool(summary) and summary != found.summary
+            if said:
+                found = replace(found, summary=summary, summary_at=now)
             if state in WAKING:
                 if found.explicit_state == state and found.explicit_note == note and found.explicit_at is not None:
-                    return Outcome(state, False, True)
+                    if said:
+                        self.write(found)
+                    return Outcome(state, said, not said)
                 self.write(replace(found, session=known, state=state, note=note, at=now, explicit_state=state, explicit_note=note, explicit_at=now, answering=None, answered=None))
                 return Outcome(state, True, False)
             if state == IDLE:
                 self.write(replace(found, session=known, state=IDLE, note="", at=found.at if found.state == IDLE else now))
             else:
                 self.write(replace(found, session=known, state=WORKING, note="", at=now, explicit_state=None, explicit_note="", explicit_at=None, answering=None, answered=None))
-            return Outcome(state, False, False)
+            return Outcome(state, said, False)
 
     def begin_answer(self, unit: str) -> Report:
         with self.locked():

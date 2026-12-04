@@ -4,6 +4,7 @@ import path from "node:path";
 
 const STATE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const SEND_TIMEOUT_MS = 4000;
+const SUMMARY_CHARS = 12_000;
 const TRANSCRIPT_HEAD_BYTES = 1024 * 1024;
 const STATUS_COMMAND = new RegExp(
   "curl -sS -m 20 --retry 3 '(https://[a-z0-9.-]+\\.[a-z]{2,}(?::[0-9]{1,5})?/p/([a-z0-9][a-z0-9_-]{0,63})/webhooks/\\2-session)' "
@@ -62,8 +63,8 @@ export function pruneReporting(dir, now = Date.now()) {
   }
 }
 
-export async function sendReport(config, state, post = fetch) {
-  const body = new URLSearchParams({ unit: config.unit, launch: config.launch, key: config.key, state, note: "" });
+export async function sendReport(config, state, post = fetch, summary = "") {
+  const body = new URLSearchParams({ unit: config.unit, launch: config.launch, key: config.key, state, note: "", ...(summary && { summary }) });
   await post(config.url, {
     method: "POST",
     headers: { "X-Gitlab-Token": config.token, "Content-Type": "application/x-www-form-urlencoded" },
@@ -71,6 +72,11 @@ export async function sendReport(config, state, post = fetch) {
     redirect: "error",
     signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
   });
+}
+
+export function closingMessage(input) {
+  const text = typeof input.last_assistant_message === "string" ? input.last_assistant_message.trim() : "";
+  return text.slice(0, SUMMARY_CHARS);
 }
 
 export function stopState(input) {
@@ -93,6 +99,7 @@ export async function handleReport(event, input, { dir = reportsDir(), post } = 
     const stored = loadReporting(dir, input.session_id);
     const config = stored ?? reportingFromTranscript(input.transcript_path);
     if (config && !stored) saveReporting(dir, input.session_id, config);
-    if (config) await sendReport(config, stopState(input), post);
+    const state = stopState(input);
+    if (config) await sendReport(config, state, post, state === "idle" ? closingMessage(input) : "");
   }
 }

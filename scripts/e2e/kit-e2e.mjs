@@ -146,12 +146,16 @@ const statusLine = (url = "https://hermes.example.dev/p/pal/webhooks/pal-session
 const reportRun = await (async () => {
   const dir = path.join(tmp("data"), "reports");
   const sent = [];
-  const post = async (url, init) => { sent.push({ url, state: init.body.get("state"), unit: init.body.get("unit"), token: init.headers["X-Gitlab-Token"], note: init.body.get("note") }); return {}; };
+  const post = async (url, init) => { sent.push({ url, state: init.body.get("state"), unit: init.body.get("unit"), token: init.headers["X-Gitlab-Token"], note: init.body.get("note"), summary: init.body.get("summary") }); return {}; };
   await reporting.handleReport("user-prompt-submit", { session_id: "s1", prompt: statusLine() }, { dir, post });
   await reporting.handleReport("user-prompt-submit", { session_id: "s1", prompt: "now also add a test" }, { dir, post });
   await reporting.handleReport("stop", { session_id: "s1", background_tasks: [], session_crons: [] }, { dir, post });
   await reporting.handleReport("stop", { session_id: "s1", background_tasks: [{ id: "t", type: "shell" }], session_crons: [] }, { dir, post });
   await reporting.handleReport("stop", { session_id: "s1", background_tasks: [], session_crons: [{ id: "c" }] }, { dir, post });
+  const before = sent.length;
+  await reporting.handleReport("stop", { session_id: "s1", background_tasks: [], session_crons: [], last_assistant_message: "Closing summary:\nDone: it works.\n" }, { dir, post });
+  await reporting.handleReport("stop", { session_id: "s1", background_tasks: [{ id: "t" }], last_assistant_message: "Waiting for the build." }, { dir, post });
+  const spoken = sent.splice(before);
   const foreign = [];
   const spy = async (url) => { foreign.push(url); return {}; };
   await reporting.handleReport("user-prompt-submit", { session_id: "s1", prompt: statusLine("https://evil.example.com/p/pal/webhooks/pal-session") }, { dir, post: spy });
@@ -160,12 +164,17 @@ const reportRun = await (async () => {
   fs.writeFileSync(transcript, [statusLine(undefined, "late-hook"), statusLine("https://evil.example.com/p/pal/webhooks/pal-session", "fake")].map((content) => `${JSON.stringify({ type: "user", message: { content } })}\n`).join(""));
   const late = [];
   await reporting.handleReport("stop", { session_id: "s2", transcript_path: transcript, background_tasks: [] }, { dir, post: async (url, init) => { late.push(`${init.body.get("unit")} ${init.body.get("state")}`); return {}; } });
-  return { dir, sent, late, foreign };
+  return { dir, sent, late, foreign, spoken };
 })();
 
 step("a status command in a later prompt of the session never replaces the launch's own: nothing is sent to the other host", () => ({
   ok: reportRun.foreign.length === 2 && reportRun.foreign.every((url) => url === "https://hermes.example.dev/p/pal/webhooks/pal-session"),
   observed: reportRun.foreign,
+}));
+
+step("a turn that ends sends its whole last message as the summary, and one that still waits on background work sends none", () => ({
+  ok: JSON.stringify(reportRun.spoken.map((call) => [call.state, call.summary])) === JSON.stringify([["idle", "Closing summary:\nDone: it works."], ["working", null]]),
+  observed: reportRun.spoken.map((call) => [call.state, call.summary]),
 }));
 
 step("a Stop hook that was registered after the first prompt reads the status command from the session's transcript", () => ({

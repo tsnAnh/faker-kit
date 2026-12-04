@@ -8,6 +8,8 @@ from faker_kit_kanban import Header
 SECTION_TITLE = "Session summary (a claim, not proof):"
 SECTION_END = "End of session summary."
 STEER_TITLE = "Session steer:"
+REPORT_BACK = ("When this is done, post a new pull request comment that starts `Closing summary:` and covers this message, run the status command from your first message again with `done` "
+               "(or `failed`), and end with that full summary as your last message.")
 STORED = re.compile(re.escape(SECTION_TITLE) + r"\nRead at (\S+) at head (\S+)\n(.*?)\n" + re.escape(SECTION_END), re.S)
 STEERED = re.compile(re.escape(STEER_TITLE) + r" asked session (\S+) at (\S+) for a closing summary\.")
 FOLLOWUP_TITLE = "Conflict follow-up:"
@@ -39,6 +41,10 @@ def with_summary(header: Header, text: str, head: str, read_at: str) -> Header |
     if held:
         return replace(header, text=header.text[:held.start()] + section + header.text[held.end():])
     return replace(header, text=appended(header.text, section))
+
+
+def with_report_back(message: str) -> str:
+    return f"{message}\n\n{REPORT_BACK}"
 
 
 def steered(header: Header) -> bool:

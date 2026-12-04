@@ -648,6 +648,14 @@ class Gates:
              wakes(second.stdout) and len(fresh) == 1 and "C or D" in fresh[0], self.say(second))
         self.program("loop-reconcile", json.dumps(RECONCILE_QUIET))
         self.reset()
+        said = {"unit": "csv-export", "card": "t_77", "key": "said:csv-export:0123456789abcdef:1796001000",
+                "line": "faker-kit session: unit csv-export (card t_77) ended its turn. This is its full closing message.\n<untrusted source=\"session\">\nDone: one.\nSkipped: two.\n</untrusted>"}
+        self.program("loop-reconcile", json.dumps({**RECONCILE_QUIET, "said": [said]}))
+        spoken, silent_again = self.tick(BABYSIT), self.tick(BABYSIT)
+        step("a session's whole closing message wakes the bot once, printed in full one time, with the session page to read",
+             spoken.stdout.count("Done: one.\nSkipped: two.") == 1 and "ended its turn" in spoken.stdout.splitlines()[0]
+             and "references/session-health.md" in spoken.stdout and self.silent(silent_again),
+             self.say(spoken))
 
     def ready_gate(self) -> None:
         step = self.run.step
@@ -795,6 +803,11 @@ class Gates:
         again = self.tick(BABYSIT)
         step("conflict gate: a pull request still conflicting after its follow-up wakes the agent with one line, printed once per head",
              self.woke(loud, f"faker-kit session conflicts: {row['line']}") and lines == [f"faker-kit session conflicts: {row['line']}"] and self.silent(again), self.say(loud))
+        thread_row = {**row, "decision": "steer", "action": "steer-t3", "line": "PR #7 conflicts with its base and unit csv runs in T3 Code: send this once"}
+        self.program("session-conflicts", json.dumps({"dry_run": False, "open": [f"7:{head}"], "conflicts": [thread_row]}))
+        threaded, threaded_again = self.tick(BABYSIT), self.tick(BABYSIT)
+        step("conflict gate: a T3 unit's follow-up is printed once, also when the same head was already told for another reason",
+             "unit csv runs in T3 Code: send this once" in threaded.stdout and self.silent(threaded_again), self.say(threaded))
         step("conflict gate: the wake names the skill reference to read first, right after the issues listing",
              self.reads(loud) == ["references/pr-problems.md"]
              and loud.stdout.splitlines()[3].startswith("Read first:"), self.say(loud))

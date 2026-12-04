@@ -61,7 +61,7 @@ faker-kit launch --brief-file ~/.hermes/faker-kit/briefs/<bot>/<unit-id>.md --mo
 
 Record the printed `session` in `units.tsv`. If it refuses, read the message: a pulled andon cord stops every launch until the owner clears it, and the kit marks the launch checkout trusted itself. A refusal that names its fix is yours to fix and run again; never retry around a pulled andon cord.
 
-To steer a running session, send it one message: `claude --cloud <session id> -p` with the message on stdin. Do it to stop it, redirect it, or hand it a review finding. Never put a secret in the message. A T3 Code unit is steered with `mcp__t3code__t3_thread_send` instead (next section).
+To steer a session, redirect it, give it more work or hand it a finding, write the text into `~/.hermes/faker-kit/briefs/<bot>/followup-<unit-id>.md` and run `faker-kit session followup <unit-id> --text-file <that file>`. It works before and after the pull request opens, for cloud and T3 units, and the session's full closing message comes back to you. Never send a session a message any other way, never put a secret in it, and never start a new unit for work the open unit's session can do.
 
 ## Ready cards and replacements
 
