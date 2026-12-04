@@ -83,7 +83,7 @@ def check_result(runs: list[dict]) -> dict[str, int]:
 
 def unreadable(unit: str | None, reason: str, number: int | None = None) -> dict:
     return {"unit": unit, "pr": number, "head": None, "state": None, "draft": None, "checks": None, "summary": None, "source": "none", "readable": False,
-            "reason": reason, "result": UNREADABLE, "text": None, "whole": "", "body": "", "titles": [], "url": ""}
+            "reason": reason, "result": UNREADABLE, "text": None, "whole": "", "body": "", "titles": [], "url": "", "at": ""}
 
 
 def read_summary(gh: Gh, unit: str | None, number: int | None, machine_login: Callable[[], str], with_checks: bool = True) -> dict:
@@ -98,5 +98,5 @@ def read_summary(gh: Gh, unit: str | None, number: int | None, machine_login: Ca
     checks = check_result(gh.check_runs(head)) if head and with_checks else None
     report = {"unit": unit or unit_of(pull), "pr": number, "head": head, "state": state, "draft": bool(pull.get("draft")), "checks": checks,
               "summary": wrap_untrusted(f"github:{gh.repo}#{number}:{found.source}", whole(found.text)) if found.text else None, "source": found.source, "readable": bool(text), "text": text,
-              "whole": whole(found.text) if found.text else "", "body": whole(str(pull.get("body") or "")), "titles": titles, "url": str(pull.get("html_url") or "")}
+              "whole": whole(found.text) if found.text else "", "body": whole(str(pull.get("body") or "")), "titles": titles, "url": str(pull.get("html_url") or ""), "at": found.at}
     return report if text else {**report, "reason": found.reason, "result": UNREADABLE}
