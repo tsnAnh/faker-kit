@@ -10,6 +10,8 @@ KIT_OWNED = True
 
 SIMPLE_LINES = 400
 SIMPLE_FILES = 15
+OWNER_LINES = 1500
+OWNER_FILES = 50
 VERIFICATION_LIMIT = 2
 RUNNING = "running"
 APPROVED = "approved"
@@ -127,6 +129,15 @@ def simple_problem(facts: Facts) -> str | None:
     return None
 
 
+def owner_problem(facts: Facts) -> str | None:
+    lines = (facts.additions or 0) + (facts.deletions or 0)
+    if lines > OWNER_LINES:
+        return f"it is big ({lines} changed lines, over {OWNER_LINES}), and the owner merges big pull requests"
+    if (facts.changed or 0) > OWNER_FILES:
+        return f"it is big ({facts.changed} files, over {OWNER_FILES}), and the owner merges big pull requests"
+    return None
+
+
 def standing_approvals(reviews: tuple[ReviewFact, ...], excluded: frozenset[str]) -> dict[str, str]:
     latest: dict[str, ReviewFact] = {}
     for review in reviews:
@@ -185,11 +196,11 @@ def landing_verdict(facts: Facts) -> Landing:
     if why is None:
         return Land("simple: small, no sensitive path, complete file list")
     who = approver(facts)
-    if who is not None:
-        return Land(f"approved on GitHub by {who}")
-    if kit_approved(facts):
-        return Land("approved by the kit's verification")
-    return pending_verdict(facts, why)
+    checked = f"approved on GitHub by {who}" if who is not None else "approved by the kit's verification" if kit_approved(facts) else None
+    if checked is None:
+        return pending_verdict(facts, why)
+    big = owner_problem(facts)
+    return Land(checked) if big is None else Hold(f"{big}; it is green and {checked}", True)
 
 
 def refusal_text(verdict: Verify | Hold, pr: int) -> str:
