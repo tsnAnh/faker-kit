@@ -383,6 +383,25 @@ def landing_scenario(run: Run, machine_yaml: str, check_run: Callable[..., dict]
     assert report(57, "done")[0] == 0
     assert 57 in {row["pr"] for row in land()["merged"]}
 
+    pr(60, "owner-lines", additions=1400, deletions=101)
+    pr(61, "edge-owner", additions=1500, deletions=0, files=rows_of(50), changed=50)
+    assert {row["pr"] for row in land()["verifying"] if row.get("action") == "started"} == {60, 61}
+    for number in (60, 61):
+        comment(number, "Verification: approved")
+        assert report(number, "done")[0] == 0
+    pr(62, "owner-files", files=rows_of(51), changed=51)
+    run.update_gh(lambda gh: gh["reviews"].setdefault("62", []).append({"id": 9062, "user": {"login": "reviewer"}, "state": "APPROVED", "commit_id": head_of(62), "submitted_at": POSTED}))
+    count = len(starts())
+    big = land()
+    told = {row["pr"]: row for row in big["holds"]}
+    run.step("landing: a checked pull request over 1500 changed lines or 50 files is never merged by the kit and asks for the owner with one line each, while one exactly at the limits merges",
+             61 in merged() and not {60, 62} & set(merged()) and len(starts()) == count and all(told[n]["owner"] and "the owner merges big pull requests" in told[n]["reason"] for n in (60, 62))
+             and [sum(f"#{n} " in row["line"] and "ask the owner" in row["line"] for row in big["lines"]) for n in (60, 62)] == [1, 1], json.dumps(big)[:700])
+    refused_big = project("merge", "--pr", "60")
+    owner_merge = run.kit("merge", "--pr", "60", "--owner-approved", bot=BOT)
+    run.step("landing: the bot's own merge of that big pull request is refused with the owner named, and the owner's own request merges it",
+             refused_big[0] != 0 and "ask the owner" in refused_big[2] and owner_merge[0] == 0 and merged()[-1] == 60 and 62 not in merged(), refused_big[2][:300] + owner_merge[2][:200])
+
     pr(58, "silent-done", additions=500)
     pr(59, "lying-done", additions=500)
     assert len([row for row in land()["verifying"] if row.get("action") == "started"]) == 2
