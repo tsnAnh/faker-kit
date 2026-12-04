@@ -19,6 +19,7 @@ START_SECONDS = 10
 SKIPPED_TEXT = "already"
 STARTED, BUSY, FAILED = "started", "busy", "failed"
 STORY_FIELD = "story"
+TRANSIENT = (ASK_PREFIX, story.MAIN_KEY_PREFIX)
 
 
 def state_path() -> Path:
@@ -27,7 +28,7 @@ def state_path() -> Path:
 
 def wanted(key: str) -> bool:
     parts = key.split("|")
-    return key.startswith(ASK_PREFIX) or (len(parts) == 3 and parts[1] in (*SETTLED, *story.EVENTS, story.MESSAGE))
+    return key.startswith(TRANSIENT) or (len(parts) == 3 and parts[1] in (*SETTLED, *story.EVENTS, story.MESSAGE))
 
 
 def read_sent() -> tuple[set[str] | None, bool]:
@@ -62,7 +63,15 @@ def current_events(report: dict) -> dict[str, bool]:
     for row in asks if isinstance(asks, list) else []:
         if isinstance(row, dict) and isinstance(row.get("key"), str) and row["key"].startswith(ASK_PREFIX):
             found[row["key"]] = False
+    for row in main_rows(report) or []:
+        if isinstance(row, dict) and isinstance(row.get("key"), str) and row["key"].startswith(story.MAIN_KEY_PREFIX):
+            found[row["key"]] = False
     return found
+
+
+def main_rows(report: dict) -> list | None:
+    rows = report.get("main")
+    return rows if isinstance(rows, list) else None
 
 
 def fire(chief: str, job_id: str) -> str:
@@ -132,13 +141,14 @@ def wake_chief(news: subprocess.CompletedProcess[str], owner_only: frozenset[int
     if told_by_old_job:
         sent |= {key for key, settled in current.items() if not settled}
     rows = watched(report, owner_only)
-    snapshot = {"at": time.time(), "rows": rows}
+    main = main_rows(report)
+    snapshot = {"at": time.time(), "rows": rows, **({"main": main} if main is not None else {})}
     arrived = fresh_story(rows, sent)
     if stored is None:
         sent |= arrived
         arrived = set()
     fresh = [key for key in current if key not in sent]
-    kept = {key for key in sent if key in current or not key.startswith(ASK_PREFIX)}
+    kept = {key for key in sent if key in current or not key.startswith(TRANSIENT) or (key.startswith(story.MAIN_KEY_PREFIX) and main is None)}
     write_sent(kept, snapshot)
     if (fresh or arrived) and start_loop(chief) == STARTED:
         write_sent(kept | {*fresh, *arrived}, snapshot)

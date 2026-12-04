@@ -865,7 +865,33 @@ class Gates:
         next_day_again = self.tick(BABYSIT)
         step("red CI gate: a session the agent was asked to launch and did not is asked for again the next day, once",
              self.woke(next_day, f"faker-kit session ci: {fix_row(next_head)['line']}") and self.silent(next_day_again), self.say(next_day))
+
+        def main_row(cause: str, head: str, check: str = "build") -> dict:
+            return {"pr": 0, "head": head, "decision": "launch-main-fix", "action": "launch-main-fix", "failing": [check], "cause": cause, "unit": f"fix-main-{check}-{head[:7]}",
+                    "line": f"acme/shop main is red at {head[:7]}: {check} failed (https://github.com/acme/shop/actions/runs/1/job/2), so every pull request stays red until main is green"}
+
+        def main_tick(rows: list[dict], open_keys: list[str]) -> subprocess.CompletedProcess[str]:
+            self.program("session-ci", json.dumps({"dry_run": False, "open": open_keys, "ci": rows}))
+            return self.tick(BABYSIT)
+
+        build, lint = main_row("aaaaaaaaaaaa", "1" * 40), main_row("bbbbbbbbbbbb", "3" * 40, "lint")
+        wake = main_tick([build], ["main:aaaaaaaaaaaa"])
+        second = main_tick([build], ["main:aaaaaaaaaaaa"])
+        step("main red gate: a red default branch head wakes the agent once with the row's line and the pull request problems reference, and the next delivery prints nothing",
+             self.woke(wake, f"faker-kit session ci: {build['line']}") and self.reads(wake) == ["references/pr-problems.md"] and self.silent(second), self.say(wake))
+        later = main_tick([main_row("aaaaaaaaaaaa", "2" * 40)], ["main:aaaaaaaaaaaa"])
+        kept = json.loads((self.states[BABYSIT].parent / f"{BABYSIT}-ci.json").read_text())
+        step("main red gate: a later head with the same failing checks is not told again, and the told key names the cause with no head and no day",
+             self.silent(later) and kept == ["main:aaaaaaaaaaaa:launch-main-fix"], self.say(later) + json.dumps(kept))
+        other = main_tick([lint], ["main:bbbbbbbbbbbb"])
+        step("main red gate: a different failing set is told once",
+             self.woke(other, f"faker-kit session ci: {lint['line']}") and self.silent(main_tick([lint], ["main:bbbbbbbbbbbb"])), self.say(other))
+        green = main_tick([], [])
+        red_again = main_tick([main_row("aaaaaaaaaaaa", "4" * 40)], ["main:aaaaaaaaaaaa"])
+        step("main red gate: a default branch that went green and then red again is told again, with the same failing set",
+             self.silent(green) and self.woke(red_again, f"faker-kit session ci: {main_row('aaaaaaaaaaaa', '4' * 40)['line']}"), self.say(red_again))
         self.program("session-ci", json.dumps(CI_QUIET))
+        self.tick(BABYSIT)
         line = {"key": "new:faker-kit:shop:item-review-7-cr-1", "line": "PR #7 changes requested from alice (person), card t_6: new, steered session https://claude.ai/code/session_01E2Eabc"}
         self.program("item-scan", json.dumps({**ITEMS_QUIET, "lines": [line]}))
         loud = self.tick(BABYSIT)
@@ -1528,6 +1554,34 @@ class Gates:
              chief_merge == [] and [r["events"] for r in owner_merge] == [["merged"]] and told() == [], json.dumps([chief_merge, owner_merge])[:300])
         update(lambda state: next(pull for pull in state["pulls"] if pull["number"] == number).update(state="open", merged_at=None))
         update(lambda state: next(pull for pull in state["pulls"] if pull["number"] == number).update(**{key: value for key, value in original.items() if key != "body"}, body=original["body"]))
+        main_head = self.run.gh_now()["main_head"]
+        broken = {"name": "build", "status": "completed", "conclusion": "failure", "id": 77, "html_url": "https://github.com/acme/shop/actions/runs/7/job/77"}
+        update(lambda state: state.setdefault("check_runs", {}).__setitem__(main_head, [broken]))
+        update(lambda state: state.setdefault("commit_dates", {}).__setitem__(main_head, pushed(40)))
+
+        def kit(profile: Path, *argv: str, feed: str = "") -> dict:
+            done = subprocess.run([str(self.wrapper), *argv], input=feed, env={**self.env, "HERMES_HOME": str(profile)}, capture_output=True, text=True, timeout=120, check=False)
+            return json.loads(done.stdout) if done.returncode == 0 else {}
+
+        def chief_reads(main: list[dict], held: list[str]) -> dict:
+            record = self.gates.parent / "chief-news" / f"{self.bot}.json"
+            record.write_text(json.dumps({"sent": [], "story": {"at": time.time(), "rows": [], "main": main}}))
+            return kit(self.chief_profile, "loop", "story", "--told-stdin", feed=json.dumps({"told": held}))
+
+        news = kit(self.profile, "news").get("main", [])
+        row = news[0] if news else {}
+        step("main story: the real faker-kit news reads a failed default branch head into one row with the cause key, the repository, the short head, the failing check and the run link",
+             len(news) == 1 and row.get("key", "").startswith("main|shop|") and row.get("head") == main_head and row.get("failed") == ["build"] and row.get("url") == broken["html_url"]
+             and row.get("repo") and main_head[:7] in row.get("line", ""), json.dumps(news)[:400])
+        first = chief_reads(news, [])
+        step("main story: the chief's story hands that row over once as a main-red event with its key, and nothing once its key is told",
+             [r["events"] for r in first.get("story", [])] == [["main-red"]] and first["story"][0]["keys"] == [row["key"]] and "pr" not in first["story"][0]
+             and chief_reads(news, [row["key"]]).get("story") == [], json.dumps(first)[:400])
+        gone = chief_reads([], [row["key"], "9|merged|"])
+        step("main story: once the default branch is green the chief's story forgets the told cause, so the same cause red again is handed over again; no main field forgets nothing",
+             gone.get("forget") == [row["key"]] and chief_reads(news, [])["story"][0]["keys"] == [row["key"]]
+             and kit(self.chief_profile, "loop", "story", "--told-stdin", feed=json.dumps({"told": [row["key"]]})).get("forget") == [], json.dumps(gone)[:300])
+        update(lambda state: state["check_runs"].pop(main_head, None))
         if held is None:
             units.unlink()
         else:
@@ -1679,6 +1733,45 @@ class Gates:
         self.reset_wake()
         self.reset()
 
+    def main_news(self) -> None:
+        step = self.run.step
+        self.reset()
+        self.reset_wake()
+        self.set_last_run(None)
+        self.serve(STATUS)
+
+        def main(cause: str, head: str = "1" * 40) -> dict:
+            return {"key": f"main|shop|{cause}", "project": "shop", "repo": "acme/shop", "branch": "main", "head": head, "failed": ["build"], "fixing": "nobody yet",
+                    "url": "https://github.com/acme/shop/actions/runs/1/job/2", "line": f"acme/shop main is red at {head[:7]}: build failed (https://github.com/acme/shop/actions/runs/1/job/2)"}
+
+        def sent() -> list[str]:
+            return sorted(key for key in (self.wake_state() or {}).get("sent", []) if key.startswith("main|"))
+
+        self.say_news([], main=[main("aaaaaaaaaaaa")])
+        first = self.tick(BABYSIT)
+        again = self.tick(BABYSIT)
+        step("main news: a red default branch starts the chief's loop job once on a first run too, records the cause key and keeps the row for the chief in the seen-state file",
+             first.returncode == 0 and again.returncode == 0 and self.loop_runs() == 1 and sent() == ["main|shop|aaaaaaaaaaaa"]
+             and [row["key"] for row in self.wake_file()["story"]["main"]] == ["main|shop|aaaaaaaaaaaa"] and "Chief news" not in first.stdout, self.say(first))
+        self.say_news([], main=[main("aaaaaaaaaaaa", "2" * 40)])
+        self.tick(BABYSIT)
+        step("main news: a later head with the same failing checks starts nothing", self.loop_runs() == 1 and sent() == ["main|shop|aaaaaaaaaaaa"], json.dumps(sent()))
+        self.say_news([], main=[main("bbbbbbbbbbbb", "3" * 40)])
+        self.tick(BABYSIT)
+        step("main news: a different failing set starts the loop once more and replaces the cause key", self.loop_runs() == 2 and sent() == ["main|shop|bbbbbbbbbbbb"], json.dumps(sent()))
+        self.say_news([])
+        self.tick(BABYSIT)
+        step("main news: a report with no main field (the read failed) keeps the cause key and starts nothing", self.loop_runs() == 2 and sent() == ["main|shop|bbbbbbbbbbbb"], json.dumps(sent()))
+        self.say_news([], main=[])
+        self.tick(BABYSIT)
+        self.say_news([], main=[main("bbbbbbbbbbbb", "4" * 40)])
+        self.tick(BABYSIT)
+        step("main news: a default branch that went green and then red again with the same failing checks starts the loop again",
+             self.loop_runs() == 3 and sent() == ["main|shop|bbbbbbbbbbbb"], json.dumps(sent()))
+        self.program("news", None)
+        self.reset_wake()
+        self.reset()
+
     def owner_asks(self) -> None:
         step = self.run.step
         self.reset()
@@ -1736,5 +1829,6 @@ def fake_wake_scenario(run: Run, hermes: Path, bot: str, chief: str, env: dict[s
         gates.stuck_units()
         gates.summaries()
         gates.chief_wake()
+        gates.main_news()
         gates.owner_asks()
         gates.loop()

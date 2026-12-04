@@ -34,6 +34,7 @@ if (HERE.parent / "vendor").is_dir() and str(HERE.parent / "vendor") not in sys.
 
 import faker_kit_aftermath as after
 import faker_kit_ci_red as red
+import faker_kit_main_red as main_red
 import yaml
 from faker_kit_aftermath_watch import Aftermath, Hooks
 from faker_kit_andon import LABEL, MACHINE, Andon, AndonError, Cord, clean_reason, issue_body
@@ -254,7 +255,7 @@ from faker_kit_session_summary import STEER_MESSAGE, closing_comments, read_summ
 from faker_kit_session_watch import Pass, session_id, watch_sessions
 from faker_kit_story import TOLD_ORIGINS
 from faker_kit_story_chief import MAX_TOLD_READ, owner_story, parse_told
-from faker_kit_story_reader import Followed, followed_cards, followed_units, read_story, state_of
+from faker_kit_story_reader import NOBODY, Followed, followed_cards, followed_units, read_story, state_of
 from faker_kit_story_reader import Reader as StoryReader
 from faker_kit_subscriptions import SUBSCRIPTIONS_FILE, SubscriptionsError, read_store, sync_subscriptions
 from faker_kit_summary_scan import Tally, settle_summary, summary_lines, summary_of
@@ -1703,7 +1704,22 @@ class Kit:
         tracked = [{"unit": item.unit, "number": item.number, "state": state_of(details[item.number])} for item in items if item.origin == "chief"]
         chief = next((b.name for b in self.policy().bots.values() if b.role == "chief"), None)
         asks = owner_asks(cards, {str(bot.project): str(bot.repo)}, bot.name)
-        return {"chief": chief, "tracked": tracked, "asks": asks, "story": self.story_rows(bot, gh, items, details, cards, asks)}
+        report = {"chief": chief, "tracked": tracked, "asks": asks, "story": self.story_rows(bot, gh, items, details, cards, asks)}
+        main = self.main_rows(bot, gh, cards)
+        return {**report, "main": main} if main is not None else report
+
+    def main_rows(self, bot: Bot, gh: Gh, cards: list[Card]) -> list[dict] | None:
+        if bot.project in self.hidden_projects():
+            return []
+        try:
+            found = main_red.read(gh, lambda head, runs, statuses: self.ci_state(gh, head, runs, statuses), self.now())
+        except Refused:
+            return None
+        if found is None:
+            return []
+        unit = next((c.slug for c in cards if c.slug.startswith(red.MAIN_UNIT_PREFIX) and self.open_unit(c, bot)), NOBODY)
+        return [{"key": main_red.key_of(str(bot.project), found), "project": str(bot.project), "repo": gh.repo, "branch": found.branch, "head": found.head, "failed": found.shown(),
+                 "url": found.url, "fixing": unit, "line": main_red.sentence(gh.repo, found)}]
 
     def followed(self, bot: Bot, cards: list[Card]) -> list[Followed]:
         def unit_ok(unit: str) -> bool:
@@ -2845,7 +2861,22 @@ class Kit:
         for row in [*rows.values(), *landed]:
             if row["decision"] in (red.MAIN_ACTION, red.FIX_ACTION, red.REPLACE) and "line" in row:
                 row["line"] = f"{row['line']} (repository {caller.repo})"
-        return {"dry_run": dry_run, "open": [*opened, *alive], "ci": [*(rows[n] for n in sorted(rows)), *landed]}
+        main_rows, main_open = self.default_branch_red(gh, caller, base, bool(alive))
+        return {"dry_run": dry_run, "open": [*opened, *alive, *main_open], "ci": [*(rows[n] for n in sorted(rows)), *landed, *main_rows]}
+
+    def default_branch_red(self, gh: Gh, caller: Bot, base: red.BaseRed, landing_watched: bool) -> tuple[list[dict], list[str]]:
+        try:
+            found = main_red.read(gh, lambda head, runs, statuses: self.ci_state(gh, head, runs, statuses), self.now())
+        except Refused as err:
+            return [{"pr": 0, "head": "", "decision": red.NO_ACTION, "action": "unreadable", "reason": str(err)[:160]}], []
+        if found is None:
+            return [], []
+        open_key = [f"{main_red.OPEN_PREFIX}{found.cause}"]
+        if landing_watched:
+            row = {"pr": 0, "head": found.head, "decision": red.NO_ACTION, "action": "none", "cause": found.cause, "failing": found.shown(),
+                   "reason": f"{found.branch} is red while a pull request the kit landed is still watched, and that watch decides the revert or the fix"}
+            return [row], open_key
+        return [main_red.act(base, str(caller.repo), found)], open_key
 
     def revert_card(self, caller: Bot, kanban: Kanban, unit: str, title: str, pr: int) -> None:
         try:

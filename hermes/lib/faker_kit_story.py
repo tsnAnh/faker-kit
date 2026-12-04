@@ -6,6 +6,8 @@ from dataclasses import dataclass
 KIT_OWNED = True
 
 RED, STUCK, GREEN, MERGED = "red", "stuck", "green", "merged"
+MAIN_RED = "main-red"
+MAIN_KEY_PREFIX = "main|"
 EVENTS = (RED, STUCK, GREEN, MERGED)
 MESSAGE = "msg"
 MAX_MESSAGES = 4
