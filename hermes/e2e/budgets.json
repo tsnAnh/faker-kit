@@ -1,4 +1,5 @@
 {
+  "aftermath": 30.0,
   "canary": 8.0,
   "canary-gate": 8.0,
   "canary-install": 40.0,

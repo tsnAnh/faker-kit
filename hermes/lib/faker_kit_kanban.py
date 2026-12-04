@@ -25,7 +25,7 @@ ACCEPTANCE_CLASSIFICATIONS = ("pending", "failure", "missing", "stale", "provena
 EVIDENCE_KINDS = ("execution_ref", "pr_published", "pr_merged", "artifact_built", "app_installed", "other_result")
 SINGLE = ("Key", "Ref", "Kind", "Project", "Bot", "Outcome", "State", "Waits-on", "PRs", "Reported", "Part", "Added", "Updated", "Decisions", "Run", "Work", "Acceptance",
           "Without-PR", "Backend", "Touches", "Launch-at", "Launch-failed", "Thread", "Thread-state", "Unit", "Source", "Item", "Reviewer", "Reviewer-kind", "Where",
-          "Claimed", "Merge-request", "Merge-pr", "Merge-head", "Merge-at", "Merge-source", "Merge-words", "Merge-patch", "Merge-proof", "Merge-note", "Merged-by",
+          "Claimed", "Merge-request", "Merge-pr", "Merge-head", "Merge-at", "Merge-source", "Merge-words", "Merge-patch", "Merge-proof", "Merge-note", "Merged-by", "Reverted-by",
           "Pushed", "Head", "Checked", "Checks", "Branch", "Probe", "Probe-note", "Finished", "Output", "Launch-nonce", "Session-state", "Session-note", "Verify")
 REPEATED = ("Stage", "History", "PR", "Session")
 REF = re.compile(r"\A([A-Z]{2,5})-([1-9][0-9]{0,8})\Z")

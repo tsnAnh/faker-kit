@@ -32,8 +32,10 @@ for candidate in (HERE, HERE.parent / "lib", HERE.parent / "plugin"):
 if (HERE.parent / "vendor").is_dir() and str(HERE.parent / "vendor") not in sys.path:
     sys.path.append(str(HERE.parent / "vendor"))
 
+import faker_kit_aftermath as after
 import faker_kit_ci_red as red
 import yaml
+from faker_kit_aftermath_watch import Aftermath, Hooks
 from faker_kit_andon import LABEL, MACHINE, Andon, AndonError, Cord, clean_reason, issue_body
 from faker_kit_asks import finished_units, owner_asks
 from faker_kit_attempts import MergedCheck, Verdict, earlier_attempts, judge, merged_answer, merged_of, named_elsewhere, owner_of, replacement_of, unit_pulls_of, work_owners
@@ -1183,6 +1185,7 @@ class Kit:
             raise
         if not owner_approved:
             self.record_merger(bot, pr)
+            self.record_landing(bot, pr)
         landed: dict[str, object] = {"pr": pr, "merged": True, "head": head, "method": MERGE_METHOD}
         if marked:
             landed["marked_ready"] = True
@@ -1416,6 +1419,21 @@ class Kit:
                     kanban.edit_body(fresh.id, fresh.header.with_fields({"Merged-by": GATE_MERGER}))
         except (Refused, KanbanError, ValueError):
             return
+
+    def record_landing(self, bot: Bot, pr: int) -> None:
+        if not cutover(self.home):
+            return
+        try:
+            pull = Gh(self.home, bot.name, str(bot.repo), self.run).pull(pr)
+        except (Refused, ValueError):
+            pull = {}
+        commit = str(pull.get("merge_commit_sha") or "")
+        landing = after.Landing(str(bot.repo), pr, unit_of(pull) or "", str(pull.get("title") or ""), str((pull.get("head") or {}).get("ref") or ""), self.now(),
+                                commit if SHA.match(commit) else "")
+        try:
+            after.Store(self.home, bot.name).add(landing)
+        except OSError as err:
+            print(f"faker-kit: #{pr} merged but its landing could not be recorded for the aftermath watch: {scrub(str(err))}", file=sys.stderr)
 
     def settle_request(self, bot: Bot, kanban: Kanban, card: Card, request: Request, state: str, note: str) -> bool:
         with Loop(self.home, bot.name).locked():
@@ -2772,7 +2790,8 @@ class Kit:
         logins: list[str] = []
         reports = SessionReports(self.home, caller.name, self.now)
         open_pulls = gh.open_pulls()
-        base = red.BaseRed(gh, self.main_fix(cards, caller, open_pulls, reports))
+        store = after.Store(self.home, caller.name)
+        base = red.BaseRed(gh, self.main_fix(cards, caller, open_pulls, reports), store.reverting())
         for pull in open_pulls:
             number, unit = int(pull["number"]), unit_of(pull)
             head = str((pull.get("head") or {}).get("sha") or "")
@@ -2816,16 +2835,35 @@ class Kit:
                 rows[number] = updated
                 continue
             inherited = [] if card.slug.startswith(red.MAIN_UNIT_PREFIX) else base.also_failing(pull, names)
-            holds = bool(inherited) and base.waits(pull, runs, statuses, self.now())
+            holds = bool(inherited) and base.waits(pull, inherited, runs, statuses, self.now())
             if holds and len(inherited) == len(names):
                 rows[number] = base.row(pull, names)
                 continue
             own = red.short([name for name in names if not holds or name not in inherited])
             rows[number] = self.ci_action(caller, kanban, card, fact, next_unit, wait, own, red.short(inherited), holds, pull, dry_run)
-        for row in rows.values():
+        landed, alive = Aftermath(gh, store, base, self.now(), dry_run, Hooks(partial(self.revert_card, caller, kanban), partial(self.trace_landing, caller, kanban))).run()
+        for row in [*rows.values(), *landed]:
             if row["decision"] in (red.MAIN_ACTION, red.FIX_ACTION, red.REPLACE) and "line" in row:
                 row["line"] = f"{row['line']} (repository {caller.repo})"
-        return {"dry_run": dry_run, "open": opened, "ci": [rows[n] for n in sorted(rows)]}
+        return {"dry_run": dry_run, "open": [*opened, *alive], "ci": [*(rows[n] for n in sorted(rows)), *landed]}
+
+    def revert_card(self, caller: Bot, kanban: Kanban, unit: str, title: str, pr: int) -> None:
+        try:
+            create_unit(kanban, caller.name, str(caller.project), str(caller.repo), unit, None, [pr], self.now(), self.home, title)
+        except (LoopError, KanbanError, ValueError) as err:
+            raise Refused(f"the unit card of {unit} could not be made: {scrub(str(err))}") from err
+
+    def trace_landing(self, caller: Bot, kanban: Kanban, landing: after.Landing) -> None:
+        if not landing.unit:
+            return
+        try:
+            with Loop(self.home, caller.name).locked():
+                card = kanban.find_card(unit_key(str(caller.project), landing.unit), archived=True)
+                if card is not None and card.header is not None:
+                    header = card.header.with_fields({"Reverted-by": str(landing.revert_pr), "Updated": str(float(self.now()))})
+                    kanban.edit_body_if_changed(card.id, refresh_text(header, card.title, str(caller.repo)), card.header)
+        except (KanbanError, ValueError) as err:
+            raise Refused(f"the unit card of {landing.unit} could not be marked: {scrub(str(err))}") from err
 
     def main_fix(self, cards: dict[str, Card], caller: Bot, open_pulls: list[dict], reports: SessionReports) -> red.MainFix | None:
         card = next((c for c in cards.values() if c.slug.startswith(red.MAIN_UNIT_PREFIX) and self.open_unit(c, caller)), None)
@@ -2874,7 +2912,7 @@ class Kit:
         if updated is not None:
             return updated, True
         inherited = base.also_failing(pull, failed)
-        holds = bool(inherited) and base.waits(pull, runs, statuses, self.now())
+        holds = bool(inherited) and base.waits(pull, inherited, runs, statuses, self.now())
         if holds and len(inherited) == len(failed):
             return base.row(pull, failed), True
         names = red.short([name for name in failed if not holds or name not in inherited])

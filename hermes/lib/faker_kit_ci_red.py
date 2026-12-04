@@ -129,13 +129,23 @@ def replace_line(facts: Facts, unit: str, next_unit: str, branch: str, names: li
             f"write its brief again (continue branch {target}, open no new pull request, name {listed}) and launch it")
 
 
-def main_line(number: int, unit: str, names: list[str], base: str) -> str:
-    listed, target = ", ".join(names), base if BRANCH.match(base) else "the default branch"
-    return (f"PR #{number} fails only what {target} fails too ({listed}), so its own session cannot fix it and every pull request stays red until {target} is green. Fix it once: run "
-            f"faker-kit loop unit {unit} --title \"<what the fix changes>\", write its brief (CHANGES: repository: make {listed} pass on {target}; "
+def main_steps(unit: str, listed: str, target: str) -> str:
+    return (f"Fix it once: run faker-kit loop unit {unit} --title \"<what the fix changes>\", write its brief (CHANGES: repository: make {listed} pass on {target}; "
             f"a new branch from {target}, its own pull request to {target}) "
             "and launch it with faker-kit launch. Launch one session for it, never one per pull request, and do not ask the owner. "
             "Every other line of this wake still stands: do each one too")
+
+
+def main_line(number: int, unit: str, names: list[str], base: str) -> str:
+    listed, target = ", ".join(names), base if BRANCH.match(base) else "the default branch"
+    return (f"PR #{number} fails only what {target} fails too ({listed}), so its own session cannot fix it and every pull request stays red until {target} is green. "
+            + main_steps(unit, listed, target))
+
+
+def broken_line(number: int, unit: str, names: list[str], base: str, why: str) -> str:
+    listed, target = ", ".join(names), base if BRANCH.match(base) else "the default branch"
+    return (f"PR #{number} landed through the kit and broke {listed} on {target}, and the kit did not revert it ({why}), so every pull request stays red until {target} is green. "
+            + main_steps(unit, listed, target))
 
 
 def fix_line(number: int, head: str, unit: str, branch: str, names: list[str], on_base: list[str], base: str) -> str:
@@ -163,6 +173,7 @@ class MainFix:
 class BaseRed:
     gh: Gh
     fix: MainFix | None
+    reverting: dict[str, str] = field(default_factory=dict)
     failing: dict[str, frozenset[str]] = field(default_factory=dict)
     told: bool = False
 
@@ -184,7 +195,12 @@ class BaseRed:
         except Refused:
             return True
 
-    def waits(self, pull: dict, runs: list[dict], statuses: list[dict], now: float) -> bool:
+    def being_reverted(self, names: list[str]) -> bool:
+        return bool(names) and all(name in self.reverting for name in names)
+
+    def waits(self, pull: dict, inherited: list[str], runs: list[dict], statuses: list[dict], now: float) -> bool:
+        if self.being_reverted(inherited):
+            return True
         since = red_since(runs, statuses)
         if since is None or now - since >= BASE_EXCUSE_SECONDS:
             return False
@@ -214,15 +230,32 @@ class BaseRed:
             return {**row, "reason": "its head just moved"} if "expected head sha" in str(err).lower() else None
         return {**row, "action": f"would {UPDATE_ACTION}" if dry_run else "updated", "reason": f"{branch} fixed these checks after this branch started, so {branch} was merged in"}
 
-    def row(self, pull: dict, names: list[str]) -> dict:
-        number, branch = int(pull["number"]), str((pull.get("base") or {}).get("ref") or "")
-        row = {"pr": number, "head": str((pull.get("head") or {}).get("sha") or ""), "decision": MAIN_ACTION, "action": "none", "failing": short(names)}
-        if self.fix or self.told:
-            return {**row, "reason": f"only what {branch} fails too is red, and {self.fix.unit if self.fix else 'one new unit'} fixes it there"}
+    def fix_unit(self, branch: str, names: list[str]) -> tuple[str | None, str]:
         try:
             tip = slug_of(str(self.gh.commit(branch).get("sha") or ""))[:7]
         except Refused as err:
-            return {**row, "action": "unreadable", "reason": str(err)[:160]}
+            return None, str(err)[:160]
         self.told = True
-        unit = f"{MAIN_UNIT_PREFIX}{slug_of(names[0])}-{tip}"
+        return f"{MAIN_UNIT_PREFIX}{slug_of(names[0])}-{tip}", ""
+
+    def row(self, pull: dict, names: list[str]) -> dict:
+        number, branch = int(pull["number"]), str((pull.get("base") or {}).get("ref") or "")
+        row = {"pr": number, "head": str((pull.get("head") or {}).get("sha") or ""), "decision": MAIN_ACTION, "action": "none", "failing": short(names)}
+        taken = sorted({self.reverting[name] for name in names if name in self.reverting})
+        if self.being_reverted(names):
+            return {**row, "reason": f"only what {branch} fails too is red, and {taken[0]} takes out the change that broke it"}
+        if self.fix or self.told:
+            return {**row, "reason": f"only what {branch} fails too is red, and {self.fix.unit if self.fix else 'one new unit'} fixes it there"}
+        unit, problem = self.fix_unit(branch, names)
+        if unit is None:
+            return {**row, "action": "unreadable", "reason": problem}
         return {**row, "action": MAIN_ACTION, "unit": unit, "line": main_line(number, unit, short(names), branch)}
+
+    def broken(self, number: int, head: str, names: list[str], branch: str, why: str) -> dict:
+        row = {"pr": number, "head": head, "decision": MAIN_ACTION, "action": "none", "failing": short(names)}
+        if self.fix or self.told:
+            return {**row, "reason": f"{self.fix.unit if self.fix else 'one new unit'} fixes it on {branch}"}
+        unit, problem = self.fix_unit(branch, names)
+        if unit is None:
+            return {**row, "action": "unreadable", "reason": problem}
+        return {**row, "action": MAIN_ACTION, "unit": unit, "line": broken_line(number, unit, short(names), branch, why)}
