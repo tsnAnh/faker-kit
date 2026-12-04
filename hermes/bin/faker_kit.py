@@ -259,10 +259,13 @@ from faker_kit_session_card import (
     ci_followups,
     closing_line,
     conflict_followups,
+    mac_takeover_line,
+    owner_hold,
     steered,
     verify_followups,
     with_ci_followup,
     with_conflict_followup,
+    with_owner_hold,
     with_report_back,
     with_steer,
     with_summary,
@@ -2229,15 +2232,38 @@ class Kit:
                 return
         out["steered"].append({**row, "session": session})
 
+    def mac_can_take(self, caller: Bot, card: Card) -> bool:
+        if card.header is None or card.header.fields.get(BACKEND_FIELD) == T3CODE_BACKEND or card.slug.endswith(red.REPLACEMENT_SUFFIX):
+            return False
+        try:
+            self.dispatch(caller.name, str(caller.repo), T3CODE_BACKEND)
+        except Refused:
+            return False
+        return True
+
+    def record_owner_hold(self, caller: Bot, kanban: Kanban, card: Card, head: str, reason: str) -> None:
+        if card.header is None or owner_hold(card.header, head) == reason:
+            return
+        with Loop(self.home, caller.name).locked():
+            fresh = kanban.find_card(card.key or "")
+            if fresh is not None and fresh.header is not None:
+                kanban.edit_body(fresh.id, with_owner_hold(fresh.header, head, reason))
+
     def land_stopped(self, caller: Bot, kanban: Kanban, pull: dict, card: Card, stop: LandingStop, dry_run: bool, started: int, memo: dict[str, str | None], out: dict) -> int:
         number, verdict = stop.pr, stop.decision.verdict
         row = {"pr": number, "unit": card.slug, "head": stop.head[:12]}
         if isinstance(verdict, LandingHold):
-            out["holds"].append({**row, "reason": verdict.reason, "owner": verdict.owner})
-            if verdict.owner:
+            branch = str((pull.get("head") or {}).get("ref") or "")
+            to_mac = verdict.unverified and self.mac_can_take(caller, card)
+            out["holds"].append({**row, "reason": verdict.reason, "owner": verdict.owner and not to_mac})
+            if not dry_run:
+                self.record_owner_hold(caller, kanban, card, stop.head, verdict.reason if verdict.owner and not to_mac else "")
+            if to_mac:
+                out["lines"].append({"key": f"{number}:{stop.head}:mac", "line": mac_takeover_line(caller.name, card, number, branch if BRANCH.match(branch) else "as GitHub names it")})
+            elif verdict.owner:
                 out["lines"].append({"key": f"{number}:{stop.head}:owner", "line": (
-                    f"faker-kit loop land: #{number} (unit {card.slug}) cannot merge by itself: {verdict.reason}; ask the owner whether to merge it with --owner-approved "
-                    f"or what the session must change: {pull.get('html_url')}")})
+                    f"faker-kit loop land: #{number} (unit {card.slug}) cannot merge by itself: {verdict.reason}. The kit has the chief ask the owner whether to merge it or what to change, "
+                    f"so do not ask too; act on the owner's answer when it comes: {pull.get('html_url')}")})
             return 0
         if not isinstance(verdict, Verify):
             return 0

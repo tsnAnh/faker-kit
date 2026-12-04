@@ -161,9 +161,13 @@ def owner_story_scenario(run: Run, check_run: Callable[..., dict]) -> None:
     red_told = [f"{PROJECT}#72|red|1", f"{PROJECT}#72|msg|1"]
     run.step("loop story: after a red was told a green head on the same pull request is told once, and a red that turned green before the chief spoke says nothing at all",
              alone(row_of(72, ci="green"), told=red_told).get(72, {}).get("events") == ["green"] and alone(row_of(72, ci="green")) == {}, "")
-    run.step("loop story: a green head that only the owner can merge is told once even when no red was told; a draft or a head with a check still running never is",
-             alone(row_of(73, owner_only=True)).get(73, {}).get("events") == ["green"] and alone(row_of(73, owner_only=True, draft=True)) == {}
-             and alone(row_of(73, owner_only=True, ci="other")) == {}, "")
+    board.edit_card(key("green-owner"), body=board.body(key("green-owner")).replace("Kind: unit", f"Kind: unit\nOwner-hold: {sha(73)} it is over 1500 lines", 1))
+    held = {row["pr"]: row for row in news().get("story", [])}
+    asked = alone(held[73]).get(73, {})
+    run.step("loop story: a green head whose card says the kit cannot merge it asks the owner once for each reason; a draft or a head with a check still running never does",
+             asked.get("events") == ["owner-decides"] and asked["owner_reason"] == "it is over 1500 lines" and alone(held[73], told=asked["keys"]) == {}
+             and alone({**held[73], "owner_reason": "another"}, told=asked["keys"]).get(73, {}).get("events") == ["owner-decides"]
+             and alone(row_of(73, owner_reason="x", draft=True)) == {} and alone(row_of(73, owner_reason="x", ci="other")) == {}, json.dumps(asked)[:300])
     second = alone(row_of(72, ci="red"), told=[*red_told, f"{PROJECT}#72|green|1", f"{PROJECT}#72|msg|2"])
     run.step("loop story: a pull request that turns red again after a green starts a new phase and is told again, and a push to the same red phase is not", second.get(72, {}).get("events") == ["red"]
              and f"{PROJECT}#72|red|2" in second[72]["keys"] and alone(row_of(72, ci="red"), told=red_told) == {}, json.dumps(second)[:300])
