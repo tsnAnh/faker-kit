@@ -2232,11 +2232,11 @@ class Kit:
                 return
         out["steered"].append({**row, "session": session})
 
-    def mac_can_take(self, card: Card, repo: str) -> bool:
+    def mac_can_take(self, caller: Bot, card: Card) -> bool:
         if card.header is None or card.header.fields.get(BACKEND_FIELD) == T3CODE_BACKEND or card.slug.endswith(red.REPLACEMENT_SUFFIX):
             return False
         try:
-            held_t3code(None, repo, self.policy().t3code_projects)
+            self.dispatch(caller.name, str(caller.repo), T3CODE_BACKEND)
         except Refused:
             return False
         return True
@@ -2254,7 +2254,7 @@ class Kit:
         row = {"pr": number, "unit": card.slug, "head": stop.head[:12]}
         if isinstance(verdict, LandingHold):
             branch = str((pull.get("head") or {}).get("ref") or "")
-            to_mac = verdict.unverified and self.mac_can_take(card, str(caller.repo))
+            to_mac = verdict.unverified and self.mac_can_take(caller, card)
             out["holds"].append({**row, "reason": verdict.reason, "owner": verdict.owner and not to_mac})
             if not dry_run:
                 self.record_owner_hold(caller, kanban, card, stop.head, verdict.reason if verdict.owner and not to_mac else "")
