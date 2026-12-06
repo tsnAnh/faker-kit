@@ -313,6 +313,35 @@ step("check-commit-messages.mjs passes a clean message and fails a Claude Code f
   };
 });
 
+step("check-commit-messages.mjs fails a message that names an AI model identifier and passes ordinary words that resemble one", () => {
+  const repo = tmp("repo");
+  git(repo, "init", "-q");
+  git(repo, "commit", "-q", "--allow-empty", "-m", "base");
+  const base = git(repo, "rev-parse", "HEAD").stdout.trim();
+  const named = ["claude-sonnet-5-5", "claude-opus-4", "gpt-5", "GPT-4o", "Sonnet 5.5", "Opus 4.1", "Haiku 4.5", "gemini-2.5-pro"];
+  const ordinary = [
+    "fix(hermes): retry the gh api read",
+    "chore: bump the claude plugin cache",
+    "docs: describe the opus magnum release",
+    "feat: haiku-style status lines",
+  ];
+  const check = (body) => {
+    const file = path.join(tmp("message"), "message.txt");
+    write(file, `${body}\n`);
+    git(repo, "commit", "-q", "--allow-empty", "-F", file);
+    const done = run("node", [path.join(KIT, "scripts", "check-commit-messages.mjs"), "--base", base], { cwd: repo });
+    git(repo, "reset", "-q", "--hard", base);
+    return { status: done.status, stderr: done.stderr.trim().replace(/^[0-9a-f]{12}/gm, "<sha>").split("\n") };
+  };
+  const failing = Object.fromEntries(named.map((name) => [name, check(`fix: handle empty input\n\n${name}`)]));
+  const passing = Object.fromEntries(ordinary.map((subject) => [subject, check(subject)]));
+  return {
+    ok: named.every((name) => failing[name].status === 1 && failing[name].stderr.some((line) => line === `<sha> has an AI model identifier: ${name}`))
+      && ordinary.every((subject) => passing[subject].status === 0 && passing[subject].stderr.join("") === ""),
+    observed: { failing, passing },
+  };
+});
+
 function adapter(pluginRoot, event, input, project, data, env = {}) {
   const done = run("node", [path.join(pluginRoot, "agent-hooks", "hook-adapter.mjs"), event], {
     input: JSON.stringify(input),
