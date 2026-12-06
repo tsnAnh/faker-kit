@@ -460,6 +460,25 @@ def landing_scenario(run: Run, machine_yaml: str, check_run: Callable[..., dict]
              and "hermes/plugin/faker_kit_guard/policy.py" in refused_guard[2] and ".github/actions/setup/action.yml" in refused_other[2],
              " | ".join(r[2].strip()[:160] for r in (refused_workflow_dispatch, refused_guard, refused_other)))
     run.update_gh(lambda gh: [p.update(state="closed") for p in gh["pulls"] if p["state"] == "open"])
+    doc_ok = {
+        70: ("docs/how-to/merge-a-pull-request.md",), 71: ("docs/reference/landing-rules.md",), 72: ("docs/guard/overview.md",),
+        73: ("docs/Merge-Notes.MD",),
+    }
+    doc_held = {
+        74: ("docs/auth/overview.md",), 75: ("docs/security.md",), 76: ("docs/migrations/plan.md",),
+        77: ("scripts/merge_helper.py",), 78: ("hermes/lib/guard.py",), 79: ("docs/landing.py",), 80: ("notes/merge-a-pull-request.md",),
+    }
+    for number, names in {**doc_ok, **doc_held}.items():
+        pr(number, f"doc-{number}", files=rows_of(2, names), changed=2)
+    pr(81, "doc-rename-out", files=[{"filename": "docs/how-to/plain.md", "previous_filename": "src/guard/policy.py", "status": "renamed", "patch": PATCH, "changes": 2}], changed=1)
+    pr(82, "doc-rename-in", files=[{"filename": "src/merge_plain.py", "previous_filename": "docs/how-to/merge-a-pull-request.md", "status": "renamed", "patch": PATCH, "changes": 2}], changed=1)
+    doc_refused = {number: project("merge", "--pr", str(number)) for number in (*doc_held, 81, 82)}
+    doc_landed = {number: project("merge", "--pr", str(number)) for number in doc_ok}
+    run.step("landing: a docs Markdown page is never sensitive for a merge, landing or guard name alone; other patterns, other files and renames still need a check",
+             all(r[0] == 0 and n in merged() for n, r in doc_landed.items())
+             and all(r[0] != 0 and n not in merged() and "needs an independent check" in r[2] for n, r in doc_refused.items()),
+             " | ".join(f"{n}: {r[0]} {r[2].strip()[:90]}" for n, r in doc_refused.items() if r[0] == 0 or n in merged() or "needs an independent check" not in r[2]))
+    run.update_gh(lambda gh: [p.update(state="closed") for p in gh["pulls"] if p["state"] == "open"])
     pr(40, "bulk-big", additions=500)
     pr(41, "bulk-simple")
     plain_simple = project("merge", "--pr", "41")
