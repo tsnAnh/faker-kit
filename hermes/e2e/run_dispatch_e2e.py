@@ -2961,6 +2961,13 @@ def install_scenario(run: Run, work: Path) -> None:
     run.step("chief config: an install over the chief's older SOUL.md replaces it with the rendered one and keeps the old file as SOUL.md.bak",
              older.returncode == 0 and older_chief != rendered_chief and (chief_home / "SOUL.md").read_text() == rendered_chief and (chief_home / "SOUL.md.bak").read_text() == older_chief,
              (older.stdout + older.stderr).strip()[-300:])
+    playbook_text = {n: (HERMES / "skills" / n / "SKILL.md").read_text() for n in playbook_skills}
+    run.step("chief config: the playbook text agrees with the invariants: pull requests open ready, no bot re-runs a workflow, the cleanup job says weekly",
+             "never draft" in playbook_text["engineering-lead-decompose"] and "never draft" in playbook_text["engineering-lead-pr-attribution"]
+             and not re.search(r"(?i)open (a |it )?(draft|as draft)|as draft unless", "".join(playbook_text.values()) + rendered_chief)
+             and "Never re-run, cancel or start a workflow run" in playbook_text["engineering-lead-chase"] and "mark ready (undraft)" not in playbook_text["engineering-lead-chase"]
+             and "once a week" in cleanup["prompt"] and "once a day" not in cleanup["prompt"] and cleanup["schedule"] == "30 8 * * 1",
+             "decompose, pr-attribution, chase, kanban cleanup")
     shipped = [HERMES / "profiles" / "chief" / "SOUL.md", HERMES / "cron" / "chief-jobs.md", *(HERMES / "skills" / n / "SKILL.md" for n in playbook_skills)]
     run.step("chief config lint: the files the chief's live config became hold no secret-shaped string, no owner name and no reference to the snapshot folder",
              not [f.name for f in shipped if faker_kit.SECRET_SHAPES.search(f.read_text()) or re.search(r"\bBen\b", f.read_text()) or ".faker-kit-refs" in f.read_text()],

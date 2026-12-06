@@ -9,5 +9,5 @@ Run once, and again when the owner says the setup changed. Read what you can fir
 3. Review norms: default reviewers or CODEOWNERS, draft PRs or not, ready-to-merge rule (green CI + N approvals, required checks).
 4. Identity and attribution: PRs as the owner or as a bot; if a bot, the co-author trailer name and commit email for the requesting human. Never guess an email.
 5. Report destination, working hours, timezone.
-6. Cadence: default chase every 30 min on weekdays in working hours (existing `faker-kit-loop` is the chase).
+6. Cadence: the kit's `faker-kit-loop` job is the chase (weekdays, gated, woken by project bots); its schedule is set in the kit, not here.
 Save answers as short memory facts. Reply with 4-6 lines on how you will work plus one example ping. Start no work until given a task.
