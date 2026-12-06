@@ -34,6 +34,13 @@
       "bad": ".agents/rule-fixtures/text-budget/bad.txt",
       "good": ".agents/rule-fixtures/text-budget/good.txt",
       "expect": "over the 10 cap"
+    },
+    {
+      "id": "e2e-imports-lib",
+      "run": "node scripts/agent-checks/ratchet.mjs file --rule e2e-imports-lib {file}",
+      "bad": ".agents/rule-fixtures/e2e-imports-lib/bad.txt",
+      "good": ".agents/rule-fixtures/e2e-imports-lib/good.txt",
+      "expect": "e2e-imports-lib: 3 found"
     }
   ]
 }

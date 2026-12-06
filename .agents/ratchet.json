@@ -61,6 +61,14 @@
         "hermes/bin/*.py"
       ],
       "message": "Take `now` as a parameter so e2e controls it; never read the clock inside a decision. The existing calls are the baseline and only go down."
+    },
+    {
+      "id": "e2e-imports-lib",
+      "pattern": "from faker_kit\\w* import|import faker_kit\\w*|import_module\\([\"']faker_kit\\w*[\"']\\)",
+      "files": [
+        "hermes/e2e/*.py"
+      ],
+      "message": "An e2e step drives the real entry point (the `faker-kit` command, a hook, a script, the guard plugin) and asserts on what it prints or writes; it never imports the module under test and calls it. The existing imports are the baseline and only go down."
     }
   ]
 }

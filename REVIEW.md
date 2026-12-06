@@ -13,7 +13,7 @@ Mark these `[blocking]`. Each one names what to do instead.
 5. **The guard or a boundary gets weaker.** A change to `hermes/plugin/faker_kit_guard` that allows more, a new tool in a role's allowlist, or a new inbound endpoint without signature verification. Ask why, and for a guard e2e step that the old refusal still holds.
 6. **A second way to do something.** A new pattern for a concern a ratchet rule already guards (Kanban only through `faker_kit_kanban.py`, GitHub reads through `Gh`, time through a `now` parameter, one cloud start through `Cloud.start`). Ask for the paved path.
 7. **A workaround instead of a fix.** A retry, sleep, broad `except`, or special case that hides a failure whose cause is not understood. Ask for the root cause.
-8. **E2E steps that prove nothing, or a unit test.** A step that would still pass if the code under test returned a default, or that imports internals and asserts on them instead of driving the real entry point. The `test-audit` skill's authoring gate is the standard for steps.
+8. **E2E steps that prove nothing, or a unit test.** A step that would still pass if the code under test returned a default. (The `e2e-imports-lib` ratchet rule already catches a new step that imports the module under test instead of driving the real entry point.) The `test-audit` skill's authoring gate is the standard for steps.
 9. **A rule that should be a check.** The same review comment has appeared before. Ask for a lint rule, type, or e2e step through `/correct` instead of repeating it.
 
 ## Nits

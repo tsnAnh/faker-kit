@@ -18,5 +18,23 @@
     "perFile": {
       "hermes/lib/faker_kit_metrics_dump.py": 1
     }
+  },
+  "e2e-imports-lib": {
+    "total": 34,
+    "perFile": {
+      "hermes/e2e/canary_scenario.py": 2,
+      "hermes/e2e/card_prefix_scenario.py": 1,
+      "hermes/e2e/cards_follow_sessions_scenario.py": 1,
+      "hermes/e2e/landing_scenario.py": 3,
+      "hermes/e2e/loop_budget_scenario.py": 3,
+      "hermes/e2e/prompt_size_scenario.py": 2,
+      "hermes/e2e/requirements_packet_scenario.py": 1,
+      "hermes/e2e/run_dispatch_e2e.py": 7,
+      "hermes/e2e/session_reports_scenario.py": 3,
+      "hermes/e2e/session_route_scenario.py": 3,
+      "hermes/e2e/summary_items_scenario.py": 2,
+      "hermes/e2e/webhook_heal_scenario.py": 4,
+      "hermes/e2e/webhook_hot_load_scenario.py": 2
+    }
   }
 }
