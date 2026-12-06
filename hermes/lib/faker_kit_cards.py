@@ -5,7 +5,7 @@ import json
 import os
 import re
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from faker_kit_attempts import MergedCheck, predecessors
@@ -574,9 +574,48 @@ class Merged:
     merge_commit: str
 
 
-def completion_evidence(card: Card, outcome: str, merged: Merged, stages: dict[str, str] | None = None) -> list[tuple[str, dict[str, object]]]:
+RepoIds = Callable[[str], int | None]
+PULL_REPO = re.compile(r"\Ahttps://github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)/pull/[1-9][0-9]{0,8}\Z", re.I)
+
+
+def same_repository(first: str, second: str, repo_ids: RepoIds | None) -> bool:
+    if first.lower() == second.lower():
+        return True
+    if repo_ids is None:
+        return False
+    one, two = repo_ids(first), repo_ids(second)
+    return one is not None and one == two
+
+
+def contract_of(kanban: Kanban, card_id: str) -> tuple[str | None, str | None]:
+    task = kanban.shown(card_id).get("task")
+    raw = task.get("outcome_contract") if isinstance(task, dict) else None
+    try:
+        contract = json.loads(raw) if isinstance(raw, str) else raw
+    except ValueError:
+        return None, None
+    if not isinstance(contract, dict):
+        return None, None
+    kind, repo = contract.get("kind"), contract.get("repo")
+    return (kind if isinstance(kind, str) else None), (repo if isinstance(repo, str) else None)
+
+
+def in_contract_repo(kanban: Kanban, card: Card, merged: Merged, repo_ids: RepoIds | None) -> tuple[Merged, str | None]:
+    _, wanted = contract_of(kanban, card.id)
+    pull = PULL_REPO.match(merged.url)
+    if not wanted or not pull or pull.group(1).lower() == wanted.lower() or repo_ids is None:
+        return merged, None
+    if same_repository(pull.group(1), wanted, repo_ids):
+        return replace(merged, url=f"https://github.com/{wanted}/pull/{merged.pr}"), None
+    one, two = repo_ids(pull.group(1)), repo_ids(wanted)
+    if one is None or two is None:
+        return merged, None
+    return merged, f"pull request #{merged.pr} is in {pull.group(1)}, which is not the repository {wanted} that the card's contract names (different GitHub repository ids)"
+
+
+def completion_evidence(card: Card, outcome: str, merged: Merged | None, stages: dict[str, str] | None = None, contract: str | None = None) -> list[tuple[str, dict[str, object]]]:
     wanted: list[tuple[str, dict[str, object]]] = []
-    if outcome == DEFAULT_OUTCOME:
+    if merged is not None and ((contract == "merged_pr") if contract else outcome == DEFAULT_OUTCOME):
         wanted = [("pr_published", {"pr_url": merged.url, "head_sha": merged.head}),
                   ("pr_merged", {"pr_url": merged.url, "head_sha": merged.head, "merge_commit": merged.merge_commit})]
     held = stages if stages is not None else dict(line.partition("=")[::2] for line in (card.header.lines("Stage") if card.header else []))
@@ -609,17 +648,22 @@ def waiting_reason(result: dict) -> str:
     return scrub(said)[:MAX_WAITING]
 
 
-def complete_card(kanban: Kanban, card: Card, outcome: str, merged: Merged, stages: dict[str, str] | None = None) -> dict:
+def complete_card(kanban: Kanban, card: Card, outcome: str, merged: Merged | None, stages: dict[str, str] | None = None, repo_ids: RepoIds | None = None) -> dict:
     run_id: int | None = None
     try:
+        if merged is not None:
+            merged, other_repo = in_contract_repo(kanban, card, merged, repo_ids)
+            if other_repo:
+                return {"id": card.id, "completion": "refused", "classification": "mismatch", "detail": other_repo}
+        contract = contract_of(kanban, card.id)[0]
         run_id = kanban.open_run(card.id)
         if run_id is None:
             if card.status == "scheduled":
                 kanban.unblock(card.id)
             run_id = kanban.claim(card.id)
-        for kind, payload in completion_evidence(card, outcome, merged, stages):
+        for kind, payload in completion_evidence(card, outcome, merged, stages, contract):
             kanban.evidence_add(card.id, run_id, kind, payload)
-        kanban.complete(card.id, run_id, merged.url, f"Merged pull request #{merged.pr}")
+        kanban.complete(card.id, run_id, merged.url if merged else "", f"Merged pull request #{merged.pr}" if merged else f"The {outcome} evidence is recorded on the card")
     except AlreadyDone:
         return {"id": card.id, "completion": "done"}
     except KanbanError as err:

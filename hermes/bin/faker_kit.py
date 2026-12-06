@@ -501,6 +501,7 @@ class Kit:
         self.gateway_spawn: Callable[[str, int], None] = self.spawn_gateway_worker
         self.process_rows: Callable[[], str] = process_listing
         self.kanbans: dict[str, Kanban] = {}
+        self.repo_ids: dict[str, int] = {}
         self.pass_pulls: dict[tuple[str, str], list[dict]] = {}
         self.run, self.now, self.fetch_api, self.fetch_url, self.sleep, self.post = run, now, fetch_api, fetch_url, sleep, post
         self.tool, self.refresher = tool, refresher
@@ -1660,7 +1661,7 @@ class Kit:
         if not seen.merged or not SHA.match(seen.merge_commit) or not SHA.match(seen.head):
             return {**unknown, "detail": f"GitHub does not report the merge commit of #{pr} yet; faker-kit loop reconcile completes the card"}
         merged = Merged(pr, seen.url, seen.head, seen.merge_commit)
-        result = Refusals(self.home, bot.name).attempt(card.id, pr, seen.head, self.now(), lambda: complete_card(kanban, card, outcome, merged))
+        result = Refusals(self.home, bot.name).attempt(card.id, pr, seen.head, self.now(), lambda: complete_card(kanban, card, outcome, merged, repo_ids=self.repo_id))
         if result.get("completion") == "done":
             return result
         try:
@@ -2409,9 +2410,9 @@ class Kit:
             cards = kanban.cards(True)
         claims_waiting = any(claimable(c, str(caller.project), caller.name, open_units) or extendable(c, str(caller.project), caller.name) for c in cards)
         discover = self.discoverer(caller, cards)
-        source = (CardPass(kanban, cards, "part", repos, budget, checkpoint, discover=discover) if is_chief
-                  else CardPass(kanban, cards, "unit", repos, budget.share(CLAIMS_SHARE) if claims_waiting else budget, checkpoint, str(caller.project), caller.name, discover))
-        settler = CardSettler(kanban, CardLoop(kanban, self.home, caller.name, repos), cards, self.now()) if writes else None
+        source = (CardPass(kanban, cards, "part", repos, budget, checkpoint, discover=discover, repo_ids=self.repo_id) if is_chief
+                  else CardPass(kanban, cards, "unit", repos, budget.share(CLAIMS_SHARE) if claims_waiting else budget, checkpoint, str(caller.project), caller.name, discover, self.repo_id))
+        settler = CardSettler(kanban, CardLoop(kanban, self.home, caller.name, repos), cards, self.now(), self.repo_id) if writes else None
         found = reconcile(source.items(), read, settler, source.done)
         found.reach = source.reach
         out = render(found, "apply" if writes else "report")
@@ -2595,12 +2596,12 @@ class Kit:
             repos = self.role_repos(caller)
             cards = kanban.cards(True)
             now = self.now()
-            item = card_item(kanban, cards, {c.key: c for c in cards if c.key}, card, "unit", repos, self.discoverer(caller, cards))
+            item = card_item(kanban, cards, {c.key: c for c in cards if c.key}, card, "unit", repos, self.discoverer(caller, cards), self.repo_id)
             if item is None:
                 reason = NEEDS_VERDICT if state == "completed" else NEEDS_DECISION.format(state=state)
                 return {**out, "result": "needs_verdict" if state == "completed" else state, "reason": reason, **park(kanban, card, reason),
                         "tell": f"{caller.name}: unit {unit} has no pull request and its thread {state}; decide whether to relaunch or close it, then run faker-kit loop close {unit}"}
-            found = reconcile([item], self.pull_reader(caller), CardSettler(kanban, CardLoop(kanban, self.home, caller.name, repos), cards, now))
+            found = reconcile([item], self.pull_reader(caller), CardSettler(kanban, CardLoop(kanban, self.home, caller.name, repos), cards, now, self.repo_id))
             rendered = render(found, "apply")
             settled = bool(found.merged)
             parked: dict = {}
@@ -2757,8 +2758,8 @@ class Kit:
         kanban = self.kanban(caller)
         cards = kanban.cards(True)
         owned = {(project, unit): {p.number for p in pulls if p.unit == unit}}
-        item = card_item(kanban, cards, {c.key: c for c in cards if c.key}, card, "unit", repos, lambda: owned)
-        found = reconcile([item], self.pull_reader(caller), CardSettler(kanban, CardLoop(kanban, self.home, caller.name, repos), cards, self.now())) if item is not None else None
+        item = card_item(kanban, cards, {c.key: c for c in cards if c.key}, card, "unit", repos, lambda: owned, self.repo_id)
+        found = reconcile([item], self.pull_reader(caller), CardSettler(kanban, CardLoop(kanban, self.home, caller.name, repos), cards, self.now(), self.repo_id)) if item is not None else None
         settled = found is not None and bool(found.merged)
         entries = {k: v for k, v in render(found, "apply")["entries"].items() if v} if found is not None else {}
         answer = said if settled else said.replace("the card is settled", "the card could not be settled yet, loop reconcile retries it")
@@ -3462,6 +3463,14 @@ class Kit:
         if isinstance(repo_id, bool) or not isinstance(repo_id, int) or not isinstance(full_name, str) or not REPO.match(full_name):
             raise Refused(f"GitHub gave no repository id for {name}; check OWNER/REPO is spelled as on GitHub, then run the command again")
         return repo_id, full_name
+
+    def repo_id(self, name: str) -> int | None:
+        if name.lower() not in self.repo_ids:
+            try:
+                self.repo_ids[name.lower()] = self.resolve_repo(name)[0]
+            except Refused:
+                return None
+        return self.repo_ids[name.lower()]
 
     def follow_rename(self, repo: str, bot: str, project: str) -> tuple[str, dict | None]:
         current = self.bots_file()["bots"].get(bot)

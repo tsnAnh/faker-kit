@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from faker_kit_cards import CardLoop, Merged, bound_pr_url, complete_card, completion_pending, let_go, park_card, part_entry, part_key, waiting_reason
+from faker_kit_cards import PULL_REPO, CardLoop, Merged, RepoIds, bound_pr_url, complete_card, completion_pending, let_go, park_card, part_entry, part_key, same_repository, waiting_reason
 from faker_kit_gh import Refused, scrub
 from faker_kit_items import blocking
 from faker_kit_kanban import Card, Kanban, KanbanError
@@ -123,6 +124,9 @@ def settle_item(found: Findings, cache: dict[tuple[str, int], Seen | Unreadable]
     if item.problem or item.repo is None:
         found.unreadable.append({"id": item.ident, "reason": item.problem or f"project {item.project} is no longer on this machine"})
         return
+    if not item.prs and isinstance(settle, CardSettler) and settle.stage_ready(item):
+        report_settled(found, item, *settle.complete_stage(item))
+        return
     if item.units and not item.prs:
         report_without_pr(found, item, settle)
         return
@@ -195,7 +199,10 @@ def land(found: Findings, item: Tracked, last: Seen, settle: Settler | None) -> 
     if settle is None:
         found.merged.append(item.ident)
         return
-    status, detail = settle.merge(item, last)
+    report_settled(found, item, *settle.merge(item, last))
+
+
+def report_settled(found: Findings, item: Tracked, status: str, detail: dict[str, object]) -> None:
     if status == "done":
         found.merged.append(item.ident)
     elif status == "waiting":
@@ -252,20 +259,22 @@ def tsv_items(rows: list[list[str]] | None, parts: list[dict], project: str, rep
     return items
 
 
-def card_prs(kanban: Kanban, card: Card, repo: str | None) -> tuple[tuple[int, ...], str | None]:
+def card_prs(kanban: Kanban, card: Card, repo: str | None, repo_ids: RepoIds | None = None) -> tuple[tuple[int, ...], str | None]:
     fields = card.header.fields if card.header else {}
-    bound, problem = evidence_numbers(kanban, card, repo)
+    bound, problem = evidence_numbers(kanban, card, repo, repo_ids)
     header_prs = [int(p) for p in fields.get("PRs", "").split(",") if p.isdigit()]
     return tuple(sorted(set(bound or header_prs))), problem
 
 
-def evidence_numbers(kanban: Kanban, card: Card, repo: str | None) -> tuple[list[int], str | None]:
+def evidence_numbers(kanban: Kanban, card: Card, repo: str | None, repo_ids: RepoIds | None = None) -> tuple[list[int], str | None]:
     rows = kanban.evidence_list(card.id)
     bound = bound_pr_url(rows)
     if bound is None:
         return [], None
-    found = re.fullmatch(rf"https://github\.com/{re.escape(repo or '')}/pull/([1-9][0-9]{{0,8}})", bound, re.I)
-    return ([int(found.group(1))] if found else []), (None if found else f"card {card.id} is bound to a pull request outside {repo}")
+    named = PULL_REPO.match(bound)
+    found = re.search(r"/pull/([1-9][0-9]{0,8})\Z", bound)
+    inside = bool(named and found and repo and same_repository(named.group(1), repo, repo_ids))
+    return ([int(found.group(1))] if inside and found else []), (None if inside else f"card {card.id} is bound to a pull request outside {repo}")
 
 
 def part_units(kanban: Kanban, part: Card, cards: list[Card], part_id: int) -> tuple[Card, ...]:
@@ -283,10 +292,10 @@ def found_prs(card: Card, discover: Discover | None) -> tuple[int, ...]:
     return tuple(sorted(discover().get((fields.get("Project", ""), card.slug), ())))
 
 
-def units_prs(kanban: Kanban, units: tuple[Card, ...], repo: str | None, discover: Discover | None = None) -> tuple[tuple[int, ...], str | None]:
+def units_prs(kanban: Kanban, units: tuple[Card, ...], repo: str | None, discover: Discover | None = None, repo_ids: RepoIds | None = None) -> tuple[tuple[int, ...], str | None]:
     found: set[int] = set()
     for unit in units:
-        prs, problem = card_prs(kanban, unit, repo)
+        prs, problem = card_prs(kanban, unit, repo, repo_ids)
         if problem:
             return (), problem
         found.update(prs or found_prs(unit, discover))
@@ -304,6 +313,16 @@ def serving_stages(by_key: dict[str, Card], fields: dict[str, str]) -> dict[str,
         return {}
 
 
+def recorded_stage(outcome: str, held: dict[str, str]) -> bool:
+    return outcome != DEFAULT_OUTCOME and outcome in held
+
+
+def own_stages(kind: str, card: Card, stages: dict[str, str]) -> dict[str, str]:
+    if kind == "part" or card.header is None:
+        return stages
+    return dict(line.partition("=")[::2] for line in card.header.lines("Stage"))
+
+
 def candidate_cards(cards: list[Card], kind: str, project: str | None = None, owner: str | None = None) -> list[Card]:
     found: list[Card] = []
     for card in cards:
@@ -315,31 +334,33 @@ def candidate_cards(cards: list[Card], kind: str, project: str | None = None, ow
     return found
 
 
-def card_item(kanban: Kanban, cards: list[Card], by_key: dict[str, Card], card: Card, kind: str, repos: dict[str, str], discover: Discover | None = None) -> Tracked | None:
+def card_item(kanban: Kanban, cards: list[Card], by_key: dict[str, Card], card: Card, kind: str, repos: dict[str, str], discover: Discover | None = None,
+              repo_ids: RepoIds | None = None) -> Tracked | None:
     fields = card.header.fields if card.header else {}
     repo = repos.get(fields.get("Project", ""))
     units: tuple[Card, ...] = ()
     if kind == "part":
         entry = part_entry(card)
         ident, outcome, stages = str(entry["id"]), entry["outcome"], dict(entry["stages"])
-        bound, problem = evidence_numbers(kanban, card, repo)
+        bound, problem = evidence_numbers(kanban, card, repo, repo_ids)
         prs = tuple(sorted(set(bound or entry["prs"])))
         if not prs and not problem:
             units = part_units(kanban, card, cards, entry["id"])
-            prs, problem = units_prs(kanban, units, repo, discover)
+            prs, problem = units_prs(kanban, units, repo, discover, repo_ids)
     else:
         ident, outcome = card.slug, fields.get("Outcome", DEFAULT_OUTCOME)
         stages = {**serving_stages(by_key, fields), **dict(line.partition("=")[::2] for line in card.header.lines("Stage"))} if card.header else {}
-        prs, problem = card_prs(kanban, card, repo)
+        prs, problem = card_prs(kanban, card, repo, repo_ids)
         if not prs and not problem:
             prs = found_prs(card, discover)
-    return Tracked(ident, kind, fields.get("Project", ""), repo, prs, outcome, stages, card, problem, units) if prs or problem or units else None
+    ready = prs or problem or units or recorded_stage(outcome, own_stages(kind, card, stages))
+    return Tracked(ident, kind, fields.get("Project", ""), repo, prs, outcome, stages, card, problem, units) if ready else None
 
 
 class CardPass:
     def __init__(self, kanban: Kanban, cards: list[Card], kind: str, repos: dict[str, str], budget: Budget, checkpoint: Checkpoint,
-                 project: str | None = None, owner: str | None = None, discover: Discover | None = None) -> None:
-        self.kanban, self.cards, self.kind, self.repos, self.budget, self.checkpoint, self.discover = kanban, cards, kind, repos, budget, checkpoint, discover
+                 project: str | None = None, owner: str | None = None, discover: Discover | None = None, repo_ids: RepoIds | None = None) -> None:
+        self.kanban, self.cards, self.kind, self.repos, self.budget, self.checkpoint, self.discover, self.repo_ids = kanban, cards, kind, repos, budget, checkpoint, discover, repo_ids
         self.by_key = {c.key: c for c in cards if c.key}
         self.todo = checkpoint.order(candidate_cards(cards, kind, project, owner))
         shipped = discover() if kind == "unit" and discover is not None else {}
@@ -354,7 +375,7 @@ class CardPass:
                 self.reach.unreached = tuple(c.id for c in self.todo[index:])
                 return
             try:
-                item = card_item(self.kanban, self.cards, self.by_key, card, self.kind, self.repos, self.discover)
+                item = card_item(self.kanban, self.cards, self.by_key, card, self.kind, self.repos, self.discover, self.repo_ids)
             except KanbanError as err:
                 self.reach.unread[card.id] = scrub(str(err))[:160]
                 self.checkpoint.mark(card)
@@ -371,8 +392,8 @@ class CardPass:
 
 
 class CardSettler(Settler):
-    def __init__(self, kanban: Kanban, loop: CardLoop, cards: list[Card], now: float) -> None:
-        self.kanban, self.loop, self.now = kanban, loop, now
+    def __init__(self, kanban: Kanban, loop: CardLoop, cards: list[Card], now: float, repo_ids: RepoIds | None = None) -> None:
+        self.kanban, self.loop, self.now, self.repo_ids = kanban, loop, now, repo_ids
         self.refusals = Refusals(loop.home, loop.bot)
         self.cards = {c.id: c for c in cards}
 
@@ -411,7 +432,7 @@ class CardSettler(Settler):
             self.mark(item, card, "merged", last.number, said, merged_by=last.merged_by)
             return "pending", {"card": card.id, "head": last.head, "completion": "pending", "classification": "unknown", "detail": said, **self.park(card, said)}
         merged = Merged(last.number, last.url, last.head, last.merge_commit)
-        result = self.refusals.attempt(card.id, last.number, last.head, self.now, lambda: complete_card(self.kanban, card, item.outcome, merged, item.stages))
+        result = self.refusals.attempt(card.id, last.number, last.head, self.now, lambda: complete_card(self.kanban, card, item.outcome, merged, item.stages, self.repo_ids))
         done = result["completion"] == "done"
         waiting = None if done else waiting_reason(result)
         self.mark(item, card, "merged", last.number, waiting, merged_by=last.merged_by)
@@ -419,6 +440,26 @@ class CardSettler(Settler):
             return "done", {}
         parked = self.park(card, waiting or "") if result.get("held") else {}
         return "pending", {"card": result.get("id", card.id), "head": last.head, **{k: v for k, v in result.items() if k != "id"}, **parked, "completion": "pending"}
+
+    def stage_ready(self, item: Tracked) -> bool:
+        card = item.card
+        if card is None or card.status in ("done", "archived") or not recorded_stage(item.outcome, own_stages(item.kind, card, item.stages)):
+            return False
+        return not (self.open_units(item) if item.kind == "part" else self.open_items(item))
+
+    def complete_stage(self, item: Tracked) -> tuple[str, dict[str, object]]:
+        card = item.card
+        assert card is not None
+        held = own_stages(item.kind, card, item.stages)
+        said = hashlib.sha256(json.dumps(held, sort_keys=True).encode()).hexdigest()[:12]
+        result = self.refusals.attempt(card.id, 0, said, self.now, lambda: complete_card(self.kanban, card, item.outcome, None, held, self.repo_ids))
+        done = result["completion"] == "done"
+        waiting = None if done else waiting_reason(result)
+        self.mark(item, card, "merged", None, waiting)
+        if done:
+            return "done", {}
+        parked = self.park(card, waiting or "") if result.get("held") else {}
+        return "pending", {"card": result.get("id", card.id), **{k: v for k, v in result.items() if k != "id"}, **parked, "completion": "pending"}
 
     def note_without_pr(self, item: Tracked, units: list[dict[str, str]]) -> bool:
         card = item.card
@@ -471,7 +512,7 @@ class CardSettler(Settler):
 
 def already_merged(card: Card, state: str, pr: int | None) -> bool:
     header = card.header
-    return state == "merged" and header is not None and header.fields.get("State") == "merged" and pr is not None and pr in recorded_prs(header.fields.get("PRs", ""))
+    return state == "merged" and header is not None and header.fields.get("State") == "merged" and (pr is None or pr in recorded_prs(header.fields.get("PRs", "")))
 
 
 def acceptance_moves(card: Card, extra: dict[str, str | None] | None) -> bool:
