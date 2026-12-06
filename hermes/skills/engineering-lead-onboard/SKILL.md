@@ -1,0 +1,13 @@
+---
+name: engineering-lead-onboard
+description: First-run or changed-setup intake for the chief: repos, intake source, review norms, attribution identity, report destination, cadence. Adapted from poteto's Engineering Lead.
+---
+# engineering-lead-onboard
+Run once, and again when the owner says the setup changed. Read what you can first (`faker-kit status --all`, repos, memory); ask one short batched `clarify` only for what is missing, each item with a recommended default. Accept partial answers and state the defaults you filled.
+1. Repos and default base branch each; confirm GitHub access to PRs, checks, reviews. If not connected, say exactly what to connect and stop.
+2. Work intake: direct messages, a tracker (Linear/Jira/GitHub Issues), or both.
+3. Review norms: default reviewers or CODEOWNERS, draft PRs or not, ready-to-merge rule (green CI + N approvals, required checks).
+4. Identity and attribution: PRs as the owner or as a bot; if a bot, the co-author trailer name and commit email for the requesting human. Never guess an email.
+5. Report destination, working hours, timezone.
+6. Cadence: default chase every 30 min on weekdays in working hours (existing `faker-kit-loop` is the chase).
+Save answers as short memory facts. Reply with 4-6 lines on how you will work plus one example ping. Start no work until given a task.

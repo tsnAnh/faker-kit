@@ -30,7 +30,8 @@ TOKEN_ENV = ("GH_TOKEN", "GITHUB_TOKEN")
 ROLE_SKILL_DIR = "kit-skills"
 KIT_SKILL_DIRS = ("skills", "external_dirs")
 KIT_SKILL_ENABLED = ("skills", "enabled")
-ROLE_SKILL = {"project": "dispatch", "bootstrap": "bootstrap", "chief": "chief"}
+CHIEF_PLAYBOOK_SKILLS = ("engineering-lead-onboard", "engineering-lead-decompose", "engineering-lead-chase", "engineering-lead-digest", "engineering-lead-pr-attribution")
+ROLE_SKILLS = {"project": ("dispatch",), "bootstrap": ("bootstrap",), "chief": ("chief", *CHIEF_PLAYBOOK_SKILLS)}
 LAUNCHING_ROLES = frozenset({"project"})
 CODING_RULE_ROLES = frozenset({"project", "chief"})
 HANDOFF_SECTION = re.compile(r"### Handing work to cloud sessions\n.*?\n\n(?=### )", re.S)
@@ -124,19 +125,20 @@ class Profiles:
             return
         target.symlink_to(self.pkg / "skills" / name)
 
-    def expose_skill(self, bot: str, home: Path, name: str) -> None:
+    def expose_skills(self, bot: str, home: Path, names: tuple[str, ...]) -> None:
         folder = home / ROLE_SKILL_DIR
         folder.mkdir(parents=True, exist_ok=True)
         for stale in folder.iterdir():
-            if stale.name != name and stale.is_symlink():
+            if stale.name not in names and stale.is_symlink():
                 stale.unlink()
-        target = folder / name
-        if target.is_symlink() and target.readlink() != self.pkg / "skills" / name:
-            target.unlink()
-        if target.exists() and not target.is_symlink():
-            sys.stderr.write(f"conflict: {target} is a real directory; left as is\n")
-        elif not target.is_symlink():
-            target.symlink_to(self.pkg / "skills" / name)
+        for name in names:
+            target = folder / name
+            if target.is_symlink() and target.readlink() != self.pkg / "skills" / name:
+                target.unlink()
+            if target.exists() and not target.is_symlink():
+                sys.stderr.write(f"conflict: {target} is a real directory; left as is\n")
+            elif not target.is_symlink():
+                target.symlink_to(self.pkg / "skills" / name)
         current = value_at(mapping(home / "config.yaml"), KIT_SKILL_DIRS)
         listed = [current] if isinstance(current, str) else current
         if listed is not None and not isinstance(listed, list):
@@ -144,11 +146,12 @@ class Profiles:
         if str(folder) not in (listed or []):
             config_set(self.root, bot, KIT_SKILL_DIRS, [*(listed or []), str(folder)])
         enabled = self.enabled_skills(bot, home / "config.yaml")
-        if name not in enabled:
+        missing = [name for name in names if name not in enabled]
+        if missing:
             try:
-                config_set(self.root, bot, KIT_SKILL_ENABLED, [*enabled, name])
+                config_set(self.root, bot, KIT_SKILL_ENABLED, [*enabled, *missing])
             except UnknownKey:
-                sys.stderr.write(f"notice: {bot}: this Hermes does not recognize skills.enabled, so it was not required; the skill is exposed through skills.external_dirs\n")
+                sys.stderr.write(f"notice: {bot}: this Hermes does not recognize skills.enabled, so it was not required; the skills are exposed through skills.external_dirs\n")
 
     def refresh(self, bot: str, role: str, model: str | None, claude_config_dir: str | None, provider: str | None = None) -> Path:
         home = self.ensure(bot)
@@ -166,8 +169,9 @@ class Profiles:
         plugin = home / "plugins" / PLUGIN
         shutil.rmtree(plugin, ignore_errors=True)
         shutil.copytree(self.pkg / "plugin" / PLUGIN, plugin, ignore=shutil.ignore_patterns("__pycache__"))
-        self.link_skill(home, ROLE_SKILL[role])
-        self.expose_skill(bot, home, ROLE_SKILL[role])
+        for name in ROLE_SKILLS[role]:
+            self.link_skill(home, name)
+        self.expose_skills(bot, home, ROLE_SKILLS[role])
         return home
 
     def write_soul(self, home: Path, role: str) -> None:
@@ -198,7 +202,7 @@ class Profiles:
         home = self.home(bot)
         apply_profile(self.root, bot, self.pkg / "profiles" / role / "config.yaml")
         self.write_soul(home, role)
-        self.expose_skill(bot, home, ROLE_SKILL[role])
+        self.expose_skills(bot, home, ROLE_SKILLS[role])
 
     def subscription_in_use(self, bot: str) -> bool:
         return value_at(mapping(self.home(bot) / "config.yaml"), ("model", "provider")) == SUBSCRIPTION_PROVIDER
