@@ -337,6 +337,29 @@ def landing_scenario(run: Run, machine_yaml: str, check_run: Callable[..., dict]
     run.step("landing: only an approval by someone other than the author and the kit, on this head or an older head with the same diff, lets a big or sensitive pull request merge",
              not wrong and sorted(set(merged()) & set(cases)) == [16, 18, 22], "; ".join(wrong) or json.dumps({n: o[2].strip()[16:90] for n, o in outcomes.items()}))
 
+    def renamed(old: str, new: str) -> list[dict]:
+        return [{"filename": new, "previous_filename": old, "status": "renamed", "patch": PATCH, "changes": 2}]
+
+    doc_cases = {
+        70: ("a docs page named like merge", rows_of(1, ("docs/how-to/merge-a-pull-request.md",)), True),
+        71: ("a docs page named like landing and guard in upper case", rows_of(1, ("docs/Landing-Guard.MD",)), True),
+        72: ("a docs page under an auth folder", rows_of(1, ("docs/auth/overview.md",)), False),
+        73: ("a docs security page", rows_of(1, ("docs/security.md",)), False),
+        74: ("a docs migrations page", rows_of(1, ("docs/migrations/plan.md",)), False),
+        75: ("a docs page renamed from an auth page", renamed("docs/auth/overview.md", "docs/how-to/merge.md"), False),
+        76: ("a docs page renamed from a Python file named like merge", renamed("src/merge.py", "docs/how-to/merging.md"), False),
+        77: ("a Python file named like merge", rows_of(1, ("src/merge_queue.py",)), False),
+        78: ("a Python file named like guard under docs", rows_of(1, ("docs/tools/guard.py",)), False),
+        79: ("a text file named like merge under docs", rows_of(1, ("docs/how-to/merge.txt",)), False),
+        80: ("a Markdown file named like merge outside docs", rows_of(1, ("notes/merge.md",)), False),
+    }
+    for number, (_, rows, _) in doc_cases.items():
+        pr(number, f"docs-{number}", files=rows, changed=len(rows))
+    doc_outcomes = {number: project("merge", "--pr", str(number)) for number in doc_cases}
+    doc_wrong = [f"{number} {label}: {doc_outcomes[number][2].strip()[:100]}" for number, (label, _, lands) in doc_cases.items() if (doc_outcomes[number][0] == 0) != lands]
+    run.step("landing: a Markdown page under docs/ is not sensitive only for being named like merge, landing or guard, and every other sensitive name, rename and file type still is",
+             not doc_wrong and sorted(set(merged()) & set(doc_cases)) == [70, 71], "; ".join(doc_wrong) or json.dumps({n: o[2].strip()[16:90] for n, o in doc_outcomes.items()}))
+
     run.update_gh(lambda gh: [p.update(state="closed") for p in gh["pulls"] if p["state"] == "open"])
     pr(23, "red-big", additions=500, green=False)
     pr(24, "pending-big", additions=500)

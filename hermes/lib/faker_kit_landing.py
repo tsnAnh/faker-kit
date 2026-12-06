@@ -111,8 +111,20 @@ def parse_verification(value: str) -> Verification:
     return Verification(state, head, int(count), moment, "" if session == "-" else session, nonce, "" if patch == "-" else patch)
 
 
+DOC_NAME_GLOBS = frozenset(("**/*guard*", "**/*merge*", "**/*landing*"))
+SENSITIVE_BESIDE_DOC_NAMES = (
+    *(re.compile(glob_regex(glob).pattern, re.IGNORECASE) for glob in SENSITIVE_GLOBS if glob not in DOC_NAME_GLOBS),
+    SENSITIVE[-1],
+)
+
+
+def is_doc_page(name: str) -> bool:
+    lowered = name.lower()
+    return lowered.startswith("docs/") and lowered.endswith(".md")
+
+
 def sensitive_paths(files: tuple[str, ...]) -> list[str]:
-    return sorted({name for name in files if any(rule.match(name) for rule in SENSITIVE)})
+    return sorted({name for name in files if any(rule.match(name) for rule in (SENSITIVE_BESIDE_DOC_NAMES if is_doc_page(name) else SENSITIVE))})
 
 
 def simple_problem(facts: Facts) -> str | None:
