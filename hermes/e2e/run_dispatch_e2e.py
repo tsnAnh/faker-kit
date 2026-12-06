@@ -2867,7 +2867,7 @@ def install_scenario(run: Run, work: Path) -> None:
     chief_jobs = {j["name"]: j for j in json.loads(chief_jobs_file.read_text())} if chief_jobs_file.exists() else {}
     chief_soul = (hermes / "profiles" / CHIEF / "SOUL.md").read_text()
     run.step("install.sh makes the chief an engineering lead that owns the loop: weekday loop and digest jobs, a briefs folder, and its role prompt",
-             sorted(chief_jobs) == ["faker-kit-digest", "faker-kit-loop", "faker-kit-webhooks"] and all(j["enabled"] for j in chief_jobs.values())
+             sorted(chief_jobs) == ["faker-kit-digest", "faker-kit-kanban-cleanup", "faker-kit-loop", "faker-kit-webhooks"] and all(j["enabled"] for j in chief_jobs.values())
              and all(j["skill"] == "chief" for n, j in chief_jobs.items() if n != "faker-kit-webhooks")
              and chief_jobs["faker-kit-loop"]["schedule"] == "0 13,18 * * 1-5" and chief_jobs["faker-kit-digest"]["schedule"] == "0 9 * * 1-5"
              and all(j["deliver"] == f"bot-chat:{CHIEF}" for j in chief_jobs.values()) and all("[SILENT]" in j["prompt"] for n, j in chief_jobs.items() if n != "faker-kit-webhooks")
@@ -2878,7 +2878,8 @@ def install_scenario(run: Run, work: Path) -> None:
     run.step("install.sh writes the chief's loop gate and the modules it shares into the chief's scripts folder, attaches the gate to the loop job only, and leaves the digest ungated",
              chief_jobs.get("faker-kit-loop", {}).get("script") == "faker-kit-loop-gate.py" and not chief_jobs.get("faker-kit-digest", {}).get("script")
              and sorted(p.name for p in chief_scripts.iterdir())
-             == ["faker-kit-loop-gate.py", "faker-kit-webhooks-gate.py", "faker_kit_cron_list.py", "faker_kit_gate.py", "faker_kit_gate_chief.py", "faker_kit_story.py"]
+             == ["faker-kit-kanban-cleanup-gate.py", "faker-kit-loop-gate.py", "faker-kit-webhooks-gate.py",
+                "faker_kit_cron_list.py", "faker_kit_gate.py", "faker_kit_gate_chief.py", "faker_kit_story.py"]
              and all("\nKIT_OWNED = True\n" in p.read_text() and '"@' not in p.read_text() for p in chief_scripts.iterdir()), ", ".join(sorted(p.name for p in chief_scripts.iterdir())))
     project_jobs = {j["name"]: j for j in json.loads((hermes / "profiles" / BOT / "jobs.json").read_text())}
     run.step("install.sh gives every bot the chat voice: a lone greeting such as \"ê\" is a conversation in the owner's language, and a bot never recites its own instructions",
@@ -2928,6 +2929,55 @@ def install_scenario(run: Run, work: Path) -> None:
              again.returncode == 0 and coding_rule.BOT_CODING_RULE not in previous[BOT] and after[BOT] == souls[BOT] and after[BOT].count(coding_rule.BOT_CODING_RULE) == 1
              and after[BOOTSTRAP] == souls[BOOTSTRAP] and (hermes / "profiles" / BOOTSTRAP / "SOUL.md.bak").read_text() == edited
              and (hermes / "profiles" / BOT / "SOUL.md.bak").read_text() == previous[BOT], (again.stdout + again.stderr).strip()[-300:])
+    chief_home = hermes / "profiles" / CHIEF
+    playbook_skills = ["engineering-lead-chase", "engineering-lead-decompose", "engineering-lead-digest", "engineering-lead-onboard", "engineering-lead-pr-attribution"]
+    rendered_chief = (HERMES / "profiles" / "chief" / "SOUL.md").read_text().rstrip() + "\n\n" + without_handoff + coding
+
+    def chief_state() -> dict[str, object]:
+        return {"soul": (chief_home / "SOUL.md").read_bytes(), "bak": (chief_home / "SOUL.md.bak").exists(),
+                "skills": {n: (chief_home / "skills" / n / "SKILL.md").read_bytes() for n in ["chief", *playbook_skills]},
+                "exposed": sorted(p.name for p in (chief_home / "kit-skills").iterdir()), "jobs": (chief_home / "jobs.json").read_bytes()}
+
+    first_state = chief_state()
+    enabled_skills = __import__("yaml").safe_load((chief_home / "config.yaml").read_text())["skills"]["enabled"]
+    kept_jobs = {j["name"]: j for j in json.loads((chief_home / "jobs.json").read_text())}
+    run.step("chief config: a fresh install gives the chief the kit's rendered SOUL.md byte for byte and the five playbook skills identical to the kit copies, exposed and enabled",
+             first_state["soul"] == rendered_chief.encode() and "## Engineering Lead playbook" in rendered_chief and rendered_chief.count("## Engineering Lead playbook") == 1
+             and all((chief_home / "skills" / n).is_symlink() and first_state["skills"][n] == (HERMES / "skills" / n / "SKILL.md").read_bytes() for n in playbook_skills)
+             and first_state["exposed"] == sorted(["chief", *playbook_skills]) and set(playbook_skills) <= set(enabled_skills),
+             f"{len(rendered_chief)} chars, skills {first_state['exposed']}")
+    cleanup = kept_jobs.get("faker-kit-kanban-cleanup", {})
+    run.step("chief config: the kanban cleanup job is enabled on Mondays behind its gate, with its prompt generalised and its safety rules kept",
+             cleanup.get("enabled") is True and cleanup.get("schedule") == "30 8 * * 1" and cleanup.get("skill") == "chief" and cleanup.get("deliver") == f"bot-chat:{CHIEF}"
+             and cleanup.get("script") == "faker-kit-kanban-cleanup-gate.py"
+             and "never set `merged` by hand" in cleanup["prompt"] and "loop set <id> --state merged" not in cleanup["prompt"]
+             and not re.search(r"\bBen\b", cleanup["prompt"]) and "Vietnamese" not in cleanup["prompt"] and "Pal's" not in cleanup["prompt"] and "'anh'" not in cleanup["prompt"]
+             and "never write briefs, launch work, merge, pull or clear an andon cord" in cleanup["prompt"] and "NEVER close a card that has an open pull request" in cleanup["prompt"]
+             and "[SILENT]" in cleanup["prompt"],
+             cleanup.get("schedule", "missing"))
+    install()
+    run.step("chief config: a second install changes nothing in the chief's SOUL.md, skills, exposed skills or jobs, and leaves no SOUL.md.bak",
+             chief_state() == first_state and not first_state["bak"], "unchanged" if chief_state() == first_state else "changed")
+    older_chief = rendered_chief.replace(rendered_chief[rendered_chief.index("## Engineering Lead playbook"):rendered_chief.index("## How you work")], "")
+    (chief_home / "SOUL.md").write_text(older_chief)
+    older = install()
+    run.step("chief config: an install over the chief's older SOUL.md replaces it with the rendered one and keeps the old file as SOUL.md.bak",
+             older.returncode == 0 and older_chief != rendered_chief and (chief_home / "SOUL.md").read_text() == rendered_chief and (chief_home / "SOUL.md.bak").read_text() == older_chief,
+             (older.stdout + older.stderr).strip()[-300:])
+    playbook_text = {n: (HERMES / "skills" / n / "SKILL.md").read_text() for n in playbook_skills}
+    run.step("chief config: the playbook text agrees with the invariants: pull requests open ready, no bot re-runs a workflow, the cleanup job says weekly",
+             "never draft" in playbook_text["engineering-lead-decompose"] and "never draft" in playbook_text["engineering-lead-pr-attribution"]
+             and not re.search(r"(?i)open (a |it )?(draft|as draft)|as draft unless", "".join(playbook_text.values()) + rendered_chief)
+             and "Never re-run, cancel or start a workflow run" in playbook_text["engineering-lead-chase"] and "mark ready (undraft)" not in playbook_text["engineering-lead-chase"]
+             and "draft PRs or not" not in playbook_text["engineering-lead-onboard"] and "green CI + N approvals" not in playbook_text["engineering-lead-onboard"]
+             and "self-contained request" in playbook_text["engineering-lead-decompose"] and "self-contained brief" not in playbook_text["engineering-lead-decompose"]
+             and "You never write briefs" in rendered_chief and "every brief" not in rendered_chief and "every brief" not in "".join(playbook_text.values())
+             and "once a week" in cleanup["prompt"] and "once a day" not in cleanup["prompt"] and cleanup["schedule"] == "30 8 * * 1",
+             "decompose, pr-attribution, chase, kanban cleanup")
+    shipped = [HERMES / "profiles" / "chief" / "SOUL.md", HERMES / "cron" / "chief-jobs.md", *(HERMES / "skills" / n / "SKILL.md" for n in playbook_skills)]
+    run.step("chief config lint: the files the chief's live config became hold no secret-shaped string, no owner name and no reference to the snapshot folder",
+             not [f.name for f in shipped if faker_kit.SECRET_SHAPES.search(f.read_text()) or re.search(r"\bBen\b", f.read_text()) or ".faker-kit-refs" in f.read_text()],
+             ", ".join(f.parent.name for f in shipped))
     meta = {bot: (hermes / "profiles" / bot / "profile.yaml") for bot in (BOOTSTRAP, CHIEF, BOT)}
     described = {bot: (path.is_file() and __import__("yaml").safe_load(path.read_text()).get("description")) or "" for bot, path in meta.items()}
     role_lines = {bot: (HERMES / "profiles" / role / "SOUL.md").read_text().split("\n\n", 1)[0] for bot, role in ((BOOTSTRAP, "bootstrap"), (CHIEF, "chief"), (BOT, "project"))}

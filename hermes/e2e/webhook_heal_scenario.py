@@ -765,6 +765,50 @@ def install_scenario(run: Run, hermes: Path, bot: str, chief: str, env: dict[str
         json.dumps([broken.stdout, repeated.stdout]),
     )
 
+    cleanup_script = chief_profile / "scripts" / "faker-kit-kanban-cleanup-gate.py"
+
+    def cleanup_tick() -> subprocess.CompletedProcess[str]:
+        gate_env = {"PATH": "/usr/bin:/bin", "HERMES_HOME": str(chief_profile)}
+        return subprocess.run([sys.executable, str(cleanup_script)], env=gate_env, cwd=hermes, capture_output=True, text=True, timeout=120, check=False)
+
+    clean = {"findings": [], "lines": [], "ok": True, "needs_action": False, "partial": False}
+    with gates.fake_wrapper():
+        (gates.fake / "loop-check.out").write_text(json.dumps(clean))
+        (gates.fake / "loop-backfill.out").write_text(json.dumps({"stray_cards": []}))
+        cleanup_quiet = cleanup_tick()
+        quiet_calls = gates.calls()
+        (gates.fake / "loop-check.out").write_text(json.dumps({**clean, "lines": ["PAL-12 merged pull request not done"], "needs_action": True}))
+        (gates.fake / "loop.code").write_text("4")
+        cleanup_action = cleanup_tick()
+        (gates.fake / "loop.code").unlink()
+        (gates.fake / "loop-check.out").write_text(json.dumps(clean))
+        (gates.fake / "loop-backfill.out").write_text(json.dumps({"stray_cards": [{"card": "t_9", "why": "title only"}]}))
+        cleanup_stray = cleanup_tick()
+        (gates.fake / "loop-check.out").unlink()
+        (gates.fake / "loop-backfill.out").unlink()
+        (gates.fake / "loop.err").write_text("faker-kit: refused: nothing works\n")
+        (gates.fake / "loop.code").write_text("1")
+        cleanup_broken = cleanup_tick()
+        (gates.fake / "loop.err").unlink()
+        (gates.fake / "loop.code").unlink()
+    run.step(
+        "the kanban cleanup gate reads loop check and loop backfill --dry-run and prints the wakeAgent false line when both are clean, so a clean week costs no model turn",
+        cleanup_quiet.returncode == 0 and cleanup_quiet.stdout == QUIET + "\n" and quiet_calls == ["loop check", "loop backfill --dry-run"] and "KIT_OWNED = True" in cleanup_script.read_text(),
+        json.dumps([cleanup_quiet.stdout, quiet_calls]),
+    )
+    run.step(
+        "the kanban cleanup gate wakes the agent with the findings as data for a check that needs action (exit 4) and for stray cards, and never runs a write command",
+        cleanup_action.returncode == 0 and cleanup_action.stdout.startswith("The weekly Kanban check found cards") and "PAL-12 merged pull request not done" in cleanup_action.stdout
+        and cleanup_stray.returncode == 0 and "stray_cards:" in cleanup_stray.stdout and "t_9" in cleanup_stray.stdout
+        and all(call in ("loop check", "loop backfill --dry-run") for call in gates.calls()),
+        json.dumps([cleanup_action.stdout[:120], cleanup_stray.stdout[:120]]),
+    )
+    run.step(
+        "a failure of the kanban cleanup command itself exits non-zero naming the command, so Hermes shows a Script Error and the agent runs the steps itself",
+        cleanup_broken.returncode != 0 and "faker-kit loop check exited 1" in cleanup_broken.stderr and cleanup_broken.stdout == "",
+        json.dumps([cleanup_broken.returncode, cleanup_broken.stderr]),
+    )
+
     state = json.loads(jobs_file.read_text())
     for entry in state:
         if entry["name"] == "faker-kit-webhooks":

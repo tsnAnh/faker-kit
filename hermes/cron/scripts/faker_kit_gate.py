@@ -97,17 +97,17 @@ def child_env() -> dict[str, str]:
     }
 
 
-def run_kit(*argv: str) -> subprocess.CompletedProcess[str]:
+def run_kit(*argv: str, accept: tuple[int, ...] = (0,)) -> subprocess.CompletedProcess[str]:
     command = " ".join(argv)
     try:
         done = subprocess.run([WRAPPER, *argv], env=child_env(), capture_output=True, text=True, timeout=TIMEOUT_SECONDS, check=False)
     except (OSError, subprocess.SubprocessError) as err:
         fail(f"faker-kit {command} did not run: {type(err).__name__}")
-    return require(done, command)
+    return require(done, command, accept)
 
 
-def require(done: subprocess.CompletedProcess[str], command: str) -> subprocess.CompletedProcess[str]:
-    if done.returncode != 0:
+def require(done: subprocess.CompletedProcess[str], command: str, accept: tuple[int, ...] = (0,)) -> subprocess.CompletedProcess[str]:
+    if done.returncode not in accept:
         fail(f"faker-kit {command} exited {done.returncode}", done.stderr)
     return done
 
