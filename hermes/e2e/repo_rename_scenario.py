@@ -138,6 +138,7 @@ def settle_without_unit_line_steps(run: Run, board: Board) -> None:
     for unit, line in cards.items():
         body = unit_body(unit).replace("faker-kit:shop:", f"faker-kit:{PROJECT}:").replace("Project: shop", f"Project: {PROJECT}").replace("Bot: meo-beo", f"Bot: {BOT}")
         board.add_card(f"faker-kit:{PROJECT}:{unit}", unit, f"{body}\n{line}", assignee=BOT)
+        board.edit_card(f"faker-kit:{PROJECT}:{unit}", outcome_contract=json.dumps({"kind": "merged_pr", "repo": NEW}))
     landed = {"state": "closed", "merged_at": "2026-10-10T00:00:00Z"}
     pulls = [{**run.pull(n, head_of(n)), **landed, "merge_commit_sha": commit_of(n), "body": body, **more} for n, body, more in (
         (741, f"A change\n\n{link}01LinkOwner", {}), (742, "A change", {"branch": "claude/by-branch-x1"}),
