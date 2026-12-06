@@ -23,6 +23,7 @@ NONCE = re.compile(r"\A[0-9a-f]{16}\Z")
 DIGEST = re.compile(r"\A[0-9a-f]{64}\Z")
 SESSION = re.compile(r"\A[A-Za-z0-9_.:/-]{1,120}\Z")
 SENSITIVE_WORDS = ("auth", "security", "crypto", "permission", "permissions", "secret", "secrets", "payment", "payments", "billing")
+NAME_GLOBS = ("**/*guard*", "**/*guard*/**", "**/*merge*", "**/*landing*")
 SENSITIVE_GLOBS = (
     "**/migrations/**", "**/migration/**", "**/*.sql",
     *(f"**/{word}{tail}" for word in SENSITIVE_WORDS for tail in ("/**", ".*", "")),
@@ -30,10 +31,12 @@ SENSITIVE_GLOBS = (
     "**/package.json", "**/pnpm-lock.yaml", "**/yarn.lock", "**/package-lock.json", "**/pyproject.toml", "**/uv.lock", "**/requirements*.txt",
     "**/Cargo.toml", "**/Cargo.lock", "**/go.mod", "**/go.sum", "**/pubspec.yaml", "**/pubspec.lock", "**/build.gradle*", "**/libs.versions.toml",
     "**/Podfile", "**/Podfile.lock", "**/Package.swift", "**/Package.resolved", "**/Gemfile", "**/Gemfile.lock",
-    "**/*guard*", "**/*guard*/**", "**/*merge*", "**/*landing*", "**/hooks/**", "scripts/ci/**", "scripts/agent-checks/**", "upstream/**",
+    *NAME_GLOBS, "**/hooks/**", "scripts/ci/**", "scripts/agent-checks/**", "upstream/**",
     ".agents/**", ".claude/**", "**/AGENTS.md", "**/CLAUDE.md", "**/.env*",
 )
 SENSITIVE = (*(re.compile(glob_regex(glob).pattern, re.IGNORECASE) for glob in SENSITIVE_GLOBS), re.compile(r"(?i:\.github/)(?!workflows/)"))
+NAME_ONLY = tuple(re.compile(glob_regex(glob).pattern, re.IGNORECASE) for glob in NAME_GLOBS)
+DOC_PAGE = re.compile(r"\Adocs/.*\.md\Z", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -111,8 +114,14 @@ def parse_verification(value: str) -> Verification:
     return Verification(state, head, int(count), moment, "" if session == "-" else session, nonce, "" if patch == "-" else patch)
 
 
+def is_sensitive(name: str) -> bool:
+    if DOC_PAGE.match(name):
+        return any(rule.match(name) and not any(plain.pattern == rule.pattern for plain in NAME_ONLY) for rule in SENSITIVE)
+    return any(rule.match(name) for rule in SENSITIVE)
+
+
 def sensitive_paths(files: tuple[str, ...]) -> list[str]:
-    return sorted({name for name in files if any(rule.match(name) for rule in SENSITIVE)})
+    return sorted({name for name in files if is_sensitive(name)})
 
 
 def simple_problem(facts: Facts) -> str | None:

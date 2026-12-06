@@ -550,4 +550,25 @@ def landing_scenario(run: Run, machine_yaml: str, check_run: Callable[..., dict]
     shared = land("--dry-run")
     run.step("landing: a simple green pull request waits while the session of another open unit on it still runs", 61 not in [row["pr"] for row in shared["would_merge"]]
              and any(row["pr"] == 61 and "just started" in row["reason"] for row in shared["holds"]), json.dumps(shared)[:600])
+    doc_cases = {
+        90: ("doc-merge-page", [("docs/how-to/merge-a-pull-request.md", None)], True),
+        91: ("doc-guard-landing", [("docs/guard/landing-notes.md", None)], True),
+        92: ("doc-auth", [("docs/auth/overview.md", None)], False),
+        93: ("doc-security", [("docs/security.md", None)], False),
+        94: ("doc-migrations", [("docs/migrations/plan.md", None)], False),
+        95: ("doc-renamed-in", [("docs/guide.md", "docs/auth/guide.md")], False),
+        96: ("doc-renamed-merge", [("docs/how-to/merge-b.md", "docs/how-to/merge-a.md")], True),
+        97: ("py-merge", [("lib/merge_tool.py", None)], False),
+        98: ("py-guard-docs", [("docs/guard.py", None)], False),
+        99: ("nested-docs-merge", [("pkg/docs/merge.md", None)], False),
+    }
+    for number, (unit, changes, _) in doc_cases.items():
+        pr(number, unit, files=[{"filename": new, **({"previous_filename": old} if old else {}), "status": "renamed" if old else "modified", "patch": PATCH, "changes": 2}
+                                for new, old in changes], changed=len(changes))
+    docs_dry = land("--dry-run")
+    docs_land = {row["pr"] for row in docs_dry["would_merge"]}
+    docs_wait = {row["pr"] for row in docs_dry.get("verifying", [])} | {row["pr"] for row in docs_dry.get("holds", [])} | {row["pr"] for row in docs_dry.get("waiting", [])}
+    run.step("landing: a Markdown page under docs/ is not sensitive for a merge, landing or guard name, while another sensitive pattern, a rename's old name and a Python file named so stay sensitive",
+             {n for n, (_, _, ok) in doc_cases.items() if ok} <= docs_land and not {n for n, (_, _, ok) in doc_cases.items() if not ok} & docs_land
+             and {n for n, (_, _, ok) in doc_cases.items() if not ok} <= docs_wait, json.dumps(docs_dry)[:900])
     run.step("landing: no pull request merged twice", len(merged()) == len(set(merged())), json.dumps(merged()))
