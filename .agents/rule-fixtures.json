@@ -27,6 +27,13 @@
       "bad": ".agents/rule-fixtures/wall-clock-call/bad.txt",
       "good": ".agents/rule-fixtures/wall-clock-call/good.txt",
       "expect": "wall-clock-call: 2 found"
+    },
+    {
+      "id": "text-budget",
+      "run": "node scripts/agent-checks/text-budget.mjs file --max 10 {file}",
+      "bad": ".agents/rule-fixtures/text-budget/bad.txt",
+      "good": ".agents/rule-fixtures/text-budget/good.txt",
+      "expect": "over the 10 cap"
     }
   ]
 }

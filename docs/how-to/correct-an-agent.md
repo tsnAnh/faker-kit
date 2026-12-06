@@ -20,7 +20,7 @@ Run it with no argument and it finds the mistake classes from history on its own
 
 The pstack guide's [Fix the environment with `/correct`](../../plugins/pstack/docs/guide/09-make-it-yours.md#fix-the-environment-with-correct) explains the steps: it finds the mistake classes, fixes each at the highest level that works (architecture, then types or a lint or CI check, then a test, then docs), and proves each new check fails on a real past mistake.
 
-In this kit it also keeps the `## Rules and what enforces them` table in AGENTS.md. The table pairs each rule with what enforces it. A rule that is already there with nothing enforcing it is a repeat, and gets fixed at a higher level in the same change. Between runs, agents do their part: when corrected, they fix the mistake and add the rule to the table, as the AGENTS.md template tells them.
+In a repository set up from the kit's AGENTS.md template it also keeps the `## Rules and what enforces them` table. The table pairs each rule with what enforces it. A rule that is already there with nothing enforcing it is a repeat, and gets fixed at a higher level in the same change. Between runs, agents do their part: when corrected, they fix the mistake and add the rule to the table, as the template tells them. This repository keeps no such table: a ratchet rule with a fixture in `.agents/rule-fixtures.json`, or an e2e step, is the record.
 
 Exceptions to a check go on the offending line with a reason, an expiry date, and a human's approval.
 
