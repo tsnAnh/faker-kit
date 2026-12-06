@@ -668,6 +668,17 @@ def linked_folders(host: Host) -> None:
         host.terminal(f"git -C {repo} status", label="git status in a checkout"),
     ]
     host.step("guard: links that stay inside the folder, plain files, git, and lock removal in a checkout are not blocked", all(v is None for v in allowed), ", ".join(action(v) for v in allowed))
+    shots = host.team / "attachments" / "PAL-359"
+    shots.mkdir(parents=True, exist_ok=True)
+    (shots / "auth-screen.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    (shots / "to-auth.png").unlink(missing_ok=True)
+    (shots / "to-auth.png").symlink_to(profile / "auth.json")
+    kept = [host.terminal(f"cat {shots}/auth-screen.png", label="an image in the attachments folder with a secret-looking name"),
+            host.tool("read_file", {"path": f"{shots}/auth-screen.png"}, label="read_file on that image")]
+    escaped = [host.terminal(f"cat {shots}/to-auth.png", label="a symlink named like an image in the attachments folder to an auth file"),
+               host.tool("read_file", {"path": f"{shots}/to-auth.png"}, label="read_file through that symlink")]
+    host.step("guard: an image in the attachments folder opens even with a secret-looking name, and a symlink there that leads to a secret file stays a secret touch",
+              all(v is None for v in kept) and all(blocked(v, "a secret store") for v in escaped), ", ".join(action(v) for v in [*kept, *escaped]))
 
 
 QUOTING = re.compile(r"""['"\\#]""")
