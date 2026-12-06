@@ -230,7 +230,7 @@ from faker_kit_pickup import BACKEND_FIELD, DEFAULT_T3CODE, T3CODE_BACKEND, Slot
 from faker_kit_profiles import Profiles
 from faker_kit_prompt import brief_notice, ci_wait_notice, describe, placeholder_status, prompt_of, status_footer
 from faker_kit_public_path import Redirected, diagnose
-from faker_kit_ready import BULK_DRAFT_HOLD, DRAFT_HOLD, WRONG_BASE, mark_ready, ready_pass, unit_hold, unowned
+from faker_kit_ready import BULK_DRAFT_HOLD, DRAFT_HOLD, WRONG_BASE, draft_gate, mark_ready, ready_pass, unit_hold, unowned
 from faker_kit_reconcile import CardPass, CardSettler, LoopSettler, Tracked, Unreadable, card_item, counts, ledger_items, mark_unit, reconcile, render, seen_pull, tsv_items
 from faker_kit_refresh import CURRENT_PREFIX, clean_source, exclusive, installed_commit, latest_main, recorded_source, refresh
 from faker_kit_refs import belongs_elsewhere, ensure_prefix, find_ref, foreign, known_ref
@@ -2185,7 +2185,9 @@ class Kit:
 
         def checks(pull: dict) -> str | None:
             number, head = int(pull["number"]), str((pull.get("head") or {}).get("sha") or "")
-            verdict = merge_verdict(self.snapshot(gh, number, head, default, pull))
+            seen = self.snapshot(gh, number, head, default, pull)
+            evidence = replace(seen.evidence, check_runs=[run for run in seen.evidence.check_runs if not draft_gate(run)])
+            verdict = merge_verdict(replace(seen, evidence=evidence))
             return None if isinstance(verdict, Merge) else verdict.message
 
         def write(number: int, head: str) -> str | None:

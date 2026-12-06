@@ -18,6 +18,13 @@ DRAFT_HOLD = (
 BULK_DRAFT_HOLD = "#{number} is a draft, which is a hold; a bulk merge never marks one ready: name it with --pr {number} --owner-approved, or the owner marks it ready"
 
 
+DRAFT_GATE_APPS = ("wip",)
+
+
+def draft_gate(run: dict) -> bool:
+    return str((run.get("app") or {}).get("slug") or "") in DRAFT_GATE_APPS
+
+
 def mark_ready(gh: Gh, number: int, head: str) -> str | None:
     fresh = gh.pull(number)
     if fresh.get("state") != "open" or fresh.get("merged_at"):
