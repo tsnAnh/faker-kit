@@ -41,6 +41,13 @@
       "bad": ".agents/rule-fixtures/e2e-imports-lib/bad.txt",
       "good": ".agents/rule-fixtures/e2e-imports-lib/good.txt",
       "expect": "e2e-imports-lib: 3 found"
+    },
+    {
+      "id": "no-unit-test-files",
+      "run": "node scripts/agent-checks/no-unit-test-files.mjs file {file}",
+      "bad": ".agents/rule-fixtures/no-unit-test-files/bad.test.mjs",
+      "good": ".agents/rule-fixtures/no-unit-test-files/good.mjs",
+      "expect": "named like a unit test"
     }
   ]
 }

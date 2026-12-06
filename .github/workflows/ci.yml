@@ -32,6 +32,7 @@ jobs:
           node scripts/agent-checks/import-boundaries.mjs
           node scripts/agent-checks/rule-fixtures.mjs
           node scripts/agent-checks/text-budget.mjs
+          node scripts/agent-checks/no-unit-test-files.mjs
           ruff check
           mypy
 
