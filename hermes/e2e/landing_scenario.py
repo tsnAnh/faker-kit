@@ -488,7 +488,8 @@ def landing_scenario(run: Run, machine_yaml: str, check_run: Callable[..., dict]
     run.step("landing: a docs page with another sensitive name, a non-Markdown or Python file named like merge, guard or landing, and a rename by its old or new name still need an independent check",
              all(r[0] != 0 and "needs an independent check" in r[2] and path.split("/")[-1] in r[2] for (number, (_, path, _)), r in zip(docs_held.items(), docs_refused.values(), strict=True))
              and not set(docs_held) & set(merged()),
-             str([(n, r[0], r[2].strip()[:70]) for (n, (_, path, _), r) in zip(docs_held, docs_held.values(), docs_refused.values(), strict=True) if not (r[0] != 0 and "needs an independent check" in r[2] and path.split("/")[-1] in r[2])]))
+             str([(n, r[0], r[2].strip()[:70]) for (n, (_, path, _), r) in zip(docs_held, docs_held.values(), docs_refused.values(), strict=True)
+                  if not (r[0] != 0 and "needs an independent check" in r[2] and path.split("/")[-1] in r[2])]))
     run.update_gh(lambda gh: [p.update(state="closed") for p in gh["pulls"] if p["state"] == "open"])
     pr(40, "bulk-big", additions=500)
     pr(41, "bulk-simple")
