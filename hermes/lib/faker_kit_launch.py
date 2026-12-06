@@ -8,8 +8,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol, TypeVar
 
+from faker_kit_attachments import Attachment
 from faker_kit_claude_cli import resolve_claude
-from faker_kit_cloud import PERMISSION_MODE, Cloud, CloudError, session_effort, session_model
+from faker_kit_cloud import PERMISSION_MODE, Cloud, CloudError, Refs, session_effort, session_model
 from faker_kit_gh import Refused, Runner, fix_git_protocol
 
 DEFAULT_BACKEND = "claude"
@@ -67,18 +68,19 @@ class Dispatch:
 
 
 class Launcher(Protocol):
-    def start(self, repo: str, prompt: str, workdir: Path, model: str | None, effort: str | None, /) -> LaunchResult: ...
+    def start(self, repo: str, prompt: str, workdir: Path, model: str | None, effort: str | None, /, attachments: tuple[Attachment, ...] = ()) -> LaunchResult: ...
 
 
 class ClaudeLauncher:
-    def __init__(self, cloud: Cloud, run: Runner) -> None:
+    def __init__(self, cloud: Cloud, run: Runner, unit: str = "") -> None:
         self.cloud = cloud
         self.run = run
+        self.unit = unit
 
-    def start(self, repo: str, prompt: str, workdir: Path, model: str | None, effort: str | None, /) -> LaunchResult:
+    def start(self, repo: str, prompt: str, workdir: Path, model: str | None, effort: str | None, /, attachments: tuple[Attachment, ...] = ()) -> LaunchResult:
         fixed = fix_git_protocol(self.run)
         try:
-            session = self.cloud.start(repo, prompt, workdir, model, effort)
+            session = self.cloud.start(repo, prompt, workdir, model, effort, Refs(self.unit, tuple(item.path for item in attachments)) if attachments else None)
         except CloudError as err:
             raise Refused(f"launch failed: {err}") from err
         used_effort, effort_note = session_effort(effort)

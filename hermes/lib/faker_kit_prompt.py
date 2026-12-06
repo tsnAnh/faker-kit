@@ -68,7 +68,7 @@ def placeholder_status(url: str, unit: str) -> str:
     return status_footer(url, unit, **STATUS_PLACEHOLDERS)
 
 
-def parts_of(brief: str, repo: str, unit: str | None = None, previous: str | None = None, status: str = "") -> list[Part]:
+def parts_of(brief: str, repo: str, unit: str | None = None, previous: str | None = None, status: str = "", refs: str = "") -> list[Part]:
     def named(text: str) -> str:
         return text.replace(UNIT_PLACEHOLDER, unit) if unit else text
 
@@ -82,19 +82,20 @@ def parts_of(brief: str, repo: str, unit: str | None = None, previous: str | Non
     for name, rule, footer in footers:
         held = re.search(re.escape(rule).replace(re.escape(UNIT_PLACEHOLDER), ANY_UNIT), brief) is not None
         parts.append(Part(name, "" if held else named(footer), held))
+    parts = [*parts, Part("reference images", refs)] if refs else parts
     return [*parts, Part("status", status)] if status else parts
 
 
-def prompt_of(brief: str, repo: str, unit: str | None = None, previous: str | None = None, status: str = "") -> str:
-    return "".join(part.text for part in parts_of(brief, repo, unit, previous, status))
+def prompt_of(brief: str, repo: str, unit: str | None = None, previous: str | None = None, status: str = "", refs: str = "") -> str:
+    return "".join(part.text for part in parts_of(brief, repo, unit, previous, status, refs))
 
 
 def tokens_of(chars: int) -> int:
     return -(-chars // CHARS_PER_TOKEN)
 
 
-def describe(brief: str, repo: str, unit: str | None = None, previous: str | None = None, status: str = "") -> dict[str, object]:
-    parts = parts_of(brief, repo, unit, previous, status)
+def describe(brief: str, repo: str, unit: str | None = None, previous: str | None = None, status: str = "", refs: str = "") -> dict[str, object]:
+    parts = parts_of(brief, repo, unit, previous, status, refs)
     total = sum(len(part.text) for part in parts)
     return {
         "prompt": "".join(part.text for part in parts),

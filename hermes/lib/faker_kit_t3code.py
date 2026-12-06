@@ -6,6 +6,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from faker_kit_attachments import Attachment
 from faker_kit_gh import Refused
 from faker_kit_guard.t3code import LAUNCH_TOOL, LAUNCH_TTL_SECONDS, RECORD_KEEP_SECONDS, RECORD_VERSION, launches_dir, locked, message_digest, read_record, record_path, write_private
 from faker_kit_launch import DISPATCH_FILE, Dispatch, LaunchResult
@@ -24,6 +25,7 @@ DEFAULT_PROVIDER = "claudeAgent"
 DEFAULT_MODEL = "claude-sonnet-5-5"
 MODEL_ALIASES = {DEFAULT_PROVIDER: {"sonnet": DEFAULT_MODEL, "opus": "claude-opus-5-5"}}
 READ_TOOL = "mcp__t3code__t3_thread_read"
+ATTACH_TOOL = "mcp__t3code__t3_thread_send_attachments"
 READ_BACK_BYTES = 1_000_000
 REPRINTED_NOTE = "this unit's T3 call was printed before and has not been made yet: this is the same call again, not a second launch; make it once"
 REPLACED_NOTE = "this unit had an earlier T3 call that was not made; it is replaced by this one, so make only this call"
@@ -229,7 +231,7 @@ class T3CodeLauncher:
             except OSError:
                 continue
 
-    def start(self, repo: str, prompt: str, _workdir: Path, model: str | None, effort: str | None, /) -> LaunchResult:
+    def start(self, repo: str, prompt: str, _workdir: Path, model: str | None, effort: str | None, /, attachments: tuple[Attachment, ...] = ()) -> LaunchResult:
         selection, notes = requested_selection(self.settings, model, effort)
         prepared = self.prepared_args(selection)
         again = self.record(repo, message_digest(prompt), prepared)
@@ -239,6 +241,11 @@ class T3CodeLauncher:
             fields["resolve_project"] = {
                 "tool": "mcp__t3code__t3_project_list", "workspaceRoot": self.settings.project,
                 "then": "add the id of the project with that workspaceRoot to call.args as projectId",
+            }
+        if attachments:
+            fields["attach_images"] = {
+                "after": "the launch call returns its threadId", "tool": ATTACH_TOOL, "args": {"threadId": "<threadId from the launch reply>", "paths": [str(item.path) for item in attachments]},
+                "then": "make this call right after the thread launch call, before anything else, so the thread has the owner's reference images",
             }
         chosen = "/".join(selection)
         if notes:

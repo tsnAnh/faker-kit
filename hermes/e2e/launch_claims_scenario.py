@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from attach_refs_scenario import attach_refs_steps
 from kanban_scenario import BOT, CHIEF, PROJECT, Board, commit_of, head_of, json_of, ledger
 from one_writer_scenario import one_writer_steps
 from t3code_scenario import GOOD, claude_calls, dispatch, records, remove_dispatch
@@ -280,3 +281,4 @@ def launch_scenario(run: Run) -> None:
     and "earlier attempts of blind-2 were not looked for" in json_of(unread).get("notice", ""), unread[2])
 
     one_writer_steps(run, board, unit_body)
+    attach_refs_steps(run, board)
