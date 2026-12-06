@@ -1,0 +1,2 @@
+stamp = time.time()
+stamp = datetime.now()
