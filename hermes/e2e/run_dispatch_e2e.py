@@ -2878,7 +2878,8 @@ def install_scenario(run: Run, work: Path) -> None:
     run.step("install.sh writes the chief's loop gate and the modules it shares into the chief's scripts folder, attaches the gate to the loop job only, and leaves the digest ungated",
              chief_jobs.get("faker-kit-loop", {}).get("script") == "faker-kit-loop-gate.py" and not chief_jobs.get("faker-kit-digest", {}).get("script")
              and sorted(p.name for p in chief_scripts.iterdir())
-             == ["faker-kit-loop-gate.py", "faker-kit-webhooks-gate.py", "faker_kit_cron_list.py", "faker_kit_gate.py", "faker_kit_gate_chief.py", "faker_kit_story.py"]
+             == ["faker-kit-kanban-cleanup-gate.py", "faker-kit-loop-gate.py", "faker-kit-webhooks-gate.py",
+                "faker_kit_cron_list.py", "faker_kit_gate.py", "faker_kit_gate_chief.py", "faker_kit_story.py"]
              and all("\nKIT_OWNED = True\n" in p.read_text() and '"@' not in p.read_text() for p in chief_scripts.iterdir()), ", ".join(sorted(p.name for p in chief_scripts.iterdir())))
     project_jobs = {j["name"]: j for j in json.loads((hermes / "profiles" / BOT / "jobs.json").read_text())}
     run.step("install.sh gives every bot the chat voice: a lone greeting such as \"ê\" is a conversation in the owner's language, and a bot never recites its own instructions",
@@ -2946,9 +2947,11 @@ def install_scenario(run: Run, work: Path) -> None:
              and first_state["exposed"] == sorted(["chief", *playbook_skills]) and set(playbook_skills) <= set(enabled_skills),
              f"{len(rendered_chief)} chars, skills {first_state['exposed']}")
     cleanup = kept_jobs.get("faker-kit-kanban-cleanup", {})
-    run.step("chief config: the chief's job set holds the kanban cleanup job, enabled, Monday morning, with its prompt generalised and its safety rules kept",
+    run.step("chief config: the kanban cleanup job is enabled on Mondays behind its gate, with its prompt generalised and its safety rules kept",
              cleanup.get("enabled") is True and cleanup.get("schedule") == "30 8 * * 1" and cleanup.get("skill") == "chief" and cleanup.get("deliver") == f"bot-chat:{CHIEF}"
-             and not cleanup.get("script") and not re.search(r"\bBen\b", cleanup["prompt"]) and "Vietnamese" not in cleanup["prompt"] and "'anh'" not in cleanup["prompt"]
+             and cleanup.get("script") == "faker-kit-kanban-cleanup-gate.py"
+             and "never set `merged` by hand" in cleanup["prompt"] and "loop set <id> --state merged" not in cleanup["prompt"]
+             and not re.search(r"\bBen\b", cleanup["prompt"]) and "Vietnamese" not in cleanup["prompt"] and "'anh'" not in cleanup["prompt"]
              and "never write briefs, launch work, merge, pull or clear an andon cord" in cleanup["prompt"] and "NEVER close a card that has an open pull request" in cleanup["prompt"]
              and "[SILENT]" in cleanup["prompt"],
              cleanup.get("schedule", "missing"))
