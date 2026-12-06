@@ -39,6 +39,7 @@ import yaml
 from faker_kit_aftermath_watch import Aftermath, Hooks
 from faker_kit_andon import LABEL, MACHINE, Andon, AndonError, Cord, clean_reason, issue_body
 from faker_kit_asks import finished_units, owner_asks
+from faker_kit_attachments import Attachment, cloud_text, stage, stored, thread_text
 from faker_kit_attempts import FOLLOW_UP, SESSION_MARK, MergedCheck, Verdict, earlier_attempts, judge, merged_answer, merged_of, named_elsewhere, owner_of, replacement_of, unit_pulls_of, work_owners
 from faker_kit_backfill import backfill, backfill_refs
 from faker_kit_batch import HeldRunners, read_steps, run_steps
@@ -72,6 +73,7 @@ from faker_kit_cards import (
     create_unit,
     hold,
     owning_card,
+    part_key,
     ref_view,
     refresh_work,
     retitle_card,
@@ -321,6 +323,8 @@ CHANGES_FORMAT = (
 MAX_BRIEF_CHARS = 60_000
 MAX_PACKET_FILE = 30_000
 PACKET_PAGE = "the packet's form is in docs/reference/requirements-packet.md"
+ATTACHMENTS_NOTE = ("these are the owner's reference images for this part: every project bot reads them at the paths listed, and faker-kit launch delivers them to each unit's session "
+                    "(a Claude Code session finds them under .faker-kit-refs/<unit>/ in its checkout, a T3 Code thread gets them with the printed attach_images call)")
 DECISIONS_NOTICE = ("--decisions is replaced by --packet <file>, one structured requirements packet with each decision's source (docs/reference/requirements-packet.md); "
                     "the 600-character line still works for now")
 SESSION_MODEL = re.compile(r"\A(?:opus|sonnet|haiku|fable|claude-[a-z0-9]+(?:-[a-z0-9]+){1,6})\Z")
@@ -622,6 +626,8 @@ class Kit:
         held = self.held_t3_launch(caller, target, session_unit, dispatch)
         unit_card_found = held or self.launch_card(caller, target, brief_file, dispatch, checks, touches)
         branches, heads = self.launch_branches(target, session_unit, unit_card_found if held is None else None, text, checks)
+        files = self.unit_attachments(unit_card_found)
+        refs = (thread_text(files) if dispatch is not None and dispatch.backend == T3CODE_BACKEND else cloud_text(str(session_unit), files)) if files and session_unit else ""
         reporting = self.reporting(target)
         if check or show_prompt or text is None or dispatch is None or route is None:
             report = checks.report()
@@ -630,14 +636,16 @@ class Kit:
             if show_prompt and text is not None:
                 report.setdefault("backend", None)
                 status = placeholder_status(reporting.url, session_unit) if reporting is not None and session_unit and unit_card_found is not None else ""
-                report.update(describe(text, repo, session_unit, history.paragraph if history else None, status))
+                report.update(describe(text, repo, session_unit, history.paragraph if history else None, status, refs))
             if history is not None and history.previous:
                 report["previous"] = list(history.previous)
+            if refs:
+                report["attachments"] = [item.row() for item in files]
             return report
         launcher = pick_factory(dispatch, self.backends(caller.name if caller else "default", brief_file))(dispatch)
         nonce = self.launch_nonce(held, reporting, session_unit, unit_card_found is not None)
         status = status_footer(reporting.url, str(session_unit), reporting.token, nonce, reporting.key(str(session_unit), nonce)) if nonce and reporting is not None else ""
-        prompt = prompt_of(text, repo, session_unit, history.paragraph if history else None, status)
+        prompt = prompt_of(text, repo, session_unit, history.paragraph if history else None, status, refs)
         digest = hashlib.sha256(prompt.encode()).hexdigest()[:8]
         owner, name = repo.split("/")
         workdir = self.home / "checkouts" / f"{owner}__{name}" / f"launch-{int(self.now())}-{digest}"
@@ -648,7 +656,7 @@ class Kit:
         reports = SessionReports(self.home, target.name, self.now)
         earlier = reports.launch(str(session_unit), nonce) if nonce and claim is not None else None
         try:
-            result = launcher.start(repo, prompt, workdir, model, effort)
+            result = launcher.start(repo, prompt, workdir, model, effort, files if refs else ())
         except BaseException as err:
             if nonce and claim is not None:
                 reports.restore(str(session_unit), earlier)
@@ -673,6 +681,13 @@ class Kit:
                 out["notice"] = self.joined(out.get("notice"), f"{running} unit cards of {target.project} are running; each babysit tick reads GitHub about ten times per open pull request, "
                                             f"so above {BUSY_NOTICE_UNITS} running units the hourly GitHub request limit can run out")
         return out
+
+    def unit_attachments(self, found: tuple[Kanban, Card] | None) -> tuple[Attachment, ...]:
+        if found is None or found[1].header is None:
+            return ()
+        part = found[1].header.fields.get("Part", "")
+        parent = found[0].find_card(part_key(int(part)), archived=True) if part.isdigit() else None
+        return tuple(stored(self.home, parent.ref)) if parent is not None and parent.ref else ()
 
     def reporting(self, target: Bot) -> Reporting | None:
         try:
@@ -999,7 +1014,7 @@ class Kit:
 
     def backends(self, owner: str, brief_file: str) -> dict[str, Factory]:
         return {
-            "claude": lambda _dispatch: ClaudeLauncher(self.cloud, self.run),
+            "claude": lambda _dispatch: ClaudeLauncher(self.cloud, self.run, self.prompt_unit(brief_file) or ""),
             "t3code": lambda dispatch: T3CodeLauncher(parse_settings(dispatch.t3code, dispatch.default_branch), self.home, owner, unit_id(Path(brief_file).name), self.now),
         }
 
@@ -1912,7 +1927,7 @@ class Kit:
         return self.kanbans[caller.name]
 
     def handoff(self, caller: Bot, project: str, part: str, decisions: str | None, outcome: str = DEFAULT_OUTCOME, title: str | None = None,
-                packet_file: str | None = None) -> dict:
+                packet_file: str | None = None, attach: list[str] | None = None) -> dict:
         if (decisions is None) == (packet_file is None):
             raise Refused(f"handoff takes the requirements as exactly one of --packet <file> (one JSON requirements packet, the way to hand out work) "
                           f"or --decisions \"<the owner's answers>\" (the older one-line form); {PACKET_PAGE}")
@@ -1920,13 +1935,25 @@ class Kit:
         owner = self.policy().projects().get(project)
         if owner is None:
             raise Refused(f"no project {project} on this machine; faker-kit status --all lists them")
-        if cutover(self.home):
-            row = CardLoop(self.kanban(caller), self.home, caller.name, self.role_repos(caller)).add(project, owner.name, str(owner.repo), part, decisions or "", self.now(), outcome, title, packet)
-        else:
-            row = part_row(Loop(self.home, caller.name).add(project, owner.name, part, decisions or "", self.now(), outcome, packet))
+        staged = stage(self.home, attach or [])
+        if staged is not None and not cutover(self.home):
+            staged.discard()
+            raise Refused("--attach needs the card board: a part has no reference before the Kanban cutover, so nothing was handed out")
+        try:
+            if cutover(self.home):
+                loop = CardLoop(self.kanban(caller), self.home, caller.name, self.role_repos(caller))
+                row = loop.add(project, owner.name, str(owner.repo), part, decisions or "", self.now(), outcome, title, packet)
+            else:
+                row = part_row(Loop(self.home, caller.name).add(project, owner.name, part, decisions or "", self.now(), outcome, packet))
+            kept = staged.commit(row["ref"]) if staged is not None else []
+        except BaseException:
+            if staged is not None:
+                staged.discard()
+            raise
+        extra = {"attachments": [item.row() for item in kept], "attachments_note": ATTACHMENTS_NOTE} if kept else {}
         if packet is None:
-            return {**row, "notice": DECISIONS_NOTICE}
-        return {**row, "owner_decisions": owner_decisions_line(packet)}
+            return {**row, **extra, "notice": DECISIONS_NOTICE}
+        return {**row, **extra, "owner_decisions": owner_decisions_line(packet)}
 
     @staticmethod
     def read_packet(path: str) -> dict:
@@ -4458,6 +4485,8 @@ def parser() -> argparse.ArgumentParser:
     cmd.add_argument("--decisions", help='the older one-line form, at most 600 characters, kept for now: the requirements the owner decided, in their words')
     cmd.add_argument("--title", help="a short phrase for what changes for the user or the owner, at most 70 characters with the reference; the card title is the reference and this phrase")
     cmd.add_argument("--outcome", choices=OUTCOMES, default=DEFAULT_OUTCOME, help="what done means: a merged pull request (default), or a built, installed, or verified result with evidence")
+    cmd.add_argument("--attach", action="append", default=[], metavar="FILE",
+                     help="a reference image the owner sent (png, jpg, jpeg, webp, gif, pdf; 10 MB at most), repeatable; delivered to each session of this part")
     cmd = sub.add_parser("packet")
     cmd.add_argument("--part", required=True, type=int)
     cmd.add_argument("--question", help="check whether the packet already answers this question (with --id, the question's id)")
@@ -4656,7 +4685,7 @@ def run_command(args: argparse.Namespace, kit: Kit, who: str, stdin: IO[bytes]) 
     if args.command == "handoff":
         if caller is None or caller.role != "chief":
             raise Refused("handoff runs in the chief of staff's chat or job")
-        return kit.handoff(caller, args.project, args.part, args.decisions, args.outcome, args.title, args.packet)
+        return kit.handoff(caller, args.project, args.part, args.decisions, args.outcome, args.title, args.packet, args.attach)
     if args.command == "packet":
         if caller is None or caller.role not in ("chief", "project"):
             raise Refused("packet runs in the chief of staff's or a project bot's chat or job")

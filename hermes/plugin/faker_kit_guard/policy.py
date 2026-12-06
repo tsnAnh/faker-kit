@@ -54,6 +54,8 @@ SECRET_TEXT = re.compile(
     r"|login\.keychain|(?<![\w.-])(?:host-secret|owner-message-key|webhook_subscriptions\.json)(?![\w-])|" + HOME_ROOT + r"/(?:[^\s'\";&|<>()`]*/)?(?:" + HOME_PRIVATE_FILE + r")(?![\w-])",
     re.I,
 )
+ATTACHMENT_FILE = re.compile(
+    r"(?:\.hermes/faker-kit|\$\{?HERMES_HOME\}?/faker-kit|\$\{?FAKER_KIT_HOME\}?)/attachments/[A-Z]{2,5}-[0-9]{1,9}/[A-Za-z0-9][A-Za-z0-9._-]*\.(?:png|jpe?g|webp|gif|pdf)(?![\w./-])", re.I)
 PATCH_FILE = re.compile(r"^\*\*\* (?:Add|Update|Delete) File: (.+)$", re.M)
 SECRET_SEGMENTS = re.compile(
     r"\A(?:gh auth token\b|gh auth status\b.*(?:\s-t\b|--show-token)|security (?:find-|dump-keychain|export)|git credential\b"
@@ -93,7 +95,7 @@ SHELLS = ("sh", "bash", "zsh", "dash", "fish")
 GH_API_VALUE_OPTIONS = ("-X", "--method", "-H", "--header", "-f", "-F", "--field", "--raw-field", "--input", "-q", "--jq", "-t",
                         "--template", "--hostname", "-p", "--preview", "--cache")
 GH_API_BODY_OPTIONS = ("-f", "-F", "--field", "--raw-field", "--input")
-LINKED_FOLDER = re.compile(r"""\.hermes/faker-kit/(?:checkouts|logs|units)(?![\w-])[^\s'";&|<>()`]*""", re.I)
+LINKED_FOLDER = re.compile(r"""\.hermes/faker-kit/(?:checkouts|logs|units|attachments)(?![\w-])[^\s'";&|<>()`]*""", re.I)
 PATH_STOP = frozenset(" \t\r\n'\";&|<>()`")
 PATH_PREFIX_CHARS = 4096
 SHELL_KEYWORDS = frozenset({"then", "do", "else", "elif", "if", "while", "until", "{", "!"})
@@ -1161,6 +1163,10 @@ def code_problem(texts: list[str]) -> str | None:
     return None
 
 
+def without_attachments(text: str) -> str:
+    return ATTACHMENT_FILE.sub("", text)
+
+
 def links_to_secret(text: str) -> str | None:
     for found in LINKED_FOLDER.finditer(text):
         begin = found.start()
@@ -1168,7 +1174,7 @@ def links_to_secret(text: str) -> str | None:
             begin -= 1
         token = text[begin:found.end()]
         expanded = str(Path(os.path.expandvars(token)).expanduser())
-        if SECRET_TEXT.search(os.path.realpath(expanded)):
+        if SECRET_TEXT.search(without_attachments(os.path.realpath(expanded))):
             return token
     return None
 
@@ -1181,7 +1187,7 @@ def secret_reference(tool_name: str, args: dict) -> str | None:
             for words in shell_commands(text):
                 if SECRET_SEGMENTS.match(" ".join(words)):
                     return " ".join(words)[:60]
-        found = SECRET_TEXT.search(text)
+        found = SECRET_TEXT.search(without_attachments(text))
         if found:
             return found.group(0)
         escaped = links_to_secret(text)

@@ -17,6 +17,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from faker_kit_attachments import REFS_FOLDER
 from faker_kit_claude_cli import claude_command
 from faker_kit_env import CLAUDE_CONFIG_DIR
 from faker_kit_gh import TOKEN_SHAPES
@@ -54,6 +55,12 @@ Runner = Callable[..., str]
 
 class CloudError(Exception):
     pass
+
+
+@dataclass(frozen=True)
+class Refs:
+    unit: str
+    files: tuple[Path, ...]
 
 
 class SessionArchived(CloudError):
@@ -245,15 +252,43 @@ class Cloud:
     now: Callable[[], float] = field(default=time.time)
     holders: Callable[[Path], list[int] | None] = field(default_factory=lambda: git_holders)
 
-    def start(self, repo: str, prompt: str, workdir: Path, model: str | None = None, effort: str | None = None) -> str:
+    def start(self, repo: str, prompt: str, workdir: Path, model: str | None = None, effort: str | None = None, refs: Refs | None = None) -> str:
         if not prompt.strip() or prompt.startswith("-"):
             raise CloudError("the task for a Claude Code session must be text that does not start with -")
         workdir.parent.mkdir(parents=True, exist_ok=True)
         self.prune(workdir.parent)
         checkout = self.checkout(repo, workdir.parent / CHECKOUT)
+        if refs is not None:
+            checkout = self.with_refs(checkout, workdir, refs)
         trusted_in = trust_checkout(checkout, os.environ.get(CLAUDE_CONFIG_DIR, ""))
         chosen = ["--model", session_model(model)[0], "--effort", session_effort(effort)[0], "--permission-mode", PERMISSION_MODE]
         return self.launch([claude_command(), *chosen, "--cloud", prompt], checkout, workdir.with_name(workdir.name + ".log"), prompt, trusted_in)
+
+    def with_refs(self, checkout: Path, workdir: Path, refs: Refs) -> Path:
+        branch = f"faker-kit-refs/{refs.unit}-{workdir.name.rsplit('-', 1)[-1]}"
+        folder = workdir / REFS_FOLDER / refs.unit
+        if self.git(checkout, ["ls-files", "--", REFS_FOLDER]).stdout.strip():
+            raise CloudError(f"this repository already tracks {REFS_FOLDER}/, so the reference images cannot go there; "
+                             f"remove {REFS_FOLDER}/ from the repository first, or launch the unit without --attach files")
+        self.git(checkout, ["worktree", "prune"])
+        self.git(checkout, ["worktree", "add", "--quiet", "-b", branch, str(workdir), "HEAD"])
+        folder.mkdir(parents=True)
+        for source in refs.files:
+            shutil.copyfile(source, folder / source.name)
+        self.git(workdir, ["add", "--force", "--", f"{REFS_FOLDER}/{refs.unit}"])
+        self.git(workdir, ["-c", "user.name=faker-kit", "-c", "user.email=faker-kit@users.noreply.github.com", "commit", "--quiet", "-m", f"chore: reference images for {refs.unit}"])
+        self.git(workdir, ["push", "--quiet", "origin", branch])
+        return workdir
+
+    @staticmethod
+    def git(path: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
+        try:
+            done = run_git(path, args)
+        except (OSError, subprocess.TimeoutExpired):
+            raise CloudError(f"git {args[0]} did not finish in {path}") from None
+        if done.returncode:
+            raise CloudError(f"git {args[0]} failed in {path}: {done.stderr.strip()[:200]}")
+        return done
 
     def steer(self, session: str, message: str) -> None:
         if not SESSION_ID.fullmatch(session):

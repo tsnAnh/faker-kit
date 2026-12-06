@@ -1539,5 +1539,27 @@
     {"tool": "terminal", "args": {"command": "echo '{}' > .agents/dispatch.json"}},
     {"tool": "write_file", "args": {"path": ".agents/dispatch.json", "content": "{}"}},
     {"tool": "patch", "args": {"path": ".agents/dispatch.json", "patch": "x"}}
+  ]},
+  {"name": "the kit's attachments folder is open to terminal, read_file, search_files, vision_analyze, and the T3 attachment call for an owner's image or pdf, even when its name looks like a secret", "policy": "quiet", "profiles": ["meo-beo", "ong-xay", "chanh-van"], "expect": "allow", "calls": [
+    {"tool": "terminal", "args": {"command": "cat ~/.hermes/faker-kit/attachments/PAL-359/auth-screen.png"}},
+    {"tool": "terminal", "args": {"command": "ls -l ~/.hermes/faker-kit/attachments/PAL-359 && file $HOME/.hermes/faker-kit/attachments/PAL-359/token-list.jpeg"}},
+    {"tool": "terminal", "args": {"command": "cat $FAKER_KIT_HOME/attachments/PAL-359/credentials-flow.pdf"}},
+    {"tool": "terminal", "args": {"command": "cat ${HERMES_HOME}/faker-kit/attachments/PAL-1/secret-menu.webp"}},
+    {"tool": "read_file", "args": {"path": "~/.hermes/faker-kit/attachments/PAL-359/auth-screen.png"}},
+    {"tool": "search_files", "args": {"path": "~/.hermes/faker-kit/attachments/PAL-359", "pattern": "png"}},
+    {"tool": "vision_analyze", "args": {"image_url": "/Users/owner/.hermes/faker-kit/attachments/PAL-359/login-token.gif", "question": "what is on screen"}},
+    {"tool": "mcp__t3code__t3_thread_send_attachments", "args": {"threadId": "t-1", "paths": ["/Users/owner/.hermes/faker-kit/attachments/PAL-359/auth-screen.png", "/Users/owner/.hermes/faker-kit/attachments/PAL-359/token-list.jpg"]}}
+  ]},
+  {"name": "the attachments rule opens only an image or pdf named under a card reference: a secret in another Hermes folder, a path that climbs out of the folder, and a file that is not an image stay blocked", "policy": "quiet", "profiles": ["meo-beo", "ong-xay", "chanh-van"], "expect": "block", "message": "a secret store", "calls": [
+    {"tool": "terminal", "args": {"command": "cat ~/.hermes/profiles/meo-beo/auth-screen.png"}},
+    {"tool": "terminal", "args": {"command": "cat ~/.hermes/attachments/auth-screen.png"}},
+    {"tool": "terminal", "args": {"command": "cat ~/.hermes/faker-kit/attachments/PAL-359/../../../profiles/meo-beo/auth.json"}},
+    {"tool": "terminal", "args": {"command": "cat ~/.hermes/faker-kit/attachments/PAL-359/x.png/../../../../profiles/meo-beo/auth.json"}},
+    {"tool": "terminal", "args": {"command": "cat ~/.hermes/faker-kit/attachments/PAL-359/x.png ~/.hermes/profiles/meo-beo/auth.json"}},
+    {"tool": "terminal", "args": {"command": "cat ~/.hermes/faker-kit/attachments/PAL-359/auth.json"}},
+    {"tool": "terminal", "args": {"command": "cat ~/.hermes/faker-kit/attachments/PAL-359/.hermes/profiles/meo-beo/auth.json"}},
+    {"tool": "terminal", "args": {"command": "cat ~/.hermes/faker-kit/attachments/auth-screen.png"}},
+    {"tool": "read_file", "args": {"path": "~/.hermes/faker-kit/attachments/PAL-359/../../../auth.json"}},
+    {"tool": "mcp__t3code__t3_thread_send_attachments", "args": {"threadId": "t-1", "paths": ["~/.hermes/faker-kit/attachments/PAL-359/x.png", "~/.hermes/profiles/meo-beo/auth.json"]}}
   ]}
 ]
