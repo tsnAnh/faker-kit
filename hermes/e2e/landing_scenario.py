@@ -459,6 +459,36 @@ def landing_scenario(run: Run, machine_yaml: str, check_run: Callable[..., dict]
              and "changes .agents/dispatch.json" in refused_workflow_dispatch[2] and "workflows" not in refused_workflow_dispatch[2]
              and "hermes/plugin/faker_kit_guard/policy.py" in refused_guard[2] and ".github/actions/setup/action.yml" in refused_other[2],
              " | ".join(r[2].strip()[:160] for r in (refused_workflow_dispatch, refused_guard, refused_other)))
+    docs_ok = {
+        146: ("docs-merge-page", [{"filename": "docs/how-to/merge-a-pull-request.md", "status": "added", "patch": PATCH, "changes": 2}]),
+        147: ("docs-guard-landing", [{"filename": "docs/Guard/Landing-Notes.MD", "status": "added", "patch": PATCH, "changes": 2},
+                                    {"filename": "docs/guard/overview.md", "status": "added", "patch": PATCH, "changes": 2}]),
+    }
+    docs_held = {
+        48: ("docs-auth", "docs/auth/overview.md", [{"filename": "docs/auth/overview.md", "status": "added", "patch": PATCH, "changes": 2}]),
+        49: ("docs-security", "docs/security.md", [{"filename": "docs/security.md", "status": "added", "patch": PATCH, "changes": 2}]),
+        150: ("docs-migrations", "docs/migrations/plan.md", [{"filename": "docs/migrations/plan.md", "status": "added", "patch": PATCH, "changes": 2}]),
+        151: ("docs-merge-txt", "docs/merge-notes.txt", [{"filename": "docs/merge-notes.txt", "status": "added", "patch": PATCH, "changes": 2}]),
+        152: ("docs-merge-py", "docs/tools/merge.py", [{"filename": "docs/tools/merge.py", "status": "added", "patch": PATCH, "changes": 2}]),
+        153: ("py-landing", "src/landing.py", [{"filename": "src/landing.py", "status": "modified", "patch": PATCH, "changes": 2}]),
+        154: ("py-guard", "src/guard.py", [{"filename": "src/guard.py", "status": "modified", "patch": PATCH, "changes": 2}]),
+        155: ("rename-from-merge", "src/merge.py", [{"filename": "docs/notes.md", "previous_filename": "src/merge.py", "status": "renamed", "patch": PATCH, "changes": 2}]),
+        156: ("rename-to-merge", "src/merge.py", [{"filename": "src/merge.py", "previous_filename": "docs/notes.md", "status": "renamed", "patch": PATCH, "changes": 2}]),
+    }
+    for number, (unit, rows) in docs_ok.items():
+        pr(number, unit, files=rows, changed=len(rows))
+    for number, (unit, _, rows) in docs_held.items():
+        pr(number, unit, files=rows, changed=1)
+    docs_merged = {number: project("merge", "--pr", str(number)) for number in docs_ok}
+    docs_refused = {number: project("merge", "--pr", str(number)) for number in docs_held}
+    run.step("landing: a Markdown page under docs/ is not sensitive for a merge, guard or landing name alone, and lands as simple on its exact head",
+             all(r[0] == 0 for r in docs_merged.values()) and {146, 147} <= set(merged())
+             and [m["sha"] for m in run.merged() if m["pr"] in (146, 147)] == [head_of(146), head_of(147)],
+             " | ".join(r[2].strip()[:160] for r in docs_merged.values()))
+    run.step("landing: a docs page with another sensitive name, a non-Markdown or Python file named like merge, guard or landing, and a rename by its old or new name still need an independent check",
+             all(r[0] != 0 and "needs an independent check" in r[2] and path.split("/")[-1] in r[2] for (number, (_, path, _)), r in zip(docs_held.items(), docs_refused.values(), strict=True))
+             and not set(docs_held) & set(merged()),
+             str([(n, r[0], r[2].strip()[:70]) for (n, (_, path, _), r) in zip(docs_held, docs_held.values(), docs_refused.values(), strict=True) if not (r[0] != 0 and "needs an independent check" in r[2] and path.split("/")[-1] in r[2])]))
     run.update_gh(lambda gh: [p.update(state="closed") for p in gh["pulls"] if p["state"] == "open"])
     pr(40, "bulk-big", additions=500)
     pr(41, "bulk-simple")
