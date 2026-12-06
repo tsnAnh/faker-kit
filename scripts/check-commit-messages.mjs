@@ -1,6 +1,5 @@
 #!/usr/bin/env node
-// Owner rule (STYLE.md promotion, .agents/dispatch.md standing order 6): commit messages carry no AI or
-// agent references. Checks only the commits this branch adds on top of the default branch.
+// Owner rule: commit messages carry no AI or agent references. Checks only the commits this branch adds on top of the default branch.
 import { execFileSync } from "node:child_process";
 
 const USAGE = `Usage: node scripts/check-commit-messages.mjs [--base <ref>]

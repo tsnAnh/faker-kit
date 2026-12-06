@@ -6,6 +6,48 @@
       "bad": ".agents/rule-fixtures/gh-graphql-read/bad.txt",
       "good": ".agents/rule-fixtures/gh-graphql-read/good.txt",
       "expect": "gh-graphql-read: 9 found"
+    },
+    {
+      "id": "kanban-paved-path",
+      "run": "node scripts/agent-checks/ratchet.mjs file --rule kanban-paved-path {file}",
+      "bad": ".agents/rule-fixtures/kanban-paved-path/bad.txt",
+      "good": ".agents/rule-fixtures/kanban-paved-path/good.txt",
+      "expect": "kanban-paved-path: 1 found"
+    },
+    {
+      "id": "no-unit-tests",
+      "run": "node scripts/agent-checks/ratchet.mjs file --rule no-unit-tests {file}",
+      "bad": ".agents/rule-fixtures/no-unit-tests/bad.txt",
+      "good": ".agents/rule-fixtures/no-unit-tests/good.txt",
+      "expect": "no-unit-tests: 4 found"
+    },
+    {
+      "id": "wall-clock-call",
+      "run": "node scripts/agent-checks/ratchet.mjs file --rule wall-clock-call {file}",
+      "bad": ".agents/rule-fixtures/wall-clock-call/bad.txt",
+      "good": ".agents/rule-fixtures/wall-clock-call/good.txt",
+      "expect": "wall-clock-call: 2 found"
+    },
+    {
+      "id": "text-budget",
+      "run": "node scripts/agent-checks/text-budget.mjs file --max 10 {file}",
+      "bad": ".agents/rule-fixtures/text-budget/bad.txt",
+      "good": ".agents/rule-fixtures/text-budget/good.txt",
+      "expect": "over the 10 cap"
+    },
+    {
+      "id": "e2e-imports-lib",
+      "run": "node scripts/agent-checks/ratchet.mjs file --rule e2e-imports-lib {file}",
+      "bad": ".agents/rule-fixtures/e2e-imports-lib/bad.txt",
+      "good": ".agents/rule-fixtures/e2e-imports-lib/good.txt",
+      "expect": "e2e-imports-lib: 3 found"
+    },
+    {
+      "id": "no-unit-test-files",
+      "run": "node scripts/agent-checks/no-unit-test-files.mjs file {file}",
+      "bad": ".agents/rule-fixtures/no-unit-test-files/bad.test.mjs",
+      "good": ".agents/rule-fixtures/no-unit-test-files/good.mjs",
+      "expect": "named like a unit test"
     }
   ]
 }

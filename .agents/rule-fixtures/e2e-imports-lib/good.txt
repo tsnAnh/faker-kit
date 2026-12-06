@@ -1,0 +1,2 @@
+code, out, err = run.kit("merge", "--pr", "7", "--dry-run")
+run.step("merge says why", "refused" in err, err)

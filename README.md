@@ -29,6 +29,8 @@ Every time you correct an agent, `/correct` puts the fix in the strongest layer 
 | 4. Skills | Procedures, above all a verification skill that runs the app and proves changes | `/create-verification-skill`, `control-mobile`, `/faker-mode` and its playbooks |
 | 5. Style guide | STYLE.md, enforced by human reviewers until it can climb | `style-guide-from-reviews` |
 
+The table describes the repositories you set up with the kit. This repository climbs its own ladder further: its rules are ratchet lints, e2e steps, and a short `REVIEW.md`, with no `STYLE.md`.
+
 `/check-agent-compatibility` checks how ready a repository is for agents, with the evidence behind each finding. [Why it works](docs/explanation/trust-ladder.md).
 
 ## What is in the repository

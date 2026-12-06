@@ -1,0 +1,16 @@
+{
+  "budgets": [
+    {
+      "id": "root-agents",
+      "files": ["AGENTS.md"],
+      "maxBytes": 1200,
+      "message": "The blinded ablation (3 replicates x 2 tasks x 3 conditions) found no gain from more root text. Turn a recurring mistake into a ratchet rule, a type, or an e2e step instead of a paragraph."
+    },
+    {
+      "id": "no-nested-instructions",
+      "files": ["hermes/AGENTS.md", "hermes/CLAUDE.md", "plugins/trust-ladder/AGENTS.md", "plugins/trust-ladder/CLAUDE.md", "STYLE.md", ".agents/dispatch.md", ".agents/review-bot-patterns.md", "hermes/e2e/RUNBOOK.md"],
+      "maxBytes": 0,
+      "message": "These files were deleted because a lint, a type, or an e2e step enforces what they said."
+    }
+  ]
+}
