@@ -6,7 +6,7 @@ import { execFileSync } from "node:child_process";
 const USAGE = `Usage: node scripts/check-commit-messages.mjs [--base <ref>]
 
 Fail when a commit on this branch credits an AI or an agent session in its message:
-a Co-Authored-By line naming an AI, a "Generated with/by" line, a Claude Code footer line, or a Claude-Session link.
+a Co-Authored-By line naming an AI, a "Generated with/by" line, a Claude Code footer line, a Claude-Session link, or an AI model identifier (claude-sonnet-5-5, gpt-5, Opus 4.1, gemini-2.5-pro).
 Checks <base>..HEAD, where <base> defaults to the merge base with origin/main.`;
 
 const RULES = [
@@ -14,6 +14,10 @@ const RULES = [
   [/^.*\bgenerated (with|by)\b.*\b(claude|chatgpt|codex|copilot|gemini|ai)\b/im, "a \"generated with\" line"],
   [/^[ \t]*\u{1F916}.*$|^.*\bgenerated with \[claude code\].*$/imu, "a Claude Code footer line"],
   [/^claude-session:/im, "a Claude-Session link"],
+  [
+    /\b(?:claude-(?:\d|sonnet|opus|haiku|instant)|gpt-\d|gemini-\d)[\w.-]*|\b(?:sonnet|opus|haiku)[ -]\d+(?:\.\d+)*/i,
+    "an AI model identifier",
+  ],
 ];
 
 function git(...args) {
