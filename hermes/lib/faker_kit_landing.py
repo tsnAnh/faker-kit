@@ -33,7 +33,9 @@ SENSITIVE_GLOBS = (
     "**/*guard*", "**/*guard*/**", "**/*merge*", "**/*landing*", "**/hooks/**", "scripts/ci/**", "scripts/agent-checks/**", "upstream/**",
     ".agents/**", ".claude/**", "**/AGENTS.md", "**/CLAUDE.md", "**/.env*",
 )
-SENSITIVE = (*(re.compile(glob_regex(glob).pattern, re.IGNORECASE) for glob in SENSITIVE_GLOBS), re.compile(r"(?i:\.github/)(?!workflows/)"))
+NAME_GLOBS = ("**/*guard*", "**/*merge*", "**/*landing*")
+NAME_RULES = tuple(re.compile(glob_regex(glob).pattern, re.IGNORECASE) for glob in NAME_GLOBS)
+SENSITIVE = (*(re.compile(glob_regex(glob).pattern, re.IGNORECASE) for glob in SENSITIVE_GLOBS if glob not in NAME_GLOBS), re.compile(r"(?i:\.github/)(?!workflows/)"))
 
 
 @dataclass(frozen=True)
@@ -111,8 +113,18 @@ def parse_verification(value: str) -> Verification:
     return Verification(state, head, int(count), moment, "" if session == "-" else session, nonce, "" if patch == "-" else patch)
 
 
+def is_documentation(name: str) -> bool:
+    return name.lower().startswith("docs/") and name.lower().endswith(".md")
+
+
+def is_sensitive(name: str) -> bool:
+    if any(rule.match(name) for rule in SENSITIVE):
+        return True
+    return not is_documentation(name) and any(rule.match(name) for rule in NAME_RULES)
+
+
 def sensitive_paths(files: tuple[str, ...]) -> list[str]:
-    return sorted({name for name in files if any(rule.match(name) for rule in SENSITIVE)})
+    return sorted({name for name in files if is_sensitive(name)})
 
 
 def simple_problem(facts: Facts) -> str | None:

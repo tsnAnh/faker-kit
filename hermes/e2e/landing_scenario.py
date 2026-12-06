@@ -125,12 +125,12 @@ def landing_scenario(run: Run, machine_yaml: str, check_run: Callable[..., dict]
     assert project("loop", "migrate", "--apply")[0] == 0
 
     pr(1, "simple-a")
-    pr(2, "simple-b")
+    pr(2, "simple-b", files=rows_of(2, ("docs/how-to/merge-a-pull-request.md",)), changed=2)
     pr(3, "edge-lines", additions=300, deletions=100)
     pr(4, "edge-files", files=rows_of(15), changed=15)
     pr(5, "big-lines", additions=300, deletions=101)
     pr(6, "many-files", files=rows_of(16), changed=16)
-    pr(7, "sensitive-path", files=rows_of(2, (".github/CODEOWNERS",)), changed=2)
+    pr(7, "sensitive-path", files=rows_of(3, ("docs/auth/overview.md", "docs/security.md")), changed=3)
     pr(8, "rename-out", files=[{"filename": "src/util.py", "previous_filename": "src/auth/login.py", "status": "renamed", "patch": PATCH, "changes": 2}], changed=1)
     pr(9, "incomplete-list", files=rows_of(3), changed=40, session=None)
     pr(10, "manifest", files=rows_of(1, ("web/package.json",)), changed=1, extra={"Backend": "t3code", "Thread": "thread-77"})
@@ -236,7 +236,7 @@ def landing_scenario(run: Run, machine_yaml: str, check_run: Callable[..., dict]
              json.dumps(quiet)[:400])
 
     pr(6, "many-files", version=1, files=rows_of(16, patch=OTHER_PATCH), changed=16)
-    pr(7, "sensitive-path", version=1, files=rows_of(2, (".github/CODEOWNERS",)), changed=2)
+    pr(7, "sensitive-path", version=1, files=rows_of(3, ("docs/auth/overview.md", "docs/security.md")), changed=3)
     pushed = land()
     count_at = {unit: verify_of(unit)[2] for unit in ("many-files", "sensitive-path")}
     run.step("landing: a push that changes the diff after a rejection gets a new verification, which counts as the second; a push with the same diff keeps the rejection and starts none",
