@@ -3,21 +3,64 @@
     {
       "id": "python-noqa",
       "pattern": "# noqa",
-      "files": ["hermes/*.py", "plugins/trust-ladder/*.py"],
+      "files": [
+        "hermes/*.py",
+        "plugins/trust-ladder/*.py"
+      ],
       "message": "Fix the ruff finding instead of silencing it. The existing markers are the baseline of legacy code and only go down."
     },
     {
       "id": "python-type-baseline",
       "pattern": "faker-kit baseline",
-      "files": ["hermes/*.py", "plugins/trust-ladder/*.py"],
+      "files": [
+        "hermes/*.py",
+        "plugins/trust-ladder/*.py"
+      ],
       "message": "Fix the mypy error instead of ignoring it. Each `# type: ignore[...]  # faker-kit baseline` is legacy code waiting for a type; remove it when you touch that line."
     },
     {
       "id": "gh-graphql-read",
       "pattern": "[\"']\\s*(?:issue|pr)\\s*[\"']\\s*,\\s*[\"']\\s*(?:list|view|status|checks)\\s*[\"']|[\"']\\s*gh\\s+(?:issue|pr)\\s+(?:list|view|status|checks)\\b",
-      "files": ["hermes/*.py", ":(exclude)hermes/e2e/*", ":(exclude)hermes/vendor/*"],
+      "files": [
+        "hermes/*.py",
+        ":(exclude)hermes/e2e/*",
+        ":(exclude)hermes/vendor/*"
+      ],
       "zeroAllowance": true,
       "message": "Read GitHub with Gh.api_page / Gh.api_json (REST, conditional ETag). `gh issue` and `gh pr` list, view, status, and checks are GraphQL-backed and fail in cloud sessions. Writes (create, edit, close, comment, merge) stay allowed."
+    },
+    {
+      "id": "kanban-paved-path",
+      "pattern": "[\"']kanban[\"']",
+      "files": [
+        "hermes/*.py",
+        ":(exclude)hermes/e2e/*",
+        ":(exclude)hermes/vendor/*",
+        ":(exclude)hermes/lib/faker_kit_kanban.py"
+      ],
+      "zeroAllowance": true,
+      "message": "Every `hermes kanban` call goes through hermes/lib/faker_kit_kanban.py. Add the call there and use it."
+    },
+    {
+      "id": "no-unit-tests",
+      "pattern": "import (?:pytest|unittest)\\b|from (?:pytest|unittest) import|from [\"']node:test[\"']|from [\"']vitest[\"']",
+      "files": [
+        "hermes/*.py",
+        "plugins/trust-ladder/*",
+        "scripts/*",
+        ":(exclude)hermes/vendor/*"
+      ],
+      "zeroAllowance": true,
+      "message": "The kit has no unit tests. Prove behavior with a step in hermes/e2e/run_dispatch_e2e.py or scripts/e2e/kit-e2e.mjs that drives the real entry point."
+    },
+    {
+      "id": "wall-clock-call",
+      "pattern": "time\\.time\\(\\)|datetime\\.now\\(|datetime\\.utcnow\\(",
+      "files": [
+        "hermes/lib/*.py",
+        "hermes/bin/*.py"
+      ],
+      "message": "Take `now` as a parameter so e2e controls it; never read the clock inside a decision. The existing calls are the baseline and only go down."
     }
   ]
 }

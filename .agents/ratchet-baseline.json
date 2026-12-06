@@ -12,5 +12,11 @@
     "perFile": {
       "hermes/plugin/faker_kit_guard/__init__.py": 1
     }
+  },
+  "wall-clock-call": {
+    "total": 1,
+    "perFile": {
+      "hermes/lib/faker_kit_metrics_dump.py": 1
+    }
   }
 }

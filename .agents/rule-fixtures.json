@@ -6,6 +6,27 @@
       "bad": ".agents/rule-fixtures/gh-graphql-read/bad.txt",
       "good": ".agents/rule-fixtures/gh-graphql-read/good.txt",
       "expect": "gh-graphql-read: 9 found"
+    },
+    {
+      "id": "kanban-paved-path",
+      "run": "node scripts/agent-checks/ratchet.mjs file --rule kanban-paved-path {file}",
+      "bad": ".agents/rule-fixtures/kanban-paved-path/bad.txt",
+      "good": ".agents/rule-fixtures/kanban-paved-path/good.txt",
+      "expect": "kanban-paved-path: 1 found"
+    },
+    {
+      "id": "no-unit-tests",
+      "run": "node scripts/agent-checks/ratchet.mjs file --rule no-unit-tests {file}",
+      "bad": ".agents/rule-fixtures/no-unit-tests/bad.txt",
+      "good": ".agents/rule-fixtures/no-unit-tests/good.txt",
+      "expect": "no-unit-tests: 4 found"
+    },
+    {
+      "id": "wall-clock-call",
+      "run": "node scripts/agent-checks/ratchet.mjs file --rule wall-clock-call {file}",
+      "bad": ".agents/rule-fixtures/wall-clock-call/bad.txt",
+      "good": ".agents/rule-fixtures/wall-clock-call/good.txt",
+      "expect": "wall-clock-call: 2 found"
     }
   ]
 }
