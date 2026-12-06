@@ -239,6 +239,10 @@ def kanban_main():
         if found["--kind"] not in accepted[contract]:
             die(f"evidence refused (mismatch): {found['--kind']} evidence does not belong to a {contract} contract; use one of {', '.join(accepted[contract])}")
         sent = json.loads(found["--json"])
+        pull_url = str(sent.get("pr_url") or "")
+        wanted = json.loads(task(positional[0])["outcome_contract"]).get("repo")
+        if st.get("repo_strict") and pull_url and wanted and not pull_url.lower().startswith(f"https://github.com/{wanted}/pull/".lower()):
+            die(f"evidence refused (mismatch): the pull request {pull_url} is not in {wanted}, the repository the contract requires")
         exact = {"artifact_built": ("name", "sha256"), "app_installed": ("app_id", "artifact_sha256", "host", "readback_sha256")}.get(found["--kind"])
         if exact is not None:
             absent, extra = [f for f in exact if f not in sent], sorted(set(sent) - set(exact))
@@ -262,7 +266,7 @@ def kanban_main():
         if json.loads(card["outcome_contract"])["kind"] == "merged_pr" and not {"pr_published", "pr_merged"} <= set(kinds):
             die("cannot complete: the outcome contract needs verified pull request evidence")
         refuse = st.get("complete_refuse")
-        published = json.loads(found["--metadata"])["published_pr"]
+        published = json.loads(found["--metadata"]).get("published_pr", "")
         if not refuse or not (refuse.startswith("text-") or refuse == "bare"):
             st.setdefault("events", []).append({"task_id": card["id"], "kind": "pr_acceptance", "run_id": run_id, "created_at": 1,
                                                 "payload": {"ok": not refuse, "classification": refuse or "success",

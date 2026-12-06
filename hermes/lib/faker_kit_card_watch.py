@@ -236,8 +236,11 @@ def check(kanban: Kanban, role: str, project: str | None, open_units: dict[tuple
         if completion_pending(card):
             payload = last_acceptance(kanban, card)
             failed = payload is not None and payload.get("classification") != "success"
-            said = f"acceptance {payload.get('classification')}: {scrub(str(payload.get('detail') or ''))[:120]}" if payload is not None and failed else "no acceptance receipt yet"
-            fix = "none: loop reconcile retries completion on its own hold"
+            noted = fields.get("Acceptance", "")
+            said = (f"acceptance {payload.get('classification')}: {scrub(str(payload.get('detail') or ''))[:120]}" if payload is not None and failed
+                    else (f"acceptance {scrub(noted)[:160]}" if noted else "no acceptance receipt yet"))
+            fix = ("the pull request is in another repository than the card's contract names: the owner closes the card with faker-kit loop close --as folded, or recreates it"
+                   if noted.startswith("mismatch") or (failed and payload is not None and payload.get("classification") == "mismatch") else "none: loop reconcile retries completion on its own hold")
             if card.status == "blocked" and kanban.given_up_on_stale_claim(card):
                 said, fix = f"{said}; Kanban gave the card up after two stale claims", f"hermes kanban unblock {card.id} (the owner or the chief runs it; the kit never does), then reconcile completes"
             report("merged_not_done", card, subject, f"merged and closed in the kit, Kanban has not completed it ({said})", fix, False)

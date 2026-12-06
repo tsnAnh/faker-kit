@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from kanban_scenario import BOT, CHIEF, DECISIONS, FOOTER, PROJECT, REPO, Board, commit_of, head_of, json_of, ledger
@@ -285,3 +286,67 @@ def merged_ready_scenario(run: Run) -> None:
     part_set = chief("loop", "set", iid, "--evidence", f"installed={INSTALLED_LINE}")
     run.step("merged ready 10: loop set <part id> --evidence still works exactly as before", part_set[0] == 0 and any(line.startswith("Stage: installed=") for line in board.body(ikey).splitlines()),
              part_set[2].strip())
+    cards_complete_steps(run, board, chief, project, pull, unit_card, key)
+
+
+def cards_complete_steps(run: Run, board: Board, chief: Callable[..., tuple[int, str, str]], project: Callable[..., tuple[int, str, str]],
+                         pull: Callable[..., None], unit_card: Callable[..., None], key: Callable[[str], str]) -> None:
+    renamed, renamed_id, elsewhere, elsewhere_id = "acme/shop-next", 4242, "acme/elsewhere", 77
+
+    def card(unit: str) -> dict:
+        return board.by_key()[key(unit)]
+
+    def rows(unit: str) -> list[dict]:
+        return [e for e in board.state()["evidence"] if e["task_id"] == card(unit)["id"]]
+
+    for number, unit in ((621, "moved-a"), (622, "moved-b"), (623, "foreign-a")):
+        pull(number, unit, True)
+        unit_card(unit, number)
+    board.add_evidence(key("moved-a"), "pr_published", {"pr_url": f"https://github.com/{REPO}/pull/621", "head_sha": head_of(621)}, run_id=1)
+    board.edit_card(key("foreign-a"), outcome_contract=json.dumps({"kind": "merged_pr", "repo": elsewhere}))
+    run.update_gh(lambda state: state.update(repo=renamed, repo_aliases={REPO: renamed, renamed: renamed, elsewhere: elsewhere}, repo_ids={renamed: renamed_id, elsewhere: elsewhere_id}))
+    bots = run.team / "bots.yaml"
+    bots.write_text(bots.read_text().replace(f"repo: {REPO}", f"repo: {renamed}"))
+    board.set(repo_strict=True)
+    run.clock += 7 * 3600
+
+    out = json_of(project("loop", "reconcile"))
+    entries = out["entries"]
+    pushed = {e["task_id"]: e for e in board.state()["evidence"] if e["kind"] == "pr_merged"}
+    run.step("cards complete 1: a unit whose contract still names the old repository name and whose pull request is in the renamed repository (same GitHub id) completes, "
+             "and its evidence names the repository the contract holds",
+             {"moved-a", "moved-b"} <= set(entries["merged"]) and card("moved-a")["status"] == "done" and card("moved-b")["status"] == "done"
+             and pushed[card("moved-b")["id"]]["payload"]["pr_url"] == f"https://github.com/{REPO}/pull/622"
+             and all(r["payload"].get("pr_url", "").startswith(f"https://github.com/{REPO}/") for r in rows("moved-b") if "pr_url" in r["payload"]), json.dumps(entries)[:400])
+    run.step("cards complete 2: a card bound to a pull request under the old repository name is read as bound by repository id (not unreadable), and its text names the repository by its current name",
+             not [u for u in entries["unreadable"] if u["id"] == "moved-a"] and f"https://github.com/{renamed}/pull/621" in board.body(key("moved-a")),
+             json.dumps(entries["unreadable"])[:300])
+    run.step("cards complete 3: a merged pull request bound only by loop unit --pr (no evidence row yet) is attached as pr_published and pr_merged on the completing run",
+             sorted(r["kind"] for r in rows("moved-b")) == ["pr_merged", "pr_published"] and len({r["run_id"] for r in rows("moved-b")}) == 1, json.dumps(rows("moved-b"))[:300])
+
+    foreign = [r for r in entries["refused"] if r["id"] == "foreign-a"] + [r for r in entries["completion_pending"] if r["id"] == "foreign-a"]
+    run.step("cards complete 4: a pull request in a repository with a different GitHub id than the contract's is still refused as mismatch, in one plain sentence on the card and in loop check, "
+             "with no claim taken and no evidence written",
+             len(foreign) == 1 and foreign[0]["classification"] == "mismatch" and elsewhere in foreign[0]["detail"] and card("foreign-a")["status"] != "done" and rows("foreign-a") == []
+             and board.open_claims(key("foreign-a")) == [] and "Acceptance: mismatch:" in board.body(key("foreign-a")),
+             json.dumps(foreign)[:300])
+    asked = project("loop", "check")
+    checked = json.loads(asked[1]) if asked[1].strip() else {}
+    lines = [f["line"] for f in checked.get("findings", []) if card("foreign-a")["id"] in f["line"]]
+    run.step("cards complete 5: loop check says why the mismatched card cannot complete and what the owner can do, instead of saying the kit retries",
+             len(lines) == 1 and "different GitHub repository ids" in lines[0] and "loop close --as folded" in lines[0] and "retries" not in lines[0], " | ".join(lines)[:400])
+
+    made = json_of(chief("handoff", "--project", PROJECT, "--part", "Install the cards build", "--title", "Cards build installs", "--decisions", DECISIONS, "--outcome", "installed"))
+    pid, part_key = made["id"], f"faker-kit:chief:{made['id']}"
+    recorded = chief("loop", "set", str(pid), "--evidence", f"installed={INSTALLED_LINE}")
+    before = board.by_key()[part_key]["status"]
+    first = json_of(chief("loop", "reconcile"))
+    part = board.by_key()[part_key]
+    part_rows = [e for e in board.state()["evidence"] if e["task_id"] == part["id"]]
+    final_run = max(r["id"] for r in board.state()["runs"] if r["task_id"] == part["id"])
+    run.step("cards complete 6: installed evidence recorded earlier with no pull request is carried into one claim, attached and completed by loop reconcile",
+             recorded[0] == 0 and before == "ready" and str(pid) in first["entries"]["merged"] and part["status"] == "done" and "State: merged" in board.body(part_key)
+             and [r["kind"] for r in part_rows if r["run_id"] == final_run] == ["app_installed"] and board.open_claims(part_key) == [], json.dumps(first["entries"])[:300])
+    mark = board.mutations()
+    json_of(chief("loop", "reconcile"))
+    run.step("cards complete 7: a second reconcile changes nothing", board.mutations() == mark, str(board.mutations() - mark))

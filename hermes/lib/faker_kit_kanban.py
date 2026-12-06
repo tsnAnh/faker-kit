@@ -592,7 +592,7 @@ class Kanban:
 
     def complete(self, card: str, run_id: int, pr_url: str, summary: str) -> None:
         self.require_external()
-        self.call(["complete", card_id(card), "--run-id", str(run_id), "--metadata", json.dumps({"published_pr": pr_url}, sort_keys=True), "--summary", summary])
+        self.call(["complete", card_id(card), "--run-id", str(run_id), "--metadata", json.dumps({"published_pr": pr_url} if pr_url else {}, sort_keys=True), "--summary", summary])
 
     def archive(self, card: str) -> None:
         self.require_external()
