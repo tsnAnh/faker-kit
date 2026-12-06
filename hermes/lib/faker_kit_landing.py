@@ -30,10 +30,13 @@ SENSITIVE_GLOBS = (
     "**/package.json", "**/pnpm-lock.yaml", "**/yarn.lock", "**/package-lock.json", "**/pyproject.toml", "**/uv.lock", "**/requirements*.txt",
     "**/Cargo.toml", "**/Cargo.lock", "**/go.mod", "**/go.sum", "**/pubspec.yaml", "**/pubspec.lock", "**/build.gradle*", "**/libs.versions.toml",
     "**/Podfile", "**/Podfile.lock", "**/Package.swift", "**/Package.resolved", "**/Gemfile", "**/Gemfile.lock",
-    "**/*guard*", "**/*guard*/**", "**/*merge*", "**/*landing*", "**/hooks/**", "scripts/ci/**", "scripts/agent-checks/**", "upstream/**",
+    "**/*guard*/**", "**/hooks/**", "scripts/ci/**", "scripts/agent-checks/**", "upstream/**",
     ".agents/**", ".claude/**", "**/AGENTS.md", "**/CLAUDE.md", "**/.env*",
 )
+NAME_GLOBS = ("**/*guard*", "**/*merge*", "**/*landing*")
 SENSITIVE = (*(re.compile(glob_regex(glob).pattern, re.IGNORECASE) for glob in SENSITIVE_GLOBS), re.compile(r"(?i:\.github/)(?!workflows/)"))
+SENSITIVE_NAMES = tuple(re.compile(glob_regex(glob).pattern, re.IGNORECASE) for glob in NAME_GLOBS)
+DOCS_PAGE = re.compile(r"docs/.*\.md\Z")
 
 
 @dataclass(frozen=True)
@@ -112,7 +115,13 @@ def parse_verification(value: str) -> Verification:
 
 
 def sensitive_paths(files: tuple[str, ...]) -> list[str]:
-    return sorted({name for name in files if any(rule.match(name) for rule in SENSITIVE)})
+    return sorted({name for name in files if is_sensitive(name)})
+
+
+def is_sensitive(name: str) -> bool:
+    if any(rule.match(name) for rule in SENSITIVE):
+        return True
+    return not DOCS_PAGE.match(name) and any(rule.match(name) for rule in SENSITIVE_NAMES)
 
 
 def simple_problem(facts: Facts) -> str | None:
