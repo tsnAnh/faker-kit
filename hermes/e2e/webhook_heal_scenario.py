@@ -766,7 +766,6 @@ def install_scenario(run: Run, hermes: Path, bot: str, chief: str, env: dict[str
     )
 
     cleanup_script = chief_profile / "scripts" / "faker-kit-kanban-cleanup-gate.py"
-    cleanup_told = Path(env["FAKER_KIT_HOME"]) / "gates" / chief / "faker-kit-kanban-cleanup-failure.json"
 
     def cleanup_tick() -> subprocess.CompletedProcess[str]:
         gate_env = {"PATH": "/usr/bin:/bin", "HERMES_HOME": str(chief_profile)}
@@ -790,7 +789,6 @@ def install_scenario(run: Run, hermes: Path, bot: str, chief: str, env: dict[str
         (gates.fake / "loop.err").write_text("faker-kit: refused: nothing works\n")
         (gates.fake / "loop.code").write_text("1")
         cleanup_broken = cleanup_tick()
-        cleanup_repeated = cleanup_tick()
         (gates.fake / "loop.err").unlink()
         (gates.fake / "loop.code").unlink()
     run.step(
@@ -806,9 +804,9 @@ def install_scenario(run: Run, hermes: Path, bot: str, chief: str, env: dict[str
         json.dumps([cleanup_action.stdout[:120], cleanup_stray.stdout[:120]]),
     )
     run.step(
-        "a failure of the kanban cleanup command itself is told once a day and exits 0",
-        cleanup_broken.returncode == 0 and "could not run: faker-kit loop check exited 1" in cleanup_broken.stdout and cleanup_repeated.stdout == QUIET + "\n" and cleanup_told.is_file(),
-        json.dumps([cleanup_broken.stdout, cleanup_repeated.stdout]),
+        "a failure of the kanban cleanup command itself exits non-zero naming the command, so Hermes shows a Script Error and the agent runs the steps itself",
+        cleanup_broken.returncode != 0 and "faker-kit loop check exited 1" in cleanup_broken.stderr and cleanup_broken.stdout == "",
+        json.dumps([cleanup_broken.returncode, cleanup_broken.stderr]),
     )
 
     state = json.loads(jobs_file.read_text())
