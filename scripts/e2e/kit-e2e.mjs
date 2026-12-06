@@ -277,7 +277,7 @@ step("ratchet.mjs and import-boundaries.mjs pass a clean repository and fail an 
   };
 });
 
-step("check-commit-messages.mjs passes a clean message and fails a Claude Code footer line, a Co-Authored-By line naming an AI, and a Claude-Session link", () => {
+step("check-commit-messages.mjs passes a clean message and fails a Claude Code footer line, a Co-Authored-By line naming an AI, a Claude-Session link, and an AI model identifier but not ordinary messages that share a word", () => {
   const repo = tmp("repo");
   git(repo, "init", "-q");
   git(repo, "commit", "-q", "--allow-empty", "-m", "base");
@@ -291,6 +291,18 @@ step("check-commit-messages.mjs passes a clean message and fails a Claude Code f
     bracketedLine: "fix: handle empty input\n\nGenerated with [Claude Code]\n",
     coAuthor: "fix: handle empty input\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n",
     session: "fix: handle empty input\n\nClaude-Session: https://claude.ai/code/session_1\n",
+    modelSlug: "chore: tune\n\nclaude-sonnet-5-5\n",
+    modelOpusSlug: "chore: tune\n\nclaude-opus-4\n",
+    modelGpt: "chore: tune\n\ngpt-5\n",
+    modelGptUpper: "chore: tune\n\nGPT-4o\n",
+    modelSonnetName: "chore: tune\n\nSonnet 5.5\n",
+    modelOpusName: "chore: tune\n\nOpus 4.1\n",
+    modelHaikuName: "chore: tune\n\nHaiku 4.5\n",
+    modelGemini: "chore: tune\n\ngemini-2.5-pro\n",
+    plainGh: "fix(hermes): retry the gh api read\n",
+    plainClaude: "chore: bump the claude plugin cache\n",
+    plainOpus: "docs: describe the opus magnum release\n",
+    plainHaiku: "feat: haiku-style status lines\n",
     emojiMidLine: `fix: handle empty input ${robot} quickly\n`,
   };
   const results = {};
@@ -308,6 +320,11 @@ step("check-commit-messages.mjs passes a clean message and fails a Claude Code f
       && failsWith("fullFooter", "has a Claude Code footer line:") && failsWith("emojiLine", `has a Claude Code footer line: ${robot} anything at all`)
       && failsWith("emojiLineIndented", `has a Claude Code footer line: ${robot}`) && failsWith("bracketedLine", "has a Claude Code footer line: Generated with [Claude Code]")
       && failsWith("coAuthor", "has a Co-Authored-By line naming an AI:") && failsWith("session", "has a Claude-Session link:")
+      && failsWith("modelSlug", "has an AI model identifier: claude-sonnet-5-5") && failsWith("modelOpusSlug", "has an AI model identifier: claude-opus-4")
+      && failsWith("modelGpt", "has an AI model identifier: gpt-5") && failsWith("modelGptUpper", "has an AI model identifier: GPT-4o")
+      && failsWith("modelSonnetName", "has an AI model identifier: Sonnet 5.5") && failsWith("modelOpusName", "has an AI model identifier: Opus 4.1")
+      && failsWith("modelHaikuName", "has an AI model identifier: Haiku 4.5") && failsWith("modelGemini", "has an AI model identifier: gemini-2.5-pro")
+      && ["plainGh", "plainClaude", "plainOpus", "plainHaiku"].every((name) => results[name].status === 0)
       && results.emojiMidLine.status === 0,
     observed: results,
   };
