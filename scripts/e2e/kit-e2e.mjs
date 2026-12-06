@@ -277,7 +277,7 @@ step("ratchet.mjs and import-boundaries.mjs pass a clean repository and fail an 
   };
 });
 
-step("check-commit-messages.mjs passes a clean message and fails a Claude Code footer line, a Co-Authored-By line naming an AI, and a Claude-Session link", () => {
+step("check-commit-messages.mjs passes a clean message and fails a Claude Code footer line, a Co-Authored-By line naming an AI, a Claude-Session link, and an AI model identifier", () => {
   const repo = tmp("repo");
   git(repo, "init", "-q");
   git(repo, "commit", "-q", "--allow-empty", "-m", "base");
@@ -292,6 +292,11 @@ step("check-commit-messages.mjs passes a clean message and fails a Claude Code f
     coAuthor: "fix: handle empty input\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n",
     session: "fix: handle empty input\n\nClaude-Session: https://claude.ai/code/session_1\n",
     emojiMidLine: `fix: handle empty input ${robot} quickly\n`,
+    ordinary1: "fix(hermes): retry the gh api read\n",
+    ordinary2: "chore: bump the claude plugin cache\n",
+    ordinary3: "docs: describe the opus magnum release\n",
+    ordinary4: "feat: haiku-style status lines\n",
+    ...Object.fromEntries(["claude-sonnet-5-5", "claude-opus-4", "gpt-5", "GPT-4o", "Sonnet 5.5", "Opus 4.1", "Haiku 4.5", "gemini-2.5-pro"].map((id) => [`model ${id}`, `fix: handle empty input\n\nTuned against ${id}.\n`])),
   };
   const results = {};
   for (const [name, message] of Object.entries(messages)) {
@@ -308,7 +313,9 @@ step("check-commit-messages.mjs passes a clean message and fails a Claude Code f
       && failsWith("fullFooter", "has a Claude Code footer line:") && failsWith("emojiLine", `has a Claude Code footer line: ${robot} anything at all`)
       && failsWith("emojiLineIndented", `has a Claude Code footer line: ${robot}`) && failsWith("bracketedLine", "has a Claude Code footer line: Generated with [Claude Code]")
       && failsWith("coAuthor", "has a Co-Authored-By line naming an AI:") && failsWith("session", "has a Claude-Session link:")
-      && results.emojiMidLine.status === 0,
+      && results.emojiMidLine.status === 0
+      && ["ordinary1", "ordinary2", "ordinary3", "ordinary4"].every((name) => results[name].status === 0)
+      && ["claude-sonnet-5-5", "claude-opus-4", "gpt-5", "GPT-4o", "Sonnet 5.5", "Opus 4.1", "Haiku 4.5", "gemini-2.5-pro"].every((id) => failsWith(`model ${id}`, `has an AI model identifier: ${id}`)),
     observed: results,
   };
 });
