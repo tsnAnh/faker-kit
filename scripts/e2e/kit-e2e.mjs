@@ -313,6 +313,32 @@ step("check-commit-messages.mjs passes a clean message and fails a Claude Code f
   };
 });
 
+step("check-commit-messages.mjs fails a message naming an AI model identifier and passes ordinary messages that share a word with one", () => {
+  const repo = tmp("repo");
+  git(repo, "init", "-q");
+  git(repo, "commit", "-q", "--allow-empty", "-m", "base");
+  const base = git(repo, "rev-parse", "HEAD").stdout.trim();
+  const named = ["claude-sonnet-5-5", "claude-opus-4", "gpt-5", "GPT-4o", "Sonnet 5.5", "Opus 4.1", "Haiku 4.5", "gemini-2.5-pro"];
+  const ordinary = ["fix(hermes): retry the gh api read", "chore: bump the claude plugin cache", "docs: describe the opus magnum release", "feat: haiku-style status lines"];
+  const check = (message) => {
+    const file = path.join(tmp("message"), "message.txt");
+    write(file, message);
+    git(repo, "commit", "-q", "--allow-empty", "-F", file);
+    const done = run("node", [path.join(KIT, "scripts", "check-commit-messages.mjs"), "--base", base], { cwd: repo });
+    git(repo, "reset", "-q", "--hard", base);
+    return { status: done.status, stdout: done.stdout.trim(), stderr: done.stderr.trim().replace(/^[0-9a-f]{12}/gm, "<sha>").split("\n") };
+  };
+  const results = { named: {}, ordinary: {} };
+  for (const id of named) results.named[id] = check(`chore: update notes\n\nSee ${id} for details.\n`);
+  for (const id of named) results.named[`${id} (alone)`] = check(`${id}\n`);
+  for (const message of ordinary) results.ordinary[message] = check(`${message}\n`);
+  return {
+    ok: Object.entries(results.named).every(([key, found]) => found.status === 1 && found.stderr.some((line) => line.includes("has an AI model identifier:") && line.includes(key.replace(" (alone)", ""))))
+      && Object.values(results.ordinary).every((found) => found.status === 0 && found.stderr.join("") === ""),
+    observed: results,
+  };
+});
+
 function adapter(pluginRoot, event, input, project, data, env = {}) {
   const done = run("node", [path.join(pluginRoot, "agent-hooks", "hook-adapter.mjs"), event], {
     input: JSON.stringify(input),
