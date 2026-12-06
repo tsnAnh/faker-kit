@@ -2969,6 +2969,7 @@ def install_scenario(run: Run, work: Path) -> None:
              "never draft" in playbook_text["engineering-lead-decompose"] and "never draft" in playbook_text["engineering-lead-pr-attribution"]
              and not re.search(r"(?i)open (a |it )?(draft|as draft)|as draft unless", "".join(playbook_text.values()) + rendered_chief)
              and "Never re-run, cancel or start a workflow run" in playbook_text["engineering-lead-chase"] and "mark ready (undraft)" not in playbook_text["engineering-lead-chase"]
+             and "draft PRs or not" not in playbook_text["engineering-lead-onboard"] and "green CI + N approvals" not in playbook_text["engineering-lead-onboard"]
              and "once a week" in cleanup["prompt"] and "once a day" not in cleanup["prompt"] and cleanup["schedule"] == "30 8 * * 1",
              "decompose, pr-attribution, chase, kanban cleanup")
     shipped = [HERMES / "profiles" / "chief" / "SOUL.md", HERMES / "cron" / "chief-jobs.md", *(HERMES / "skills" / n / "SKILL.md" for n in playbook_skills)]
