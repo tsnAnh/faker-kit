@@ -551,3 +551,23 @@ def landing_scenario(run: Run, machine_yaml: str, check_run: Callable[..., dict]
     run.step("landing: a simple green pull request waits while the session of another open unit on it still runs", 61 not in [row["pr"] for row in shared["would_merge"]]
              and any(row["pr"] == 61 and "just started" in row["reason"] for row in shared["holds"]), json.dumps(shared)[:600])
     run.step("landing: no pull request merged twice", len(merged()) == len(set(merged())), json.dumps(merged()))
+    doc_cases = {
+        70: ("doc-merge-page", [("docs/how-to/merge-a-pull-request.md", None)], True),
+        71: ("doc-landing-page", [("docs/landing.md", None), ("docs/guard-rails.md", None)], True),
+        72: ("doc-auth-page", [("docs/auth/overview.md", None)], False),
+        73: ("doc-security-page", [("docs/security.md", None)], False),
+        74: ("doc-migrations-page", [("docs/migrations/plan.md", None)], False),
+        75: ("python-merge-module", [("src/merge.py", None)], False),
+        76: ("python-guard-in-docs", [("docs/tools/guard.py", None)], False),
+        77: ("doc-renamed-from-auth", [("docs/how-to/merge-a-pull-request.md", "docs/auth/overview.md")], False),
+        78: ("doc-renamed-to-auth", [("docs/auth/overview.md", "docs/how-to/merge-a-pull-request.md")], False),
+        79: ("doc-renamed-between-docs", [("docs/how-to/land-a-pull-request.md", "docs/how-to/merge-a-pull-request.md")], True),
+    }
+    for number, (unit, names, _) in doc_cases.items():
+        rows = [{"filename": name, **({"previous_filename": old, "status": "renamed"} if old else {"status": "modified"}), "patch": PATCH, "changes": 2} for name, old in names]
+        pr(number, unit, files=rows, changed=len(rows))
+    docs_dry = land("--dry-run")
+    docs_wanted = {row["pr"] for row in docs_dry["would_merge"]}
+    docs_expected = {number for number, (_, _, simple) in doc_cases.items() if simple}
+    run.step("landing: a docs/ Markdown page is not sensitive for a merge, landing or guard name alone; other sensitive patterns, Python files so named and renames still are",
+             {n for n in doc_cases if n in docs_wanted} == docs_expected, json.dumps(docs_dry)[:700])

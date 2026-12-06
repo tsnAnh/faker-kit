@@ -23,6 +23,7 @@ NONCE = re.compile(r"\A[0-9a-f]{16}\Z")
 DIGEST = re.compile(r"\A[0-9a-f]{64}\Z")
 SESSION = re.compile(r"\A[A-Za-z0-9_.:/-]{1,120}\Z")
 SENSITIVE_WORDS = ("auth", "security", "crypto", "permission", "permissions", "secret", "secrets", "payment", "payments", "billing")
+DOC_NAME_GLOBS = ("**/*guard*", "**/*merge*", "**/*landing*")
 SENSITIVE_GLOBS = (
     "**/migrations/**", "**/migration/**", "**/*.sql",
     *(f"**/{word}{tail}" for word in SENSITIVE_WORDS for tail in ("/**", ".*", "")),
@@ -30,10 +31,19 @@ SENSITIVE_GLOBS = (
     "**/package.json", "**/pnpm-lock.yaml", "**/yarn.lock", "**/package-lock.json", "**/pyproject.toml", "**/uv.lock", "**/requirements*.txt",
     "**/Cargo.toml", "**/Cargo.lock", "**/go.mod", "**/go.sum", "**/pubspec.yaml", "**/pubspec.lock", "**/build.gradle*", "**/libs.versions.toml",
     "**/Podfile", "**/Podfile.lock", "**/Package.swift", "**/Package.resolved", "**/Gemfile", "**/Gemfile.lock",
-    "**/*guard*", "**/*guard*/**", "**/*merge*", "**/*landing*", "**/hooks/**", "scripts/ci/**", "scripts/agent-checks/**", "upstream/**",
+    *DOC_NAME_GLOBS, "**/*guard*/**", "**/hooks/**", "scripts/ci/**", "scripts/agent-checks/**", "upstream/**",
     ".agents/**", ".claude/**", "**/AGENTS.md", "**/CLAUDE.md", "**/.env*",
 )
+DOC_NAME_RULES = tuple(re.compile(glob_regex(glob).pattern, re.IGNORECASE) for glob in DOC_NAME_GLOBS)
 SENSITIVE = (*(re.compile(glob_regex(glob).pattern, re.IGNORECASE) for glob in SENSITIVE_GLOBS), re.compile(r"(?i:\.github/)(?!workflows/)"))
+
+
+def is_doc_page(name: str) -> bool:
+    return name.startswith("docs/") and name.endswith(".md")
+
+
+def is_sensitive(name: str) -> bool:
+    return any(rule.match(name) and not (is_doc_page(name) and rule in DOC_NAME_RULES) for rule in SENSITIVE)
 
 
 @dataclass(frozen=True)
@@ -112,7 +122,7 @@ def parse_verification(value: str) -> Verification:
 
 
 def sensitive_paths(files: tuple[str, ...]) -> list[str]:
-    return sorted({name for name in files if any(rule.match(name) for rule in SENSITIVE)})
+    return sorted({name for name in files if is_sensitive(name)})
 
 
 def simple_problem(facts: Facts) -> str | None:
