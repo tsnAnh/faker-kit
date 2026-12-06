@@ -2951,7 +2951,7 @@ def install_scenario(run: Run, work: Path) -> None:
              cleanup.get("enabled") is True and cleanup.get("schedule") == "30 8 * * 1" and cleanup.get("skill") == "chief" and cleanup.get("deliver") == f"bot-chat:{CHIEF}"
              and cleanup.get("script") == "faker-kit-kanban-cleanup-gate.py"
              and "never set `merged` by hand" in cleanup["prompt"] and "loop set <id> --state merged" not in cleanup["prompt"]
-             and not re.search(r"\bBen\b", cleanup["prompt"]) and "Vietnamese" not in cleanup["prompt"] and "'anh'" not in cleanup["prompt"]
+             and not re.search(r"\bBen\b", cleanup["prompt"]) and "Vietnamese" not in cleanup["prompt"] and "Pal's" not in cleanup["prompt"] and "'anh'" not in cleanup["prompt"]
              and "never write briefs, launch work, merge, pull or clear an andon cord" in cleanup["prompt"] and "NEVER close a card that has an open pull request" in cleanup["prompt"]
              and "[SILENT]" in cleanup["prompt"],
              cleanup.get("schedule", "missing"))
