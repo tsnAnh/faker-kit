@@ -193,9 +193,10 @@ def ops_cases(run: Run, bot: str) -> None:
                        ("an OWNER DECISIONS line that says none", f"{ops}OWNER DECISIONS: none: nothing decided\nNEEDS-MAC-TEST: yes x\n"),
                        ("an empty OWNER DECISIONS line", f"{ops}OWNER DECISIONS:   \nNEEDS-MAC-TEST: no x\n")):
         refused[name] = run.kit("launch", "--brief-file", str(run.brief("fren-env-refused.md", text, decided=False, routed=False)))
-    run.step("ops: a CHANGES: none brief is refused on both backends when the only owner decision is the brief's own OWNER DECISIONS line (self-written, none, empty or missing), and starts and prepares nothing",
+    run.step("ops: a CHANGES: none brief is refused on both backends when the only owner decision is the brief's own OWNER DECISIONS line "
+             "(self-written, none, empty or missing), and starts and prepares nothing",
              all(code == 1 for code, _, _ in refused.values()) and all("OWNER DECISIONS" in err or "recorded by the chief" in err for _, _, err in refused.values())
-             and "recorded by the chief of staff on its part" in refused["a decision the bot wrote itself, on T3"][2] and "recorded by the chief of staff on its part" in refused["a decision the bot wrote itself, on cloud"][2]
+             and all("recorded by the chief of staff on its part" in refused[k][2] for k in ("a decision the bot wrote itself, on T3", "a decision the bot wrote itself, on cloud"))
              and "lacks: an `OWNER DECISIONS:` line that is not none" in refused["an OWNER DECISIONS line that says none"][2] and (claude_calls(run), len(records(run, bot))) == before,
              " | ".join(f"{k}: {v[2].strip()[:90]}" for k, v in refused.items()))
     code, normal, err = prepare(run, "csv-export-normal.md", "/faker-mode\n\nGOAL: add a CSV export.\n", bot)

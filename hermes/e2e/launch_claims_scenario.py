@@ -324,7 +324,8 @@ def ops_launch_steps(run: Run, board: Board) -> None:
     t3 = launch("ops-on-t3", "yes the change needs the owner's kubectl")
     printed = json.loads(t3[1]) if t3[0] == 0 else {}
     message = printed.get("call", {}).get("args", {}).get("message", "")
-    run.step("ops launch: a CHANGES: none unit whose part the chief recorded with an owner-sourced decision launches on T3 Code with NEEDS-MAC-TEST: yes, prints the one T3 call with the ops footer and none of "
+    run.step("ops launch: a CHANGES: none unit whose part the chief recorded with an owner-sourced decision launches on T3 Code with NEEDS-MAC-TEST: yes, "
+             "prints the one T3 call with the ops footer and none of "
              "the pull request rules, starts no cloud session, and the card is claimed",
              t3[0] == 0 and printed.get("backend") == "t3code" and printed["call"]["tool"] == LAUNCH and message.count("Ops rule: this unit changes no repository") == 1
              and "Never print a secret value" in message and "what you verified and how" in message and "End with that report" in message and "agent:andon" in message
@@ -335,7 +336,8 @@ def ops_launch_steps(run: Run, board: Board) -> None:
              cloud[0] == 0 and json.loads(cloud[1]).get("backend") == "claude" and claude_calls(run) == before + 1 and sent.count("Ops rule: this unit changes no repository") == 1
              and not any(rule in sent for rule in pr_rules), cloud[2] or sent[-300:].replace("\n", " "))
     refused = {name: launch(name, mac) for name, mac in (("ops-bot-part", "yes x"), ("ops-line-part", "no x"), ("ops-no-part", "yes x"))}
-    run.step("ops launch: a unit whose part holds a decision the bot is the source of, only a decisions line, or no part at all is refused on both backends, because the brief's own OWNER DECISIONS line "
+    run.step("ops launch: a unit whose part holds a decision the bot is the source of, only a decisions line, or no part at all is refused on both backends, "
+             "because the brief's own OWNER DECISIONS line "
              "is not approval; nothing starts and the card stays ready",
              all(r[0] == 1 and "recorded by the chief of staff on its part" in r[2] for r in refused.values()) and claude_calls(run) == before + 1
              and all(status(n) == "ready" for n in refused), " | ".join(f"{k}: {v[2].strip()[:80]}" for k, v in refused.items()))
