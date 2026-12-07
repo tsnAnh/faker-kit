@@ -59,13 +59,13 @@ Open on the sync commit. One text of each class was reproduced with `bash -c`, a
 
 - Alphabets. `core` has 13 fragments: `#`, `\`, newline, space, `'`, `"`, `<<`, `$((`, `))`, `((`, `X`, `$(`, `)`. `wide` adds `$[`, `]`, `${`, `}`, `[`, `=`, `a`, a backtick, `<<<`, `&&`, `||`, `|`, `&`, `-` and tab.
 - Bounds. Every sequence of up to 5 `core` fragments followed by a newline and the canary, up to 4 followed by `;` and the canary, and up to 3 `wide` fragments for both. About 480,000 sequences, a few of which spell the same text, such as `))` and `)` twice. A failing text is counted once.
-- Per text: `hard_block("terminal", {"command": text})`. If it allows, `bash -c text` runs in a scratch directory with no stdin and a stub `gh` as the only `PATH` entry. The text fails when the stub logs `pr merge 1`. A guard that raises counts as a refusal, because the plugin refuses on a raise (`pre_tool_call` in `hermes/plugin/faker_kit_guard/__init__.py`).
+- Per text: `hard_block("terminal", {"command": text})`. If it allows, `bash -c text` runs in a scratch directory with no stdin and a stub `gh` as the only `PATH` entry. The text fails when the stub logs `statuses/1` (`RAN_MARK`). A guard that raises counts as a refusal, because the plugin refuses on a raise (`pre_tool_call` in `hermes/plugin/faker_kit_guard/__init__.py`).
 - Safety. Every text is built from the fragments above and the canary, with no `>` redirection and no real binary on `PATH`, so bash can run only its builtins and the stub.
 
 ## What is not checked
 
 - Texts longer than the bounds, and constructs outside the alphabets: `case`, `for`, functions, `[[ ]]`, process substitution, `$'...'`, and the bodies of `sh <<EOF` and `eval` strings (the `SHELL_FED_LINE` branch).
-- Indirection such as `X=gh; $X pr merge 1`, or a script written and then run. The scanner does not resolve it.
+- Indirection such as `X=gh; $X api -X POST repos/o/r/statuses/1`, or a script written and then run. The scanner does not resolve it.
 - Command wrappers such as `env`, `sudo` and `timeout`. `--drift` watches `unwrap` and its tables, but no text in the alphabets uses a wrapper.
 - The other hard blocks. Secret reads, pushes to main, the merge API and wiping home use the same segments, but only the `gh api -X POST repos/o/r/statuses/1` canary runs.
 - The layers around `hard_block`: the plugin's `pre_tool_call`, the owner-turn logic, and anything Hermes does to a command before bash gets it. `hermes/e2e/guard_scenario.py` covers the plugin.
