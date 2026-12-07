@@ -294,7 +294,7 @@ from faker_kit_session_summary import BODY_SUMMARY, STEER_MESSAGE, closing_comme
 from faker_kit_session_watch import Pass, session_id, watch_sessions
 from faker_kit_story import TOLD_ORIGINS, WRITERS_KEY_PREFIX
 from faker_kit_story_chief import MAX_TOLD_READ, owner_story, parse_told
-from faker_kit_story_reader import NOBODY, Followed, followed_cards, followed_units, read_story, state_of
+from faker_kit_story_reader import NOBODY, Followed, asks_by_unit, followed_cards, followed_units, read_story, state_of
 from faker_kit_story_reader import Reader as StoryReader
 from faker_kit_subscriptions import SUBSCRIPTIONS_FILE, SubscriptionsError, read_store, sync_subscriptions
 from faker_kit_summary_scan import Tally, settle_summary, summary_lines, summary_of
@@ -1891,7 +1891,7 @@ class Kit:
             login = self.acting_login(bot)
         except Refused:
             return []
-        reader = StoryReader(gh, str(bot.project), bot.name, self.now(), login, {c.key: c for c in cards if c.key}, frozenset(str(row["unit"]) for row in asks),
+        reader = StoryReader(gh, str(bot.project), bot.name, self.now(), login, {c.key: c for c in cards if c.key}, asks_by_unit(asks),
                              lambda head, runs, statuses: self.ci_state(gh, head, runs, statuses), SessionReports(self.home, bot.name, self.now))
         return read_story(reader, items, details)
 

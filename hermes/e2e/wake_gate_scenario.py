@@ -1876,6 +1876,53 @@ class Gates:
         self.reset_wake()
         self.reset()
 
+    def done_news(self) -> None:
+        step = self.run.step
+        self.reset()
+        self.reset_wake()
+        self.set_last_run(None)
+        self.serve(STATUS)
+
+        def row(number: int, **changes: object) -> dict:
+            return {"project": "shop", "pr": number, "unit": f"csv-{number}", "origin": "chief", "url": f"https://github.com/acme/shop/pull/{number}", "state": "open", "draft": False,
+                    "ci": "other", "failed": [], "idle": 300.0, "merged_ago": None, "followup_ended": False, "asked": False, "owner_reason": "", "fixing": "nobody yet", "jobs": [],
+                    "title": "Add csv export", "ci_note": "not started: no runner", "finished_ago": None, "asks": [], **changes}
+
+        def sent() -> list[str]:
+            return sorted(key for key in (self.wake_state() or {}).get("sent", []) if "|done|" in key)
+
+        self.say_news([], story=[])
+        self.tick(BABYSIT)
+        self.say_news([], story=[row(71)])
+        working = self.tick(BABYSIT)
+        step("done news: a pull request whose session has not ended its turn starts nothing", working.returncode == 0 and self.loop_runs() == 0 and sent() == [], self.say(working))
+        said = {"unit": "csv-71", "card": "t_71", "key": "said:csv-71:0123456789abcdef:1796001000",
+                "line": "faker-kit session: unit csv-71 (card t_71) ended its turn. This is its full closing message.\n<untrusted source=\"session\">\nDone: one.\n</untrusted>"}
+        self.program("loop-reconcile", json.dumps({**RECONCILE_QUIET, "said": [said]}))
+        self.say_news([], story=[row(71, finished_ago=30.0)])
+        finished = self.tick(BABYSIT)
+        again = self.tick(BABYSIT)
+        kept = [(r["pr"], r["finished_ago"], r["ci_note"]) for r in self.wake_file()["story"]["rows"]]
+        step("done news: the tick that sees a session's closing message starts the chief's loop job at once, while CI has not started, once, and keeps the row for the chief",
+             finished.returncode == 0 and "ended its turn" in finished.stdout and self.loop_runs() == 1 and sent() == ["71|done|"] and again.returncode == 0 and self.loop_runs() == 1
+             and kept == [(71, 30.0, "not started: no runner")], self.say(finished))
+        self.program("loop-reconcile", json.dumps(RECONCILE_QUIET))
+        self.say_news([], story=[row(71, finished_ago=5.0, idle=20.0)])
+        pushed = self.tick(BABYSIT)
+        step("done news: a later push to the same pull request and another closing message start nothing more",
+             pushed.returncode == 0 and self.loop_runs() == 1 and sent() == ["71|done|"], self.say(pushed))
+        self.say_news([], story=[row(71, finished_ago=5.0), row(72, finished_ago=60.0)])
+        other = self.tick(BABYSIT)
+        step("done news: a different pull request that finished starts the loop job again", other.returncode == 0 and self.loop_runs() == 2 and sent() == ["71|done|", "72|done|"], self.say(other))
+        unwanted = [row(73, finished_ago=60.0, draft=True), row(74, finished_ago=25 * 3600.0), row(75, finished_ago=60.0, origin="other")]
+        self.say_news([], story=[row(71, finished_ago=5.0), row(72, finished_ago=60.0), *unwanted])
+        quiet = self.tick(BABYSIT)
+        step("done news: a draft, a session that finished more than a day ago and a unit nobody told the chief about start nothing", quiet.returncode == 0 and self.loop_runs() == 2, self.say(quiet))
+        self.program("news", None)
+        self.program("loop-reconcile", json.dumps(RECONCILE_QUIET))
+        self.reset_wake()
+        self.reset()
+
     def owner_asks(self) -> None:
         step = self.run.step
         self.reset()
@@ -1941,5 +1988,6 @@ def fake_wake_scenario(run: Run, hermes: Path, bot: str, chief: str, env: dict[s
         gates.chief_wake()
         gates.main_news()
         gates.writers_news()
+        gates.done_news()
         gates.owner_asks()
         gates.loop()
