@@ -105,7 +105,8 @@ def kit_skill_digest(policy: Policy, skill: str) -> str | None:
 
 
 def human_author(author: object) -> bool:
-    return isinstance(author, dict) and author.get("is_bot") is False and not str(author.get("id") or "").startswith("bot:")
+    identity = author.get("id") if isinstance(author, dict) else None
+    return isinstance(identity, str) and bool(identity) and not identity.startswith("bot:") and isinstance(author, dict) and author.get("is_bot") is not True
 
 
 class Guard:
