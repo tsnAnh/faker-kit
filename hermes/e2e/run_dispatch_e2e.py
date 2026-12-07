@@ -3385,7 +3385,9 @@ def provider_scenario(run: Run, work: Path) -> None:
              ssh_stored.returncode == 0 and listed == [grant] and ssh_cleared.returncode == 0 and yaml.safe_load(guard_before.read_text()).get("ssh_allow") == []
              and len(re.findall(r"^ssh_allow:", guard_before.read_text(), re.M)) == 1, ssh_stored.stderr.strip()[-200:] or ssh_cleared.stderr.strip()[-200:])
     bad_ssh = []
-    for label, entry in (("a key outside .ssh", {**grant, "key": "/srv/key"}), ("no user", {"key": grant["key"], "host": grant["host"]}), ("a host with a path", {**grant, "host": "a/b"}),
+    for label, entry in (("a key outside .ssh", {**grant, "key": "/srv/key"}),
+                         ("a key in another .ssh folder", {**grant, "key": "/srv/app/.ssh/key"}), ("a key below .ssh", {**grant, "key": "~/.ssh/sub/key"}),
+                         ("no user", {"key": grant["key"], "host": grant["host"]}), ("a host with a path", {**grant, "host": "a/b"}),
                          ("an unknown field", {**grant, "port": 22})):
         guard_before.write_bytes(kept_guard)
         machine.write_text(PROVIDER_MACHINE.replace(total_line, total_line + f"  ssh_allow: [{json.dumps(entry)}]\n"))

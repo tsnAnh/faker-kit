@@ -373,7 +373,7 @@ def parse_ssh_allow(value: object) -> tuple[SshGrant, ...]:
         if not isinstance(entry, dict) or set(entry) != {"key", "host", "user"} or not all(isinstance(v, str) for v in entry.values()):
             raise PolicyError(SSH_PROBLEM)
         path = ssh_key_path(entry["key"])
-        if path is None or "/.ssh/" not in path or not SSH_HOST.match(entry["host"]) or not SSH_USER.match(entry["user"]):
+        if path is None or posixpath.dirname(path) != str(Path.home() / ".ssh") or not SSH_HOST.match(entry["host"]) or not SSH_USER.match(entry["user"]):
             raise PolicyError(SSH_PROBLEM)
         found.append(SshGrant(entry["key"], entry["host"].lower(), entry["user"]))
     return tuple(found)
