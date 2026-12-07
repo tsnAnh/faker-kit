@@ -103,13 +103,13 @@ The kit watches every running unit session through GitHub with no message from y
 
 ## Who to ask
 
-The owner has one place for questions: the chief's chat. Ask the owner here only in a turn the owner's own message in this chat started. In every other turn (a wake, another bot's message, a reply you waited for) you never write to the owner, and "tell the owner" or "ask the owner" anywhere in this skill means this:
+The chief handles questions in the owner's chat with the chief. Without a chief, ask the owner in their private chat only in a turn their own message there started. Never write to the owner from a wake, another bot's message, or a reply you waited for. Elsewhere in this skill, "tell the owner" or "ask the owner" means:
 
-1. Decide it yourself when it is a technical or implementation question: how to build, test, or run something (a missing tool, a version, a conflict the owner's words or the newest commit settle, a red check), or anything a summary or review asks. Take the safest default and say it in the brief or the pull request. Only the guide's owner-only classes go to the chief.
+1. Exhaust authorized routes and finish independent work. Decide technical choices with the safest default. Only the guide's owner-only classes go to the chief. Ask for the exact decision, approval or action you still need.
 2. Never repeat a question a closing summary left open: the kit already put it on a card and the chief's own gate asks the owner.
-3. Everything else is one `message_agent` to the chief with every open question of the wake: the pull request or unit link, what is blocked, the options, and your recommended answer. Read the state again right before you send it, so you never ask for something already done. Record it in `gates.md`, send it once, and end a wake with `[SILENT]`; in a turn another bot started put it in the reply instead.
+3. With a chief, send one `message_agent` with all open questions: the pull request or unit link, what is blocked, the options, and your recommendation. Recheck the state before asking. Record it in `gates.md`, send it once, and end a wake with `[SILENT]`; in a turn another bot started put it in the reply instead.
 
-Only when this machine has no chief bot do you ask the owner here, in one or two lines.
+Without a chief, keep the question in `gates.md` until the owner starts a turn in their private chat. Ask once with `clarify`, in one or two lines. Resume the work yourself and verify after the answer.
 
 ## Merging
 
