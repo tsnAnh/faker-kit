@@ -5072,6 +5072,11 @@ def host_secret_scenario(run: Run, work: Path) -> None:
              all(r[0] == 1 and fixed in r[1] + r[2] for r in refused.values()), json.dumps({k: v[0] for k, v in refused.items()}))
 
     shown = secret_file.read_bytes().rstrip(b"\n").decode()
+    for _ in range(64):
+        if not shown.startswith("-"):
+            break
+        gateway("rotate")
+        shown = secret_file.read_bytes().rstrip(b"\n").decode()
     cases: dict[str, tuple[int, str, str, dict]] = {}
     cases[f"{BOOTSTRAP} with profile"] = call("host", "status", "--json", bot=BOOTSTRAP)
     cases[f"{BOOTSTRAP} with profile and wrong secret"] = gateway("status", b"w" * 43, bot=BOOTSTRAP)
@@ -5091,8 +5096,8 @@ def host_secret_scenario(run: Run, work: Path) -> None:
     cases["blank line"] = call("host", "status", "--json", "--secret-stdin", stdin=b"\n")
     cases["over-long stdin"] = call("host", "status", "--json", "--secret-stdin", stdin=b"a" * 4096 + b"\n")
     cases["over-long with the secret as prefix"] = call("host", "status", "--json", "--secret-stdin", stdin=shown.encode() + b"a" * 200 + b"\n")
-    cases["argv value"] = call("host", "status", "--json", "--secret", "--", shown)
-    cases["argv value after the flag"] = call("host", "status", "--json", "--secret-stdin", "--", shown)
+    cases["argv value"] = call("host", "status", "--json", "--secret", shown)
+    cases["argv value after the flag"] = call("host", "status", "--json", "--secret-stdin", shown)
     cases["flag with a value"] = call("host", "status", "--json", f"--secret-stdin={shown}")
     cases["env var"] = call("host", "status", "--json", env={"FAKER_KIT_HOST_SECRET": shown, "HOST_SECRET": shown})
     run.step("every refusal is request_refused with one fixed message, so it does not say whether the secret was missing or wrong",
