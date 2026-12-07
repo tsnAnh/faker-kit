@@ -351,6 +351,7 @@ MERGEABLE_READS = 5
 MERGEABLE_PAUSE_SECONDS = 5.0
 MERGE_WAIT_POLL_SECONDS = 30.0
 MERGE_WAIT_MAX_SECONDS = 1800
+BYPASSED_NOTE_CHARS = 300
 OPEN_WAIT_DEFAULT_SECONDS = 600
 EXIT_REFUSED = 1
 EXIT_AMBIGUOUS = 3
@@ -1062,9 +1063,10 @@ class Kit:
         except ValueError as err:
             raise Refused(str(err)) from err
 
-    def snapshot(self, gh: Gh, pr: int, head: str, default: str, pull: dict, override: Override | None = None) -> Snapshot:
+    def snapshot(self, gh: Gh, pr: int, head: str, default: str, pull: dict, override: Override | None = None, owner_approved: bool = False) -> Snapshot:
         platforms = self.platforms_of(gh.repo)
-        return Snapshot(pr, head, gh.repo, default, self.evidence(gh, pr, head, default, pull, platforms), platforms, override)
+        base = str((pull.get("base") or {}).get("ref") or default) if owner_approved else default
+        return Snapshot(pr, head, gh.repo, base, self.evidence(gh, pr, head, base, pull, platforms), platforms, override, owner_approved)
 
     def ci_state(self, gh: Gh, head: str, runs: list[dict], statuses: list[dict]) -> CiState:
         quotes: dict[int, str] = {}
@@ -1139,7 +1141,7 @@ class Kit:
             if data.get("state") != "open" or data.get("merged_at"):
                 raise Refused(f"#{pr} is already {'merged' if data.get('merged_at') else str(data.get('state'))}")
             default = gh.default_branch()
-            if (data.get("base") or {}).get("ref") != default:
+            if (data.get("base") or {}).get("ref") != default and not owner_approved:
                 raise Refused(f"#{pr} {WRONG_BASE} {default}; only the owner merges it on GitHub")
             if data.get("draft") and not may_ready:
                 raise Refused((BULK_DRAFT_HOLD if owner_approved else DRAFT_HOLD).format(number=pr))
@@ -1367,7 +1369,7 @@ class Kit:
                         raise Refused(refused)
                     marked = True
                     data = {**data, "draft": False}
-                snapshot = self.snapshot(gh, pr, head, default, data, override)
+                snapshot = self.snapshot(gh, pr, head, default, data, override, owner_approved)
                 probe = merge_verdict(replace(snapshot, override=None)) if wait else None
                 elapsed = int(self.now() - started)
                 if waited is not None:
@@ -1637,8 +1639,9 @@ class Kit:
                 current = request_of(fresh.header) if fresh is not None else None
                 if fresh is None or fresh.header is None or current is None or current.state != PENDING or current.at != request.at:
                     return {"status": "pending", "reason": "the request changed while it was read"}, None
-                landed, _bypassed, _marked = self.land(bot, pr, True, 0, None, False, override_in(request.words, pr, request.source))
-                kanban.edit_body(fresh.id, fresh.header.with_fields({**request_changes(replace(request, state=MERGED, note="merged")), "Merged-by": merger_text(request.source, request.head, landed)}))
+                landed, bypassed, _marked = self.land(bot, pr, True, 0, None, False, override_in(request.words, pr, request.source))
+                kanban.edit_body(fresh.id, fresh.header.with_fields({**request_changes(replace(request, state=MERGED, note="merged")), "Merged-by": merger_text(request.source, request.head, landed),
+                                                                     "Merge-bypassed": " ".join(scrub("; ".join(bypassed)).split())[:BYPASSED_NOTE_CHARS] or None}))
         except Refused as err:
             return self.waiting(request, now, str(err))
         return {"status": MERGED, "head": landed, "approved_head": request.head, "source": request.source}, {"key": f"merged:{tag}", "line": (

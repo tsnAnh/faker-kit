@@ -112,6 +112,7 @@ class Snapshot:
     evidence: Evidence
     platforms: tuple[PlatformRule, ...] = ()
     override: Override | None = None
+    owner_approved: bool = False
 
 
 @dataclass(frozen=True)
@@ -499,7 +500,7 @@ def merge_verdict(snapshot: Snapshot) -> Verdict:
     findings, failed, pending = check_findings(evidence.check_runs, evidence.statuses, head_runs, head, repo, pr, default, evidence.head_ref, evidence.opened, evidence.workflows_match)
     stuck = evidence.ci if evidence.ci is not None and evidence.ci.stuck else None
     platform_failing, platform_waiting = platform_findings(snapshot)
-    if snapshot.override is not None:
+    if snapshot.override is not None or (snapshot.owner_approved and stuck):
         return Merge((*([stuck.text] if stuck else []), *findings, *platform_failing, *platform_waiting))
     if stuck:
         return Block(stuck.text)
