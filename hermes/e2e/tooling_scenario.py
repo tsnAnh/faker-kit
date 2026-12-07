@@ -258,7 +258,10 @@ def playbook_paths_scenario(root: Path, step: Step) -> None:
 
 
 def bash_minor() -> str:
-    done = subprocess.run(["bash", "-c", 'printf "%s.%s" "${BASH_VERSINFO[0]}" "${BASH_VERSINFO[1]}"'], capture_output=True, text=True, check=False)
+    try:
+        done = subprocess.run(["bash", "-c", 'printf "%s.%s" "${BASH_VERSINFO[0]}" "${BASH_VERSINFO[1]}"'], capture_output=True, text=True, check=False)
+    except FileNotFoundError:
+        return ""
     return done.stdout
 
 
