@@ -306,6 +306,10 @@ def parse_machine(data: object) -> Machine:
                    t3code_projects=t3_projects, incident_settings=incident_settings, platform_checks=platform_checks, canary=canary)
 
 
+def load_machine_text(text: str) -> Machine:
+    return parse_machine(yaml.safe_load(text))
+
+
 def load_machine(path: Path) -> Machine:
     try:
         return parse_machine(yaml.safe_load(path.read_text()))
@@ -390,6 +394,22 @@ def with_t3code_projects(text: str, projects: dict[str, str]) -> str:
     if re.search(r"^t3code_projects:", text, re.M):
         return replace_line(r"^t3code_projects:\n(?:[ \t]+[^\n]*\n)*", block, text, "t3code_projects")
     return replace_line(r"^trusted_authors:", block + "trusted_authors:", text, "trusted_authors")
+
+
+def with_machine_t3code_projects(text: str, projects: dict[str, str]) -> str:
+    entries = sorted(projects.items())
+    existing = re.search(r"^([ \t]+)t3code_projects:[ \t]*(?:#[^\n]*)?\n(?:\1[ \t]+[^\n]*\n)*", text, re.M)
+    if existing:
+        indent = existing.group(1)
+        block = f"{indent}t3code_projects:\n" + "".join(f"{indent}  {repo}: {json.dumps(project)}\n" for repo, project in entries)
+        return text[:existing.start()] + block + text[existing.end():]
+    block = "  t3code_projects:\n" + "".join(f"    {repo}: {json.dumps(project)}\n" for repo, project in entries)
+    section = re.search(r"^guard:[ \t]*\n", text, re.M)
+    if section:
+        return text[:section.end()] + block + text[section.end():]
+    if re.search(r"^guard:", text, re.M):
+        raise MachineError("machine.yaml's guard section is not a block, so the T3 project cannot be added to it")
+    return text.rstrip("\n") + "\nguard:\n" + block
 
 
 def edit_guard(text: str, machine: Machine) -> str:

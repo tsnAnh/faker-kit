@@ -29,7 +29,7 @@ BOOTSTRAP = "ong-xay"
 MAPPED_PROJECT = "proj-shop-mapped"
 SEEDED_REPO, SEEDED_PROJECT = "TitoniumLab/titox-mobile-sdk", "03f86665-683a-41b2-9982-f56069044a53"
 NO_PROJECT = "no T3 project for acme/shop: call t3_project_list"
-MAP_STEP = "run faker-kit t3 map acme/shop <project-id>, then run this launch again"
+MAP_STEP = "pipe that result to faker-kit t3 map acme/shop <project-id> --list-stdin, then run this launch again"
 MAP_UUID = "8d1a3c52-6f0e-4b7a-9c1d-2e5f7a9b0c13"
 CHIEF = "ba-truong"
 
@@ -45,6 +45,15 @@ def remove_dispatch(run: Run) -> None:
 
 def claude_calls(run: Run) -> int:
     return len(run.claude_log.read_text().splitlines()) if run.claude_log.exists() else 0
+
+
+def project_list(*entries: dict) -> bytes:
+    return json.dumps({"projects": list(entries)}).encode()
+
+
+def listed(project_id: str, repo: str, **extra: object) -> dict:
+    name = repo.split("/")[1]
+    return {"id": project_id, "name": name, "workspaceRoot": f"/Users/owner/Code/{name}", "repositoryUrl": f"https://github.com/{repo}.git", **extra}
 
 
 def records(run: Run, bot: str) -> list[Path]:
@@ -435,48 +444,90 @@ def override_cases(run: Run, host: Host, bot: str, real: float) -> None:
              code == 1 and NO_PROJECT in instruction and "repository URL or name" in instruction and MAP_STEP in instruction
              and "\n" not in instruction.strip(), instruction[:300])
     unmapped = guard_file.read_text()
+
+    def t3map(repo: str, project: str, listing: bytes | None, who: str | None = bot) -> tuple[int, str, str]:
+        return run.kit("t3", "map", repo, project, *(["--list-stdin"] if listing is not None else []), bot=who, stdin=listing)
+
+    good = project_list(listed(MAP_UUID, "acme/shop"))
     bad_ids = ("proj-shop-mapped", "8D1A3C52-6F0E-4B7A-9C1D", "{" + MAP_UUID + "}", MAP_UUID.replace("-", ""), "../x", MAP_UUID + "0")
-    refusals = [run.kit("t3", "map", "acme/shop", value, bot=bot) for value in bad_ids]
-    elsewhere = run.kit("t3", "map", "acme/crm", MAP_UUID, bot=bot)
+    refusals = [t3map("acme/shop", value, good) for value in bad_ids]
+    elsewhere = t3map("acme/crm", MAP_UUID, project_list(listed(MAP_UUID, "acme/crm")))
     run.step("t3code automap: a project id that is not a UUID is refused with the reason, a project bot maps only its own repository, and guard.yaml stays as it was",
              all(code == 1 and "UUID" in err for code, _, err in refusals) and elsewhere[0] == 1
              and "only its own repository" in elsewhere[2] and guard_file.read_text() == unmapped,
              " | ".join(f"{code} {err.strip()[:80]}" for code, _, err in [*refusals, elsewhere]))
-    code, out, err = run.kit("t3", "map", "Acme/Shop", MAP_UUID.upper(), bot=bot)
-    again = run.kit("t3", "map", "acme/shop", MAP_UUID, bot=bot)
+    mismatches = {
+        "a project that belongs to another repository": project_list(listed(MAP_UUID, "acme/other")),
+        "a project whose URL has the same name under another owner": project_list(listed(MAP_UUID, "evil/shop")),
+        "a project whose ssh remote is another repository": project_list({"id": MAP_UUID, "name": "shop", "remote": "git@github.com:acme/other.git"}),
+        "an id that is not in the list": project_list(listed("5b2c9e41-7d3a-4f68-8a10-c4e6d2b7f905", "acme/shop")),
+        "a project with no repository URL or name": project_list({"id": MAP_UUID, "workspaceRoot": "/Users/owner/Code/shop"}),
+        "a name that is another repository's": project_list({"id": MAP_UUID, "name": "acme/other"}),
+        "input that is not JSON": b"<untrusted>no projects</untrusted>",
+    }
+    outcomes = {label: t3map("acme/shop", MAP_UUID, listing) for label, listing in mismatches.items()}
+    missing_list = t3map("acme/shop", MAP_UUID, None)
+    wrong = [label for label, (code, _, err) in outcomes.items() if code != 1 or "faker-kit: refused: " not in err or "\n" in err.strip()]
+    run.step("t3code automap: t3 map refuses in one sentence a project of another repository, an id missing from the list, a list with no repository, and a bot passing no list",
+             not wrong and "is for acme/other, not acme/shop" in outcomes["a project that belongs to another repository"][2] and missing_list[0] == 1 and "--list-stdin" in missing_list[2]
+             and guard_file.read_text() == unmapped, " | ".join(f"{label}: {err.strip()[:90]}" for label, (_, _, err) in outcomes.items()) if wrong else missing_list[2][:140])
+    code, out, err = t3map("Acme/Shop", MAP_UUID.upper(), project_list({"id": MAP_UUID, "name": "shop"}))
+    again = t3map("acme/shop", MAP_UUID, good)
     code2, mapped, err2 = prepare(run, "automap-unit.md", unit, bot, *flag)
-    run.step("t3code automap: faker-kit t3 map writes the project into guard.yaml (lowercased repository, same result when repeated) and the same launch then prints the T3 call with that projectId",
+    run.step("t3code automap: t3 map writes guard.yaml (lowercased repository, idempotent; a list that names the repository is enough) and the same launch prints the call with that projectId",
              code == 0 and json.loads(out).get("project") == MAP_UUID and again[0] == 0 and guard_file.read_text().count("acme/shop") == 1 and f'acme/shop: "{MAP_UUID}"' in guard_file.read_text()
              and code2 == 0 and mapped.get("backend") == "t3code" and call_args(mapped).get("projectId") == MAP_UUID, err or err2 or json.dumps(mapped)[:200])
+    other_id = "5b2c9e41-7d3a-4f68-8a10-c4e6d2b7f905"
+    remap = t3map("acme/shop", other_id, project_list(listed(other_id, "acme/shop")))
+    run.step("t3code automap: a second t3 map for the same repository replaces the project id, in one entry",
+             remap[0] == 0 and guard_file.read_text().count("acme/shop") == 1 and f'acme/shop: "{other_id}"' in guard_file.read_text() and MAP_UUID not in guard_file.read_text(), remap[2][:160])
 
     guard_file.write_text(kept_guard)
     bots_file.write_text(kept_bots.replace("bots:\n", f"bots:\n  {CHIEF}:\n    role: chief\n  sep-crm:\n    role: project\n    project: crm\n    repo: acme/crm\n", 1))
     refused_chief = prepare(run, "automap-chief.md", unit, CHIEF, writer=bot)
-    mapped_chief = run.kit("t3", "map", "acme/shop", MAP_UUID, bot=CHIEF)
+    mapped_chief = t3map("acme/shop", MAP_UUID, good, CHIEF)
     launched = prepare(run, "automap-chief.md", unit, CHIEF, writer=bot)
     run.step("t3code automap: the chief launches for a project with no T3 project itself: launch --project refuses with the map step, the chief's t3 map maps it, the same launch prints the call",
              refused_chief[0] == 1 and MAP_STEP in refused_chief[2] and mapped_chief[0] == 0 and launched[0] == 0 and launched[1].get("backend") == "t3code"
              and call_args(launched[1]).get("projectId") == MAP_UUID, refused_chief[2] or launched[2] or json.dumps(launched[1])[:200])
     mapped_text = guard_file.read_text()
-    other_id = "5b2c9e41-7d3a-4f68-8a10-c4e6d2b7f905"
-    replaced = run.kit("t3", "map", "acme/shop", other_id, bot=bot)
-    replaced_chief = run.kit("t3", "map", "acme/shop", other_id, bot=CHIEF)
-    stolen = run.kit("t3", "map", "acme/crm", MAP_UUID, bot=CHIEF)
-    seeded_taken = run.kit("t3", "map", "acme/crm", SEEDED_PROJECT, bot=CHIEF)
-    run.step("t3code automap: a bot cannot replace a mapping or point a repository at the T3 project of another repository (mapped or shipped), and guard.yaml stays as it was",
-             all(code == 1 for code, _, _ in (replaced, replaced_chief)) and all("already maps to another T3 project" in err for _, _, err in (replaced, replaced_chief))
-             and all(code == 1 and "already belongs to another repository" in err for code, _, err in (stolen, seeded_taken)) and guard_file.read_text() == mapped_text,
-             " | ".join(err.strip()[:90] for _, _, err in (replaced, replaced_chief, stolen, seeded_taken)))
-    strangers = [run.kit(*argv, bot="not-a-kit-bot") for argv in (("t3", "map", "acme/shop", other_id), ("launch", "--project", "shop", "--brief-file", "x.md"))]
+    stolen = t3map("acme/crm", MAP_UUID, project_list(listed(MAP_UUID, "acme/crm")), CHIEF)
+    seeded_taken = t3map("acme/crm", SEEDED_PROJECT, project_list(listed(SEEDED_PROJECT, "acme/crm")), CHIEF)
+    run.step("t3code automap: a bot cannot point a repository at the T3 project another repository holds (mapped or shipped), even when the list shows it, and guard.yaml stays as it was",
+             all(code == 1 and "already belongs to another repository" in err for code, _, err in (stolen, seeded_taken)) and guard_file.read_text() == mapped_text,
+             " | ".join(err.strip()[:90] for _, _, err in (stolen, seeded_taken)))
+    strangers = [run.kit(*argv, bot="not-a-kit-bot", stdin=good) for argv in (("t3", "map", "acme/shop", other_id, "--list-stdin"), ("launch", "--project", "shop", "--brief-file", "x.md"))]
     run.step("t3code automap: a profile that is not a faker-kit bot is still refused both t3 map and launch, and guard.yaml stays as it was",
              all(code == 1 for code, _, _ in strangers) and guard_file.read_text() == mapped_text, " | ".join(err.strip()[:90] for _, _, err in strangers))
-    stranger_repo = run.kit("t3", "map", "acme/stranger", other_id, bot=CHIEF)
+    stranger_repo = t3map("acme/stranger", other_id, project_list(listed(other_id, "acme/stranger")), CHIEF)
     own_folder = run.kit("launch", "--project", "shop", "--brief-file", str(run.brief_for(CHIEF, "chief-own.md", unit + "NEEDS-MAC-TEST: no e2e fixture\n")), bot=CHIEF)
     run.step("t3code automap: a bot does not map a repository that is not a project on this machine, and the chief launches only a brief the project bot wrote in its own briefs folder",
              stranger_repo[0] == 1 and "not a project on this machine" in stranger_repo[2] and guard_file.read_text() == mapped_text
              and own_folder[0] == 1 and "must be a .md file in" in own_folder[2] and "briefs/meo-beo" in own_folder[2], f"{stranger_repo[2][:100]} | {own_folder[2][:140]}")
-    owner_remap = run.kit("t3", "map", "acme/shop", other_id, bot=None)
-    run.step("t3code automap: the owner's own shell replaces a mapping", owner_remap[0] == 0 and f'acme/shop: "{other_id}"' in guard_file.read_text(), owner_remap[2][:160])
+    kept_machine = run.team / "machine.yaml"
+    kept_machine.write_text(f"version: 1\nbootstrap_bot: {BOOTSTRAP}\nclaude_subscription: false\nguard:\n  trusted_authors:\n    - Codertocat\n  max_in_flight_total: 500\n"
+                            "projects:\n  - bot: meo-beo\n    project: shop\n    repo: acme/shop\n")
+    guard_file.write_text(kept_guard)
+    in_machine = t3map("acme/shop", MAP_UUID, good, CHIEF)
+    first_text = kept_machine.read_text()
+    idempotent = t3map("acme/shop", MAP_UUID, good, CHIEF)
+    after_idempotent = kept_machine.read_text()
+    refused_id = t3map("acme/shop", "not-a-uuid", good, CHIEF)
+    refused_list = t3map("acme/shop", other_id, project_list(listed(other_id, "acme/other")), CHIEF)
+    after_refused = kept_machine.read_text()
+    remapped = t3map("acme/shop", other_id, project_list(listed(other_id, "acme/shop")), CHIEF)
+    final_text = kept_machine.read_text()
+    run.step("t3code automap: t3 map also writes machine.yaml (idempotent, a bad UUID or a mismatched list changes nothing there, a second map replaces the id in one entry)",
+             in_machine[0] == 0 and f'acme/shop: "{MAP_UUID}"' in first_text and "guard:\n  t3code_projects:" in first_text and idempotent[0] == 0 and after_idempotent == first_text
+             and refused_id[0] == 1 and refused_list[0] == 1 and after_refused == first_text and remapped[0] == 0 and final_text.count('acme/shop: "') == 1
+             and f'acme/shop: "{other_id}"' in final_text and MAP_UUID not in final_text and "Codertocat" in final_text, in_machine[2][:200] or final_text[:300])
+    kept_machine.unlink()
+    guard_file.write_text(mapped_text)
+    owner_remap = t3map("acme/shop", other_id, None, None)
+    owner_checked = t3map("acme/shop", MAP_UUID, project_list(listed(MAP_UUID, "acme/other")), None)
+    run.step("t3code automap: the owner's own shell maps with no list, and a list it does pass is checked too",
+             owner_remap[0] == 0 and f'acme/shop: "{other_id}"' in guard_file.read_text() and owner_checked[0] == 1 and "is for acme/other, not acme/shop" in owner_checked[2],
+             owner_remap[2][:160] or owner_checked[2][:160])
     guard_file.write_text(kept_guard)
     run.update_gh(lambda state: state["files"].update({".agents/dispatch.json": json.dumps(claude_repo)}))
     no_project = run.kit("launch", "--brief-file", str(run.brief_for(bot, "chief-no-project.md", unit + "NEEDS-MAC-TEST: no e2e fixture\n")), bot=CHIEF)
