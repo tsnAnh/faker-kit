@@ -2694,7 +2694,7 @@ class Kit:
                 reason = verdict_for(card) if state == "completed" else NEEDS_DECISION.format(state=state)
                 return {**out, "result": "needs_verdict" if state == "completed" else state, "reason": reason, **park(kanban, card, reason),
                         "tell": f"{caller.name}: unit {unit} has no pull request and its thread {state}; decide whether to relaunch or close it, then run faker-kit loop close {unit}"
-                        + (" --as verified --evidence \"<its report>\"" if state == "completed" and verdict_for(card) == NEEDS_REPORT else "")}
+                        + (" --as verified --evidence - (the report on stdin)" if state == "completed" and verdict_for(card) == NEEDS_REPORT else "")}
             found = reconcile([item], self.pull_reader(caller), CardSettler(kanban, CardLoop(kanban, self.home, caller.name, repos), cards, now, self.repo_id))
             rendered = render(found, "apply")
             settled = bool(found.merged)
@@ -2836,7 +2836,7 @@ class Kit:
 
     def loop_close_verified(self, caller: Bot, target: int | str, reason: str | None, evidence: list[str] | None, dry_run: bool) -> dict:
         if reason is not None:
-            raise Refused("loop close --as verified takes the thread's report in --evidence, not --reason")
+            raise Refused("loop close --as verified takes the thread's report on stdin with --evidence -, not --reason")
         given = verified_report(evidence)
         parse_card_evidence([f"verified={given}"])
         report = without_secrets(given, self.secrets_known())
@@ -4612,14 +4612,15 @@ def parser() -> argparse.ArgumentParser:
     cmd.add_argument("--refs", action="store_true", help="loop backfill: number your cards that have no reference, writing only the Ref field of the footer")
     cmd.add_argument("--text", help="loop title: the new short phrase; the reference stays at the front")
     cmd.add_argument("--as", dest="close_as", choices=(*CLOSE_KINDS, VERIFIED_CLOSE),
-                     help=f"loop close: what kind of close this is (default abandoned); {VERIFIED_CLOSE} closes an ops unit that changes no repository on its report, given in --evidence")
+                     help=f"loop close: what kind of close this is (default abandoned); {VERIFIED_CLOSE} closes an ops unit that changes no repository on its report, "
+                          "read from stdin with --evidence -")
     cmd.add_argument("--state")
     cmd.add_argument("--pr", type=int, action="append", default=[])
     cmd.add_argument("--waits-on")
     cmd.add_argument("--reported", action="store_true")
     cmd.add_argument("--evidence", action="append", default=[], metavar="STAGE=REF",
                      help="loop set: a one-line reference proving STAGE (built, installed, or verified); repeatable; "
-                          "loop close --as verified: the one-line report, given once, or - to read it from stdin")
+                          "loop close --as verified: only -, which reads the one-line report from stdin (never in argv)")
     cmd.add_argument("--all", action="store_true", help="loop show: closed entries too; loop check: also list duplicate evidence rows per card (read only)")
     cmd = sub.add_parser("session")
     cmd.add_argument("action", choices=["summary", "steer", "conflicts", "ci", "verify", "report", "answer", "followup"])
@@ -4790,7 +4791,12 @@ def run_command(args: argparse.Namespace, kit: Kit, who: str, stdin: IO[bytes]) 
             return kit.loop_told(caller, args.keys)
         if args.action == "story":
             return kit.loop_story(caller, parse_told(stdin.read(MAX_TOLD_READ)) if args.told_stdin else set())
-        evidence = [" ".join(stdin.read(REPORT_STDIN_BYTES).decode("utf-8", "replace").split())] if args.close_as == VERIFIED_CLOSE and args.evidence == ["-"] else args.evidence
+        evidence = args.evidence
+        if args.action == "close" and args.close_as == VERIFIED_CLOSE:
+            if args.reason is None and evidence != ["-"]:
+                raise Refused("loop close --as verified takes the report only on stdin, so it never shows in a process list: "
+                              "printf '%s' \"<what changed, what was verified and how>\" | faker-kit loop close <unit> --as verified --evidence -; nothing was changed")
+            evidence = [" ".join(stdin.read(REPORT_STDIN_BYTES).decode("utf-8", "replace").split())] if evidence == ["-"] else evidence
         return kit.loop(caller, args.action, args.id, args.state, args.pr, args.waits_on, args.reported, args.all, evidence, args.dry_run, args.apply, args.part,
                         args.reason, args.close_as, args.title, args.text, args.refs, args.thread)
     if args.command == "handoff":

@@ -778,8 +778,8 @@ def close_card(kanban: Kanban, home: Path, role: str, bot: str, project: str | N
 def verified_report(items: list[str] | None) -> str:
     given = items or []
     if len(given) != 1 or not given[0].strip():
-        raise LoopError("loop close --as verified takes the report in one --evidence \"<what changed, what was verified and how>\"; "
-                        "it was empty or given more than once, so nothing was changed")
+        raise LoopError("loop close --as verified reads the report from stdin: printf '%s' \"<what changed, what was verified and how>\" | faker-kit loop close <unit> --as verified --evidence -; "
+                        "it was empty, so nothing was changed")
     return given[0].strip()
 
 

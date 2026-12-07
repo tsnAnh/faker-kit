@@ -398,37 +398,42 @@ def ops_launch_steps(run: Run, board: Board) -> None:
     def state() -> tuple[int, str]:
         return board.mutations(), json.dumps(board.state()["evidence"], sort_keys=True)
 
+    def piped_close(unit_id: str, text: str, *more: str) -> tuple[int, str, str]:
+        return run.kit("loop", "close", unit_id, "--as", "verified", "--evidence", "-", *more, stdin=text.encode(), bot=BOT)
+
     before = state()
     refusals = {
-        "an empty report": project("loop", "close", "ops-on-t3", "--as", "verified", "--evidence", ""),
-        "a blank report": project("loop", "close", "ops-on-t3", "--as", "verified", "--evidence", "   "),
+        "an empty report": piped_close("ops-on-t3", ""),
+        "a blank report": piped_close("ops-on-t3", "   "),
         "no report": project("loop", "close", "ops-on-t3", "--as", "verified"),
+        "a report in argv": project("loop", "close", "ops-on-t3", "--as", "verified", "--evidence", report),
         "two reports": project("loop", "close", "ops-on-t3", "--as", "verified", "--evidence", "one", "--evidence", "two"),
         "a reason instead of a report": project("loop", "close", "ops-on-t3", "--as", "verified", "--reason", "done"),
-        "a report that holds a token": project("loop", "close", "ops-on-t3", "--as", "verified", "--evidence", "ghp_" + "A" * 36),
+        "a report that holds a token": piped_close("ops-on-t3", "ghp_" + "A" * 36),
         "evidence on another close": project("loop", "close", "ops-on-t3", "--as", "junk", "--reason", "x", "--evidence", report),
-        "a code unit of the same verified part": project("loop", "close", "code-in-ops-part", "--as", "verified", "--evidence", report),
-        "a unit of a part with no launch as ops": project("loop", "close", "ops-bot-part", "--as", "verified", "--evidence", report),
-        "an ops unit whose session has not finished": project("loop", "close", "ops-on-cloud", "--as", "verified", "--evidence", report),
-        "a unit with no part": project("loop", "close", "ops-no-part", "--as", "verified", "--evidence", report),
+        "a code unit of the same verified part": piped_close("code-in-ops-part", report),
+        "a unit of a part with no launch as ops": piped_close("ops-bot-part", report),
+        "an ops unit whose session has not finished": piped_close("ops-on-cloud", report),
+        "a unit with no part": piped_close("ops-no-part", report),
     }
-    run.step("ops close: an empty, blank, missing, doubled or token-like report, a reason in place of the report, an ops unit whose session has not finished, and any unit the ops launch "
+    run.step("ops close: an empty, blank, missing, doubled, argv-given or token-like report, a reason in place of the report, an ops unit whose session has not finished, and any unit the ops launch "
              "did not mark (a code unit of the same verified part, or one that never launched) are refused and change nothing; the units stay open",
              all(r[0] != 0 for r in refusals.values()) and state() == before and "report" in refusals["an empty report"][2]
+             and all("only on stdin" in refusals[k][2] for k in ("a report in argv", "two reports", "no report"))
              and all("not an ops unit" in refusals[k][2] for k in ("a code unit of the same verified part", "a unit of a part with no launch as ops"))
              and "not by a verified report" in refusals["a unit with no part"][2] and "has not finished" in refusals["an ops unit whose session has not finished"][2]
              and all(board.by_key()[f"faker-kit:{PROJECT}:{n}"]["status"] not in ("done", "archived") for n in ("ops-on-t3", "ops-on-cloud", "code-in-ops-part")),
              " | ".join(f"{k}: {v[2].strip()[:70]}" for k, v in refusals.items()))
-    dry = json_of(project("loop", "close", "ops-on-t3", "--as", "verified", "--evidence", report, "--dry-run"))
+    dry = json_of(piped_close("ops-on-t3", report, "--dry-run"))
     run.step("ops close: --dry-run names the report it would record and writes nothing",
              dry["closed"] is False and dry["dry_run"] is True and dry["would_record"] == {"verified": report} and state() == before, json.dumps(dry)[:200])
-    closed = json_of(project("loop", "close", "ops-on-t3", "--as", "verified", "--evidence", report))
+    closed = json_of(piped_close("ops-on-t3", report))
     card = board.by_key()[f"faker-kit:{PROJECT}:ops-on-t3"]
     found = [e for e in board.state()["evidence"] if e["task_id"] == card["id"] and e["kind"] == "other_result"]
     run.step("ops close: --as verified on the launched ops unit records one verified result with the report and completes the card, with no pull request recorded or opened",
              closed["closed"] is True and closed["kind"] == "verified" and card["status"] == "done" and len(found) == 1 and report in json.dumps(found[0]["payload"])
              and "PRs:" not in card["body"], json.dumps([card["status"], len(found)]))
-    again = project("loop", "close", "ops-on-t3", "--as", "verified", "--evidence", report)
+    again = piped_close("ops-on-t3", report)
     run.step("ops close: closing it again is refused as already closed", again[0] != 0 and "already closed" in again[2], again[2].strip()[:120])
 
     unit("ops-refused", owned)
@@ -437,7 +442,7 @@ def ops_launch_steps(run: Run, board: Board) -> None:
     leak = "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0"
     piped = f"set the fren ads flag;\nrollout fren-8 ready 2/2; FREN_ADS_KEY={leak} was applied (value not shown)".encode()
     board.set(complete_refuse="pending")
-    shut = run.kit("loop", "close", "ops-refused", "--as", "verified", "--evidence", "-", stdin=piped, bot=BOT)
+    shut = piped_close("ops-refused", piped.decode())
     stuck = json.loads(shut[1]) if shut[0] == 0 else {}
     held = board.by_key()[f"faker-kit:{PROJECT}:ops-refused"]
     run.step("ops close: a report read from stdin has its secret-looking value removed before it reaches the card, and when Kanban refuses the completion the close says the card is not completed and "
