@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from collections.abc import Callable
 from pathlib import Path
 
@@ -24,6 +25,11 @@ RULE = "gh-graphql-read"
 GUARDED = ["hermes/bin/faker_kit.py", "hermes/lib/faker_kit_gh.py"]
 PRODUCTION = GUARDED[0]
 COVERED = ["hermes/*.py", ":(exclude)hermes/e2e/*", ":(exclude)hermes/vendor/*"]
+VERIFICATION_SKILLS = KIT / ".agents" / "skills"
+VERIFICATION_SCRIPTS = {"verify-guard-shell-scanner": ("scanner-check.py", "--max-atoms", "3", "--jobs", "2")}
+SCRIPT_SUFFIXES = (".py", ".sh", ".mjs")
+VERIFICATION_BASH_MINORS = ("5.2", "5.3")
+SKIP_VERIFICATION_ENV = "E2E_SKIP_VERIFICATION_SCRIPTS"
 
 Step = Callable[[str, bool, str], None]
 
@@ -250,3 +256,30 @@ def playbook_paths_scenario(root: Path, step: Step) -> None:
     gone = sorted(name for name in found if not (PLAYBOOKS / name).is_file())
     step("a skill that names a playbook the vendored folder lacks is found, and one that names an existing playbook is not",
          gone == ["ghost.md"] and sorted(found) == ["babysit.md", "ghost.md", "shipping.md"], str(found))
+
+
+def bash_minor(bash: str) -> str:
+    try:
+        done = subprocess.run([bash, "-c", 'printf "%s.%s" "${BASH_VERSINFO[0]}" "${BASH_VERSINFO[1]}"'], capture_output=True, text=True, check=False)
+    except FileNotFoundError:
+        return ""
+    return done.stdout
+
+
+def verification_skills_scenario(step: Step) -> None:
+    shipped = sorted(f"{skill.name}/{script.name}" for skill in VERIFICATION_SKILLS.glob("verify-*") for script in skill.iterdir() if script.suffix in SCRIPT_SUFFIXES)
+    listed = sorted(f"{name}/{command[0]}" for name, command in VERIFICATION_SCRIPTS.items())
+    step("every script a verify-* skill ships is one this suite runs, so a new verification script cannot go unrun", shipped == listed, f"shipped {shipped}; run {listed}")
+    bash = shutil.which("bash") or "bash"
+    found = bash_minor(bash)
+    for name, command in VERIFICATION_SCRIPTS.items():
+        if found not in VERIFICATION_BASH_MINORS:
+            opted_out = bool(os.environ.get(SKIP_VERIFICATION_ENV)) and not os.environ.get("CI")
+            need = f"it needs bash {' or '.join(VERIFICATION_BASH_MINORS)} and this machine has {found or 'none'}"
+            step(f"{name} {'is skipped here by ' + SKIP_VERIFICATION_ENV if opted_out else 'cannot run'}: {need}", opted_out,
+                 f"{SKIP_VERIFICATION_ENV} is set and nothing ran" if opted_out else f"nothing ran; install such a bash, or set {SKIP_VERIFICATION_ENV}=1 off CI to skip on purpose")
+            continue
+        done = subprocess.run([sys.executable, str(VERIFICATION_SKILLS / name / command[0]), *command[1:], "--bash", bash], capture_output=True, text=True, timeout=300, check=False)
+        verdict = next((line for line in done.stdout.splitlines() if line.split(":")[0] in ("PASS", "UNCHANGED")), "")
+        step(f"{name} loads the guard as its plugin package, passes its own controls, and exits 0 with no new failing shell text",
+             done.returncode == 0 and bool(verdict), (done.stderr.strip() or done.stdout.strip())[-300:])

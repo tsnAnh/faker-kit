@@ -5234,6 +5234,11 @@ def scenario_pickup(c: Ctx) -> None:
     pickup_limits_step(run)
 
 
+def scenario_guard(c: Ctx) -> None:
+    guard_scenario.guard_scenario(c.root / "guard", c.recorder().step, c.verdicts.append)
+    tooling_scenario.verification_skills_scenario(c.recorder().step)
+
+
 SCENARIOS: dict[str, Callable[[Ctx], None]] = {
     "launch": lambda c: launch_scenario(c.run()),
     "credential": lambda c: credential_scenario(c.run()),
@@ -5265,7 +5270,7 @@ SCENARIOS: dict[str, Callable[[Ctx], None]] = {
     "prompt-size": lambda c: prompt_size_scenario.prompt_size_scenario(c.run()),
     "routing": lambda c: routing_scenario.routing_scenario(c.run(), routing_rule),
     "playbook-paths": lambda c: tooling_scenario.playbook_paths_scenario(c.root / "playbook-paths", c.recorder().step),
-    "guard": lambda c: guard_scenario.guard_scenario(c.root / "guard", c.recorder().step, c.verdicts.append),
+    "guard": scenario_guard,
     "t3code": lambda c: t3code_scenario.t3code_scenario(c.run(), BOT),
     "import": lambda c: import_scenario.import_scenario(c.run()),
     "owner-merge": scenario_owner_merge,
