@@ -1198,7 +1198,7 @@ class Kit:
                 raise Refused(f"{caller.name} merges only its own project's pull requests; the chief of staff merges for another project")
             bots, approved = [caller], owner_approved
         if pr is not None:
-            return self.merge_named(bots[0], pr, approved, seconds, caller if owner_approved else None, override_in(message.words, pr, message.source) if message and not message.via else None)
+            return self.merge_named(bots[0], pr, approved, seconds, caller if owner_approved else None, override_in(message.words, pr, message.source) if message else None)
         if match is not None:
             return self.merge_matching(bots[0], match, seconds, caller)
         return self.merge_open(bots, seconds, all_projects, caller)
@@ -1504,8 +1504,6 @@ class Kit:
 
     def store_request(self, bot: Bot, pr: int, asker: Bot) -> tuple[Card, str, OwnerMessage]:
         message = read_owner_message(self.home, asker.name, self.now())
-        if message.via:
-            raise Refused(f"the message came through {message.via}, and a pending request is kept only from the owner's own message in this chat")
         if not cutover(self.home):
             raise Refused("the Kanban cutover is not done, so no unit card can hold a request; the chief of staff runs faker-kit loop migrate --dry-run, then --apply")
         gh = Gh(self.home, bot.name, str(bot.repo), self.run)

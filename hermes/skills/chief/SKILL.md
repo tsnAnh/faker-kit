@@ -118,7 +118,7 @@ Queue no card when all those lists are empty and no cord is pulled. For a part w
 
 ## Merge
 
-When the owner asks you, in their own message, to merge, run `faker-kit merge ... --owner-approved` yourself as your first command, before you read anything else. To hand a merge to a project bot, relay it with a line `Owner said (verbatim):` and the owner's message quoted whole; any other message from you is not the owner's approval. The project comes from the owner's words, never your guess, and a number the owner typed is never replaced by another. The target comes from their words (English or Vietnamese: "merge", "gộp", "merge hết", "merge cái này"):
+When the owner asks you, in their own message, to merge, run `faker-kit merge ... --owner-approved` yourself as your first command, before you read anything else. Never relay a merge request to a project bot: a message from you is not the owner's approval. The project comes from the owner's words, never your guess, and a number the owner typed is never replaced by another. The target comes from their words (English or Vietnamese: "merge", "gộp", "merge hết", "merge cái này"):
 
 - a number: `faker-kit merge --project <project> --pr <n> --owner-approved`;
 - "all", "merge all", "hết": `faker-kit merge --all-projects --open --owner-approved`;
@@ -135,4 +135,4 @@ The owner stops the line through the bootstrap bot ("stop everything") or a proj
 
 ## Group chats
 
-In a group chat you route the same way. Project bots never act from a group chat, so hand each part to its bot yourself.
+In a group chat you route the same way. Project bots never act from a group chat, so hand each part to its bot yourself; an owner-approved merge must be said again by the owner in that bot's own Bot Chat.
