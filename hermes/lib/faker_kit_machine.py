@@ -306,11 +306,23 @@ def parse_machine(data: object) -> Machine:
                    t3code_projects=t3_projects, incident_settings=incident_settings, platform_checks=platform_checks, canary=canary)
 
 
-def load_machine(path: Path) -> Machine:
+def read_machine_text(path: Path) -> str:
     try:
-        return parse_machine(yaml.safe_load(path.read_text()))
+        return path.read_text()
     except OSError as err:
         raise MachineError(f"cannot read machine config {path}: {err.strerror}") from None
+
+
+def parse_machine_text(text: str) -> Machine:
+    try:
+        return parse_machine(yaml.safe_load(text))
+    except yaml.YAMLError as err:
+        mark = getattr(err, "problem_mark", None)
+        raise MachineError(f"the machine config is not valid YAML{f' (line {mark.line + 1})' if mark is not None else ''}; nothing was installed") from None
+
+
+def load_machine(path: Path) -> Machine:
+    return parse_machine_text(read_machine_text(path))
 
 
 def secret_env(bot: str) -> str:

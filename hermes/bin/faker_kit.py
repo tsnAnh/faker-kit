@@ -178,6 +178,8 @@ from faker_kit_machine import (
     github_events,
     identity_event,
     load_machine,
+    parse_machine_text,
+    read_machine_text,
     route_url,
     routes,
     secret_env,
@@ -1226,11 +1228,6 @@ class Kit:
         if args.config.resolve() != (self.home / "machine.yaml").resolve():
             raise Refused("install --owner-approved applies only the kept machine config, machine.yaml in the faker-kit home, which the owner edits; another file needs the owner's shell")
         self.owner_message(bot)
-        try:
-            load_machine(args.config)
-        except yaml.YAMLError as err:
-            mark = getattr(err, "problem_mark", None)
-            raise Refused(f"the machine config is not valid YAML{f' (line {mark.line + 1})' if mark is not None else ''}; nothing was installed") from None
 
     def acting_login(self, bot: Bot) -> str:
         try:
@@ -4164,8 +4161,7 @@ class Kit:
         parse_policy(yaml.safe_load(text), self.bots_file(), self.home)
         self.write_private(self.home / "guard.yaml", text)
 
-    def keep_machine(self, config: Path) -> None:
-        text = config.read_text()
+    def keep_machine(self, text: str) -> None:
         kept = self.home / "machine.yaml"
         if not kept.exists() or kept.read_text() != text:
             self.write_private(kept, text)
@@ -4175,7 +4171,8 @@ class Kit:
 
     def install(self, config: Path | None, bootstrap: str | None, model: str | None, subscription: bool, provider: str | None = None, reload_gateway: bool = False) -> dict:
         self.mint_host_secret()
-        machine = load_machine(config) if config else None
+        text = read_machine_text(config) if config else None
+        machine = parse_machine_text(text) if text is not None else None
         if machine:
             self.kit_skill_dirs(machine)
         use_subscription = subscription or bool(machine and machine.claude_subscription)
@@ -4243,8 +4240,8 @@ class Kit:
             verified = self.verify_hooks(item.bot, item.repo, mine, base, secret, reload_gateway, self.profiles.github_login(self.profiles.home(item.bot), self.machine_login()))
             layers[item.project] = verified.layers
             held = held or verified.held
-        if config:
-            self.keep_machine(config)
+        if text is not None:
+            self.keep_machine(text)
         self.profiles.register_update_step()
         broken = [f"{project} {line}; {repair_step(line)}" for project, found in layers.items() for line in self.hook_failures(found)]
         unverified = [f"{p.project} gateway: not answering, so no hook was verified; step left: the owner starts the gateway (`hermes -p default gateway restart`), then `faker-kit refresh`"

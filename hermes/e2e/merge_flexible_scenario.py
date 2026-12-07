@@ -200,6 +200,13 @@ def install_owner_scenario(run: Run, bed_type: Callable[[Run], OwnerBed], machin
         result = install(BOT_NAME, "install my machine config", "--owner-approved", "--model", "other", **OWNER_HOOK)
         run.step("install --owner-approved takes only --config", result[0] == 1 and "takes only --config" in result[2] and guard.read_bytes() == before, result[2].strip()[:160])
 
+        good = config.read_text()
+        config.write_text("api_key: hunter2-not-a-real-key\nbroken: [unclosed\n")
+        result = install(BOT_NAME, "install my machine config", "--owner-approved", **OWNER_HOOK)
+        run.step("install --owner-approved prints only a line number for a machine config that is not valid YAML, never its content, and writes nothing",
+                 result[0] == 1 and "not valid YAML" in result[2] and "hunter2" not in result[1] + result[2] and guard.read_bytes() == before, result[2].strip()[:160])
+        config.write_text(good)
+
         result = install(BOT_NAME, "install my machine config", "--owner-approved", **OWNER_HOOK)
         run.step("install --config --owner-approved from the owner's typed message in a project bot's chat writes guard.yaml from the machine config, and prints no secret",
                  result[0] == 0 and "max_in_flight_total: 77" in guard.read_text() and "host-secret" not in result[1], (result[2] or result[1]).strip()[:200])
