@@ -135,4 +135,4 @@ The owner stops the line through the bootstrap bot ("stop everything") or a proj
 
 ## Group chats
 
-In a group chat you route the same way. Project bots never act from a group chat, so hand each part to its bot yourself; an owner-approved merge reaches the project bot as your `Owner said (verbatim):` relay of the owner's own message.
+In a group chat you route the same way. Project bots never act from a group chat, so hand each part to its bot yourself.
