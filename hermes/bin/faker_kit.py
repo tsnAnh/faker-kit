@@ -1217,6 +1217,8 @@ class Kit:
             raise Refused(f"{bot.name} is a {bot.role} bot; only a project bot or the chief of staff runs install --owner-approved")
         if args.config is None or args.bootstrap_bot or args.model or args.provider or args.claude_subscription:
             raise Refused("install --owner-approved takes only --config <machine.yaml>")
+        if args.config.resolve() != (self.home / "machine.yaml").resolve():
+            raise Refused("install --owner-approved applies only the kept machine config, machine.yaml in the faker-kit home, which the owner edits; another file needs the owner's shell")
         self.owner_message(bot)
         try:
             load_machine(args.config)
