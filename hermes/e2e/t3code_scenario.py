@@ -467,6 +467,9 @@ def override_cases(run: Run, host: Host, bot: str, real: float) -> None:
              all(code == 1 for code, _, _ in (replaced, replaced_chief)) and all("already maps to another T3 project" in err for _, _, err in (replaced, replaced_chief))
              and all(code == 1 and "already belongs to another repository" in err for code, _, err in (stolen, seeded_taken)) and guard_file.read_text() == mapped_text,
              " | ".join(err.strip()[:90] for _, _, err in (replaced, replaced_chief, stolen, seeded_taken)))
+    strangers = [run.kit(*argv, bot="not-a-kit-bot") for argv in (("t3", "map", "acme/shop", other_id), ("launch", "--project", "shop", "--brief-file", "x.md"))]
+    run.step("t3code automap: a profile that is not a faker-kit bot is still refused both t3 map and launch, and guard.yaml stays as it was",
+             all(code == 1 for code, _, _ in strangers) and guard_file.read_text() == mapped_text, " | ".join(err.strip()[:90] for _, _, err in strangers))
     owner_remap = run.kit("t3", "map", "acme/shop", other_id, bot=None)
     run.step("t3code automap: the owner's own shell replaces a mapping", owner_remap[0] == 0 and f'acme/shop: "{other_id}"' in guard_file.read_text(), owner_remap[2][:160])
     guard_file.write_text(kept_guard)
