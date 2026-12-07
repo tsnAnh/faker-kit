@@ -795,6 +795,9 @@ def verified_unit(kanban: Kanban, home: Path, role: str, project: str | None, ta
                         "only an ops unit of a part handed off with --outcome verified closes this way; nothing was changed")
     if not fields.get(OPS_FIELD):
         raise LoopError(f"card {card.id} was not launched from an owner-approved CHANGES: none brief, so it is not an ops unit and only a merged pull request completes it; nothing was changed")
+    if fields.get("Thread-state") != "completed" and not fields.get("Finished"):
+        raise LoopError(f"the session of card {card.id} has not finished: record the completed thread with faker-kit loop thread <unit> --state completed (or wait until the kit records it finished), "
+                        "then close it with the report; nothing was changed")
     if fields.get("PRs") or card.header.lines("PR"):
         raise LoopError(f"card {card.id} records a pull request, so it is not an ops unit; loop reconcile settles it; nothing was changed")
     return card

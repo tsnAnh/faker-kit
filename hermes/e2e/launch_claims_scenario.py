@@ -335,6 +335,17 @@ def ops_launch_steps(run: Run, board: Board) -> None:
     run.step("ops launch: the same approval with NEEDS-MAC-TEST: no launches on Claude Code cloud with the same ops footer and none of the pull request rules",
              cloud[0] == 0 and json.loads(cloud[1]).get("backend") == "claude" and claude_calls(run) == before + 1 and sent.count("Ops rule: this unit changes no repository") == 1
              and not any(rule in sent for rule in pr_rules), cloud[2] or sent[-300:].replace("\n", " "))
+    owner_text = ("/faker-mode\n\nGOAL: set FREN_ADS_ENABLED on the fren deployment.\nCHANGES: none: an ops change on the cluster, no repository\n"
+                  "OWNER DECISIONS: d1: the owner approved this env change on 2026-12-07\n")
+    held = len(records(run, "default"))
+    shell = {}
+    for mac in ("yes", "no"):
+        brief_path = run.brief_for("default", f"ops-shell-{mac}.md", f"{owner_text}NEEDS-MAC-TEST: {mac} x\n", decided=False, routed=False)
+        shell[mac] = run.kit("launch", "--project", PROJECT, "--brief-file", str(brief_path), bot=None)
+    run.step("ops launch: a launch with no project bot (the owner's shell) is refused for an ops brief on both backends, because no unit card carries an owner decision recorded by the chief, "
+             "and nothing starts or is prepared",
+             all(r[0] == 1 and "recorded by the chief of staff on its part" in r[2] for r in shell.values()) and claude_calls(run) == before + 1 and len(records(run, "default")) == held,
+             " | ".join(f"{k}: {v[2].strip()[:90]}" for k, v in shell.items()))
     refused = {name: launch(name, mac) for name, mac in (("ops-bot-part", "yes x"), ("ops-line-part", "no x"), ("ops-no-part", "yes x"))}
     run.step("ops launch: a unit whose part holds a decision the bot is the source of, only a decisions line, or no part at all is refused on both backends, "
              "because the brief's own OWNER DECISIONS line "
@@ -376,32 +387,33 @@ def ops_launch_steps(run: Run, board: Board) -> None:
 
     before = state()
     refusals = {
-        "an empty report": project("loop", "close", "ops-on-cloud", "--as", "verified", "--evidence", ""),
-        "a blank report": project("loop", "close", "ops-on-cloud", "--as", "verified", "--evidence", "   "),
-        "no report": project("loop", "close", "ops-on-cloud", "--as", "verified"),
-        "two reports": project("loop", "close", "ops-on-cloud", "--as", "verified", "--evidence", "one", "--evidence", "two"),
-        "a reason instead of a report": project("loop", "close", "ops-on-cloud", "--as", "verified", "--reason", "done"),
-        "a report that holds a token": project("loop", "close", "ops-on-cloud", "--as", "verified", "--evidence", "ghp_" + "A" * 36),
-        "evidence on another close": project("loop", "close", "ops-on-cloud", "--as", "junk", "--reason", "x", "--evidence", report),
+        "an empty report": project("loop", "close", "ops-on-t3", "--as", "verified", "--evidence", ""),
+        "a blank report": project("loop", "close", "ops-on-t3", "--as", "verified", "--evidence", "   "),
+        "no report": project("loop", "close", "ops-on-t3", "--as", "verified"),
+        "two reports": project("loop", "close", "ops-on-t3", "--as", "verified", "--evidence", "one", "--evidence", "two"),
+        "a reason instead of a report": project("loop", "close", "ops-on-t3", "--as", "verified", "--reason", "done"),
+        "a report that holds a token": project("loop", "close", "ops-on-t3", "--as", "verified", "--evidence", "ghp_" + "A" * 36),
+        "evidence on another close": project("loop", "close", "ops-on-t3", "--as", "junk", "--reason", "x", "--evidence", report),
         "a code unit of the same verified part": project("loop", "close", "code-in-ops-part", "--as", "verified", "--evidence", report),
         "a unit of a part with no launch as ops": project("loop", "close", "ops-bot-part", "--as", "verified", "--evidence", report),
+        "an ops unit whose session has not finished": project("loop", "close", "ops-on-cloud", "--as", "verified", "--evidence", report),
         "a unit with no part": project("loop", "close", "ops-no-part", "--as", "verified", "--evidence", report),
     }
-    run.step("ops close: an empty, blank, missing, doubled or token-like report, a reason in place of the report, and any unit the ops launch did not mark (a code unit of the same verified part, "
-             "or one that never launched) are refused and change nothing; the units stay open",
+    run.step("ops close: an empty, blank, missing, doubled or token-like report, a reason in place of the report, an ops unit whose session has not finished, and any unit the ops launch "
+             "did not mark (a code unit of the same verified part, or one that never launched) are refused and change nothing; the units stay open",
              all(r[0] != 0 for r in refusals.values()) and state() == before and "report" in refusals["an empty report"][2]
              and all("not an ops unit" in refusals[k][2] for k in ("a code unit of the same verified part", "a unit of a part with no launch as ops"))
-             and "not by a verified report" in refusals["a unit with no part"][2]
-             and all(board.by_key()[f"faker-kit:{PROJECT}:{n}"]["status"] not in ("done", "archived") for n in ("ops-on-cloud", "code-in-ops-part")),
+             and "not by a verified report" in refusals["a unit with no part"][2] and "has not finished" in refusals["an ops unit whose session has not finished"][2]
+             and all(board.by_key()[f"faker-kit:{PROJECT}:{n}"]["status"] not in ("done", "archived") for n in ("ops-on-t3", "ops-on-cloud", "code-in-ops-part")),
              " | ".join(f"{k}: {v[2].strip()[:70]}" for k, v in refusals.items()))
-    dry = json_of(project("loop", "close", "ops-on-cloud", "--as", "verified", "--evidence", report, "--dry-run"))
+    dry = json_of(project("loop", "close", "ops-on-t3", "--as", "verified", "--evidence", report, "--dry-run"))
     run.step("ops close: --dry-run names the report it would record and writes nothing",
              dry["closed"] is False and dry["dry_run"] is True and dry["would_record"] == {"verified": report} and state() == before, json.dumps(dry)[:200])
-    closed = json_of(project("loop", "close", "ops-on-cloud", "--as", "verified", "--evidence", report))
-    card = board.by_key()[f"faker-kit:{PROJECT}:ops-on-cloud"]
+    closed = json_of(project("loop", "close", "ops-on-t3", "--as", "verified", "--evidence", report))
+    card = board.by_key()[f"faker-kit:{PROJECT}:ops-on-t3"]
     found = [e for e in board.state()["evidence"] if e["task_id"] == card["id"] and e["kind"] == "other_result"]
     run.step("ops close: --as verified on the launched ops unit records one verified result with the report and completes the card, with no pull request recorded or opened",
              closed["closed"] is True and closed["kind"] == "verified" and card["status"] == "done" and len(found) == 1 and report in json.dumps(found[0]["payload"])
              and "PRs:" not in card["body"], json.dumps([card["status"], len(found)]))
-    again = project("loop", "close", "ops-on-cloud", "--as", "verified", "--evidence", report)
+    again = project("loop", "close", "ops-on-t3", "--as", "verified", "--evidence", report)
     run.step("ops close: closing it again is refused as already closed", again[0] != 0 and "already closed" in again[2], again[2].strip()[:120])

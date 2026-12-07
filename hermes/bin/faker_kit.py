@@ -647,7 +647,7 @@ class Kit:
         history = self.previous_attempts(caller, target, session_unit, text, checks)
         held = self.held_t3_launch(caller, target, session_unit, dispatch)
         unit_card_found = held or self.launch_card(caller, target, brief_file, dispatch, checks, touches)
-        if ops and caller is not None:
+        if ops:
             checks.run(partial(self.require_ops_approval, unit_card_found))
         branches, heads = self.launch_branches(target, session_unit, unit_card_found if held is None else None, text, checks)
         files = self.unit_attachments(unit_card_found)
@@ -714,7 +714,7 @@ class Kit:
         if packet is None or not any(d["source"]["who"].lower() == "owner" for d in packet["decisions"]):
             raise Refused("an ops unit that changes no repository needs the owner's decision recorded by the chief of staff on its part, not written in the brief: the unit's card "
                           "must serve a part handed out with faker-kit handoff --packet whose decisions name the owner as their source (a bot's own OWNER DECISIONS line is not approval); "
-                          "faker-kit loop unit <unit-id> --part <id> links the unit to it")
+                          "faker-kit loop unit <unit-id> --part <id> links the unit to it; a launch with no project bot has no unit card, so it is refused too")
 
     def unit_attachments(self, found: tuple[Kanban, Card] | None) -> tuple[Attachment, ...]:
         if found is None or found[1].header is None:
