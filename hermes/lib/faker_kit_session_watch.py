@@ -26,12 +26,12 @@ from faker_kit_liveness import (
     stamp_time,
 )
 from faker_kit_passes import Checkpoint
-from faker_kit_reports import BLOCKED, DONE, FAILED, IDLE, IDLE_SECONDS, NONCE_FIELD, NOTE_FIELD, STATE_FIELD, SessionReports
+from faker_kit_reports import BLOCKED, DONE, FAILED, IDLE, IDLE_SECONDS, NONCE_FIELD, NOTE_FIELD, OPS_FIELD, STATE_FIELD, SessionReports
 from faker_kit_reviews import instant
 from faker_kit_session_card import steered, steered_at
 from faker_kit_session_summary import closing_comments
 from faker_kit_text import SUMMARY_HEAD, refresh
-from faker_kit_thread import NEEDS_VERDICT, park
+from faker_kit_thread import park, verdict_for
 
 KIT_OWNED = True
 
@@ -210,14 +210,14 @@ def watch_card(p: Pass, card: Card, cards: list[Card], branches: tuple[dict, set
         shown = {**fields, **{k: v for k, v in changes.items() if v is not None}}
         facts = output_of(p, shown, unit, cards, pr, said)
         if facts.startswith(NO_OUTPUT) and p.verdict and card.status in ("ready", "running"):
-            park(p.kanban, card, NEEDS_VERDICT)
+            park(p.kanban, card, verdict_for(card))
         changes.update({"Finished": f"{stamp_of(p.now)} {how}"[:300], "Output": f"{FACTS}{facts}"})
         row["finished"] = how
     changes.update(reported)
     row["wrote"] = write(p, card, changes)
     row.update({"pr": pr, "pushed": changes.get("Pushed"), "head": changes.get("Head"), })
     if (not how and report_state == IDLE and report_at is not None and pr is None and not moved_branch and p.now - report_at >= IDLE_SECONDS and p.steer is not None
-            and fields.get("Backend") != "t3code" and not steered(card.header) and not p.spent()):
+            and fields.get("Backend") != "t3code" and not fields.get(OPS_FIELD) and not steered(card.header) and not p.spent()):
         session = session_id(card.header)
         if session is not None:
             row["steered"] = p.steer(card, session)
