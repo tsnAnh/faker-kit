@@ -3972,7 +3972,7 @@ def profile_validation_scenario(run: Run, other: Run) -> None:
     code, out, err = other.kit("add-project", "acme/chiefchk", "--check", bot=CHIEF)
     checked = json.loads(out) if code == 0 else {}
     code_write, out_write, err_write = other.kit("add-project", "acme/chiefchk", bot=CHIEF)
-    code_other, _, err_other = other.kit("launch", "--project", "crm", "--brief-file", "unused.md", bot=CHIEF)
+    code_other, _, err_other = other.kit("issues", bot=CHIEF)
     run.step("the chief of staff runs add-project only with --check, which writes nothing; without it add-project refuses and writes nothing",
              code == 0 and checked.get("profile") == "missing" and code_write == 1 and "--check" in err_write and not out_write
              and code_other == 1 and "not one of its commands" in err_other and state() == with_chief, (err or err_write or out).strip()[:300])
@@ -5112,7 +5112,7 @@ def host_secret_scenario(run: Run, work: Path) -> None:
     granted = real("host", "status", "--json", "--secret-stdin", stdin=shown.encode() + b"\n", env={"HERMES_HOME": profile_home})
     run.step("a correct secret is what grants the owner commands, not the environment: it is accepted whatever the profile home says, and still no bot gets a command outside its role",
              json.loads(granted.stdout)["code"] != "request_refused" and shown.encode() not in granted.stdout + granted.stderr
-             and "is not one of its commands" in call("launch", "--brief-file", "x", bot=CHIEF)[2], granted.stdout.decode()[:200])
+             and "is not one of its commands" in call("issues", bot=CHIEF)[2], granted.stdout.decode()[:200])
 
     compared: list[tuple[bytes, bytes]] = []
     real_compare = faker_kit.hmac.compare_digest

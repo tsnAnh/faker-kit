@@ -15,6 +15,7 @@ SECTION = ".agents/dispatch.json t3code"
 SETTINGS = ("project", "base_ref", "provider", "model")
 IGNORED_SETTINGS = ("max_in_flight",)
 PROJECT_ID = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._:-]{0,199}\Z")
+PROJECT_UUID = re.compile(r"\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
 PROJECT_PATH = re.compile(r"\A/[^\x00-\x1f\x7f]{1,4095}\Z")
 REF = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._/-]{0,199}\Z")
 SLUG = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}\Z")
@@ -91,6 +92,13 @@ def parse_settings(section: object, default_branch: str) -> T3Settings:
     return T3Settings(project, base, provider, model)
 
 
+def mapped_project(project: str) -> str:
+    found = project.lower()
+    if not PROJECT_UUID.match(found):
+        raise Refused("a T3 project id is the UUID that t3_project_list shows for the project; run it, take the id of the project for this repository, and map that")
+    return found
+
+
 def held_t3code(section: object, repo: str, machine_projects: Mapping[str, str]) -> tuple[object, str | None]:
     held = {**SEEDED_PROJECTS, **machine_projects}.get(repo.lower())
     if held is not None:
@@ -98,7 +106,8 @@ def held_t3code(section: object, repo: str, machine_projects: Mapping[str, str])
     if isinstance(section, dict) and "project" in section:
         return section, (f"no kit-held T3 project for {repo}, so launch reads the t3code object of {DISPATCH_FILE}; "
                          "add the repository under t3code_projects in machine.yaml to stop reading the file")
-    raise Refused(f"no T3 project for {repo}: add it under t3code_projects in machine.yaml")
+    raise Refused(f"no T3 project for {repo}: call t3_project_list and take the project whose repository URL or name is {repo}, "
+                  f"run faker-kit t3 map {repo} <project-id>, then run this launch again")
 
 
 def check_t3code_backend(dispatch: Dispatch, brief_name: str) -> None:

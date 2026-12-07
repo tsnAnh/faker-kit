@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import copy
+import fcntl
 import hashlib
 import hmac
 import http.client
@@ -183,6 +184,7 @@ from faker_kit_machine import (
     secret_env,
     stale_hook,
     stale_route,
+    with_t3code_projects,
 )
 from faker_kit_merge import (
     CI_STUCK_KINDS,
@@ -298,7 +300,7 @@ from faker_kit_story_reader import NOBODY, Followed, asks_by_unit, followed_card
 from faker_kit_story_reader import Reader as StoryReader
 from faker_kit_subscriptions import SUBSCRIPTIONS_FILE, SubscriptionsError, read_store, sync_subscriptions
 from faker_kit_summary_scan import Tally, settle_summary, summary_lines, summary_of
-from faker_kit_t3code import READ_BACK_BYTES, T3CodeLauncher, check_t3code_backend, held_t3code, parse_settings, unit_id, unused_launch, verify_thread
+from faker_kit_t3code import READ_BACK_BYTES, T3CodeLauncher, check_t3code_backend, held_t3code, mapped_project, parse_settings, unit_id, unused_launch, verify_thread
 from faker_kit_text import pull_numbers
 from faker_kit_text import refresh as refresh_text
 from faker_kit_thread import NEEDS_DECISION, NEEDS_VERDICT, THREAD_ID, THREAD_STATES, USAGE, park, record
@@ -368,9 +370,9 @@ UPDATED_AT = re.compile(r"\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z")
 LOOP_ACTIONS = {"chief": ("show", "set", "digest", "migrate", "reconcile", "backfill", "close", "check", "align", "title", "ci", "asks", "story", "told"),
                 "project": ("show", "set", "migrate", "unit", "reconcile", "ready", "land", "backfill", "close", "check", "title", "thread")}
 ROLE_COMMANDS = {
-    "project": {"launch", "merge", "status", "andon", "incidents", "issues", "loop", "news", "session", "item", "pickup", "host", "packet", "gateway", "batch"},
-    "bootstrap": {"add-project", "launch", "status", "andon", "refresh", "import", "gateway", "webhooks"},
-    "chief": {"status", "handoff", "packet", "loop", "item", "add-project", "merge", "refresh", "pickup", "host", "gateway", "webhooks", "canary"},
+    "project": {"launch", "merge", "status", "andon", "incidents", "issues", "loop", "news", "session", "item", "pickup", "host", "packet", "gateway", "batch", "t3"},
+    "bootstrap": {"add-project", "launch", "status", "andon", "refresh", "import", "gateway", "webhooks", "t3"},
+    "chief": {"status", "handoff", "launch", "packet", "loop", "item", "add-project", "merge", "refresh", "pickup", "host", "gateway", "webhooks", "canary", "t3"},
 }
 HOST_BOT_ROLES = ("chief", "project")
 CANARY_FEATURE = "canary"
@@ -761,6 +763,18 @@ class Kit:
         if found.refusal:
             checks.run(partial(self.refuse, found.refusal))
         return found
+
+    def t3_map(self, caller: Bot | None, repo: str, project: str) -> dict:
+        check_repo(repo)
+        found = mapped_project(project)
+        if caller is not None and caller.role == "project" and str(caller.repo).lower() != repo.lower():
+            raise Refused(f"{caller.name} maps only its own repository {caller.repo}; the chief or the bootstrap bot maps another one")
+        with (self.home / "t3-map.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            held = self.policy().t3code_projects
+            if held.get(repo.lower()) != found:
+                self.write_guard(with_t3code_projects((self.home / "guard.yaml").read_text(), {**held, repo.lower(): found}))
+        return {"repo": repo.lower(), "project": found, "mapped": True, "next": "run the launch again"}
 
     def held_t3_launch(self, caller: Bot | None, target: Bot, unit: str | None, dispatch: Dispatch | None) -> tuple[Kanban, Card] | None:
         if unit is None or dispatch is None or dispatch.backend != T3CODE_BACKEND or caller is None or caller.role != "project" or not cutover(self.home):
@@ -4492,6 +4506,12 @@ def parser() -> argparse.ArgumentParser:
     cmd.add_argument("--backend", help="t3code: launch this one unit on T3 Code on the owner's Mac, for a brief whose NEEDS-MAC-TEST line says yes; a project bot only, for its own repository")
     cmd.add_argument("--check", action="store_true", help="run every refusal launch would run, print them all, and start nothing")
     cmd.add_argument("--show-prompt", action="store_true", help="implies --check: print the first message a session gets and its size per component; starts and claims nothing")
+    cmd = sub.add_parser("t3", description="Map a repository to its T3 Code project: faker-kit t3 map OWNER/REPO PROJECT-ID. The id is the UUID that t3_project_list shows for the project; "
+                         "launch prints this command when the kit holds no project for the repository, and a mapped repository launches from then on")
+    steps = cmd.add_subparsers(dest="step", required=True)
+    step = steps.add_parser("map")
+    step.add_argument("repo")
+    step.add_argument("project")
     cmd = sub.add_parser("merge", allow_abbrev=False)
     cmd.add_argument("--pr", type=int)
     cmd.add_argument("--project")
@@ -4654,6 +4674,8 @@ def run_command(args: argparse.Namespace, kit: Kit, who: str, stdin: IO[bytes]) 
         return kit.add_project_envelope(added) if args.json else added
     if args.command == "launch":
         return kit.launch(caller, args.project, args.brief_file, args.model, args.effort, args.check, args.show_prompt, args.backend)
+    if args.command == "t3":
+        return kit.t3_map(caller, args.repo, args.project)
     if args.command == "merge":
         return kit.merge_command(caller, args.pr, args.project, args.owner_approved, args.wait, args.everything, args.all_projects, args.match, args.cancel, args.pending)
     if args.command == "import":

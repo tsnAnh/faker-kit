@@ -378,47 +378,51 @@ GUARD_SCALARS = ("max_in_flight_total", "ask_owner")
 PER_PROJECT_KEY = "max_in_flight_per_project"
 
 
+def replace_line(pattern: str, new: str, source: str, what: str) -> str:
+    out, count = re.subn(pattern, lambda _: new, source, count=1, flags=re.M)
+    if count != 1:
+        raise MachineError(f"guard.yaml has no {what} line to set")
+    return out
+
+
+def with_t3code_projects(text: str, projects: dict[str, str]) -> str:
+    block = "t3code_projects:\n" + "".join(f"  {repo}: {json.dumps(project)}\n" for repo, project in sorted(projects.items()))
+    if re.search(r"^t3code_projects:", text, re.M):
+        return replace_line(r"^t3code_projects:\n(?:[ \t]+[^\n]*\n)*", block, text, "t3code_projects")
+    return replace_line(r"^trusted_authors:", block + "trusted_authors:", text, "trusted_authors")
+
+
 def edit_guard(text: str, machine: Machine) -> str:
     def scalar(value: object) -> str:
         return ("true" if value else "false") if isinstance(value, bool) else str(value)
 
-    def replace(pattern: str, new: str, source: str, what: str) -> str:
-        out, count = re.subn(pattern, lambda _: new, source, count=1, flags=re.M)
-        if count != 1:
-            raise MachineError(f"guard.yaml has no {what} line to set")
-        return out
-
     for key in GUARD_SCALARS:
-        text = replace(rf"^{key}:.*$", f"{key}: {scalar(getattr(machine, key))}", text, key)
+        text = replace_line(rf"^{key}:.*$", f"{key}: {scalar(getattr(machine, key))}", text, key)
     if machine.max_in_flight_per_project is not None:
         line = f"{PER_PROJECT_KEY}: {machine.max_in_flight_per_project}"
         if re.search(rf"^{PER_PROJECT_KEY}:", text, re.M):
-            text = replace(rf"^{PER_PROJECT_KEY}:.*$", line, text, PER_PROJECT_KEY)
+            text = replace_line(rf"^{PER_PROJECT_KEY}:.*$", line, text, PER_PROJECT_KEY)
         else:
-            text = replace(r"^max_in_flight_total:.*$", f"max_in_flight_total: {machine.max_in_flight_total}\n{line}", text, "max_in_flight_total")
+            text = replace_line(r"^max_in_flight_total:.*$", f"max_in_flight_total: {machine.max_in_flight_total}\n{line}", text, "max_in_flight_total")
     if machine.max_in_flight_t3code is not None:
         line = f"{T3CODE_KEY}: {machine.max_in_flight_t3code}"
         if re.search(rf"^{T3CODE_KEY}:", text, re.M):
-            text = replace(rf"^{T3CODE_KEY}:.*$", line, text, T3CODE_KEY)
+            text = replace_line(rf"^{T3CODE_KEY}:.*$", line, text, T3CODE_KEY)
         else:
-            text = replace(r"^max_in_flight_total:.*$", f"max_in_flight_total: {machine.max_in_flight_total}\n{line}", text, "max_in_flight_total")
+            text = replace_line(r"^max_in_flight_total:.*$", f"max_in_flight_total: {machine.max_in_flight_total}\n{line}", text, "max_in_flight_total")
     if machine.t3code_projects:
-        block = "t3code_projects:\n" + "".join(f"  {repo}: {json.dumps(project)}\n" for repo, project in sorted(machine.t3code_projects.items()))
-        if re.search(r"^t3code_projects:", text, re.M):
-            text = replace(r"^t3code_projects:\n(?:[ \t]+[^\n]*\n)*", block, text, "t3code_projects")
-        else:
-            text = replace(r"^trusted_authors:", block + "trusted_authors:", text, "trusted_authors")
+        text = with_t3code_projects(text, machine.t3code_projects)
     if machine.incident_settings:
         block = "incident_settings:\n" + "".join(f"  {repo}: {json.dumps(section)}\n" for repo, section in sorted(machine.incident_settings.items()))
         if re.search(r"^incident_settings:", text, re.M):
-            text = replace(r"^incident_settings:\n(?:[ \t]+[^\n]*\n)*", block, text, "incident_settings")
+            text = replace_line(r"^incident_settings:\n(?:[ \t]+[^\n]*\n)*", block, text, "incident_settings")
         else:
-            text = replace(r"^trusted_authors:", block + "trusted_authors:", text, "trusted_authors")
+            text = replace_line(r"^trusted_authors:", block + "trusted_authors:", text, "trusted_authors")
     if machine.platform_checks:
         block = "platform_checks:\n" + "".join(f"  {repo}: {json.dumps(rules)}\n" for repo, rules in sorted(machine.platform_checks.items()))
         if re.search(r"^platform_checks:", text, re.M):
-            text = replace(r"^platform_checks:\n(?:[ \t]+[^\n]*\n)*", block, text, "platform_checks")
+            text = replace_line(r"^platform_checks:\n(?:[ \t]+[^\n]*\n)*", block, text, "platform_checks")
         else:
-            text = replace(r"^trusted_authors:", block + "trusted_authors:", text, "trusted_authors")
+            text = replace_line(r"^trusted_authors:", block + "trusted_authors:", text, "trusted_authors")
     authors = "trusted_authors:\n" + "".join(f"  - {a}\n" for a in machine.trusted_authors)
-    return replace(r"^trusted_authors:\n(?:[ \t]+-[^\n]*\n|[ \t]*#[^\n]*\n)*", authors, text, "trusted_authors")
+    return replace_line(r"^trusted_authors:\n(?:[ \t]+-[^\n]*\n|[ \t]*#[^\n]*\n)*", authors, text, "trusted_authors")

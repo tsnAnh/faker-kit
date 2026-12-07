@@ -763,6 +763,30 @@ def fast_path_refusals(host: Host) -> None:
                   f"{len(leaked)} of {len(every)} refusals allowed" + (f", first: {leaked[0]['command'][:60]!r} in {leaked[0]['group'][:50]!r}" if leaked else ""))
 
 
+def card_cases(host: Host) -> None:
+    host.policy()
+    host.skills(False)
+    chat = "Which project should the new bot join?"
+    empty = ("Go ahead with this?", "Proceed?", "OK to continue with the plan?", "Go ahead with PR #12?", "Confirm the change for acme/shop?", "Cho làm nhé?")
+    clear = ("Merge PR #12 of acme/shop into main?", "Part 424: should the kit map the repo to its T3 project itself?", "Webhook of acme/shop is broken: reinstall it now?",
+             "Phần 424 đã xong, merge PR #12 chứ?")
+    host.message("run the loop", "chanh-van", turn="t1", platform="cron", synthetic_turn=True)
+    wake = [(text, host.tool("clarify", {"question": text, "choices": ["yes", "no"]}, "chanh-van", label="card from a wake")) for text in (*empty, *clear)]
+    batched = host.tool("clarify", {"questions": [{"question": clear[0]}, {"question": empty[0]}]}, "chanh-van", label="batched card with one empty question")
+    batched_ok = host.tool("clarify", {"questions": [{"question": clear[0]}, {"question": clear[1]}]}, "chanh-van", label="batched card, both clear")
+    host.step("guard: a clarify question from a scheduled job that names no pull request, part, unit or repository, or asks nothing beyond a bare go-ahead, is rejected with how to write it",
+              all(blocked(verdict, "is not self-explanatory") and "name the pull request, part, unit or repository" in verdict["message"] for text, verdict in wake[:len(empty)] if verdict)
+              and all(verdict is not None for _, verdict in wake[:len(empty)]) and blocked(batched, "Go ahead with this?"), "; ".join(f"{text!r} -> {action(v)}" for text, v in wake[:len(empty)]))
+    host.step("guard: a scheduled job's clarify question that names the pull request, part or repository and what it asks passes, alone or batched, in English and Vietnamese",
+              all(verdict is None for _, verdict in wake[len(empty):]) and batched_ok is None, "; ".join(f"{text!r} -> {action(v)}" for text, v in wake[len(empty):]))
+    host.message("which project?", "chanh-van", turn="t2", platform="telegram", synthetic_turn=False)
+    owner_turn = host.tool("clarify", {"question": chat}, "chanh-van", label="card in the owner's own chat")
+    host.message("run the loop", "ong-xay", turn="t1", platform="cron", synthetic_turn=True)
+    bootstrap = host.tool("clarify", {"question": empty[0]}, "ong-xay", label="bootstrap bot's wake")
+    host.step("guard: the same question in the owner's own chat is not checked, and a bootstrap bot's wake is checked like the chief's",
+              owner_turn is None and blocked(bootstrap, "is not self-explanatory"), f"{action(owner_turn)}, {action(bootstrap)}")
+
+
 def guard_scenario(root: Path, step: Step, record: Record) -> None:
     host = Host(root, step, record)
     host.policy()
@@ -783,6 +807,7 @@ def guard_scenario(root: Path, step: Step, record: Record) -> None:
     policy_unreadable(host)
     custom_rules(host)
     chief_work(host)
+    card_cases(host)
     skill_reminders(host)
     no_pyyaml(host)
     scan_limits(host)

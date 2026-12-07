@@ -28,7 +28,10 @@ TTL_SECONDS = 3600
 BOOTSTRAP = "ong-xay"
 MAPPED_PROJECT = "proj-shop-mapped"
 SEEDED_REPO, SEEDED_PROJECT = "TitoniumLab/titox-mobile-sdk", "03f86665-683a-41b2-9982-f56069044a53"
-NO_PROJECT = "no T3 project for acme/shop: add it under t3code_projects in machine.yaml"
+NO_PROJECT = "no T3 project for acme/shop: call t3_project_list"
+MAP_STEP = "run faker-kit t3 map acme/shop <project-id>, then run this launch again"
+MAP_UUID = "8d1a3c52-6f0e-4b7a-9c1d-2e5f7a9b0c13"
+CHIEF = "ba-truong"
 
 
 def dispatch(run: Run, config: object) -> None:
@@ -426,6 +429,37 @@ def override_cases(run: Run, host: Host, bot: str, real: float) -> None:
     report = json.loads(out) if code == 0 else {}
     run.step("t3code override: a repository with no map entry refuses with the one-line fix, starts nothing, and --check lists the same refusal",
              missing[0] and report.get("ok") is False and NO_PROJECT in " ".join(report.get("problems", [])) and report.get("started") is False, missing[1] + out[:200])
+
+    code, _, instruction = prepare(run, "automap-missing.md", unit, bot, *flag)
+    run.step("t3code automap: a missing mapping refuses with the one line: find the project with t3_project_list, map it with faker-kit t3 map, launch again",
+             code == 1 and NO_PROJECT in instruction and "repository URL or name" in instruction and MAP_STEP in instruction
+             and "\n" not in instruction.strip(), instruction[:300])
+    unmapped = guard_file.read_text()
+    bad_ids = ("proj-shop-mapped", "8D1A3C52-6F0E-4B7A-9C1D", "{" + MAP_UUID + "}", MAP_UUID.replace("-", ""), "../x", MAP_UUID + "0")
+    refusals = [run.kit("t3", "map", "acme/shop", value, bot=bot) for value in bad_ids]
+    elsewhere = run.kit("t3", "map", "acme/crm", MAP_UUID, bot=bot)
+    run.step("t3code automap: a project id that is not a UUID is refused with the reason, a project bot maps only its own repository, and guard.yaml stays as it was",
+             all(code == 1 and "UUID" in err for code, _, err in refusals) and elsewhere[0] == 1
+             and "only its own repository" in elsewhere[2] and guard_file.read_text() == unmapped,
+             " | ".join(f"{code} {err.strip()[:80]}" for code, _, err in [*refusals, elsewhere]))
+    code, out, err = run.kit("t3", "map", "Acme/Shop", MAP_UUID.upper(), bot=bot)
+    again = run.kit("t3", "map", "acme/shop", MAP_UUID, bot=bot)
+    code2, mapped, err2 = prepare(run, "automap-unit.md", unit, bot, *flag)
+    run.step("t3code automap: faker-kit t3 map writes the project into guard.yaml (lowercased repository, same result when repeated) and the same launch then prints the T3 call with that projectId",
+             code == 0 and json.loads(out).get("project") == MAP_UUID and again[0] == 0 and guard_file.read_text().count("acme/shop") == 1 and f'acme/shop: "{MAP_UUID}"' in guard_file.read_text()
+             and code2 == 0 and mapped.get("backend") == "t3code" and call_args(mapped).get("projectId") == MAP_UUID, err or err2 or json.dumps(mapped)[:200])
+
+    guard_file.write_text(kept_guard)
+    bots_file.write_text(kept_bots.replace("bots:\n", f"bots:\n  {CHIEF}:\n    role: chief\n", 1))
+    refused_chief = prepare(run, "automap-chief.md", unit, CHIEF)
+    mapped_chief = run.kit("t3", "map", "acme/shop", MAP_UUID, bot=CHIEF)
+    launched = prepare(run, "automap-chief.md", unit, CHIEF)
+    run.step("t3code automap: the chief launches for a project with no T3 project itself: launch --project refuses with the map step, the chief's t3 map maps it, the same launch prints the call",
+             refused_chief[0] == 1 and MAP_STEP in refused_chief[2] and mapped_chief[0] == 0 and launched[0] == 0 and launched[1].get("backend") == "t3code"
+             and call_args(launched[1]).get("projectId") == MAP_UUID, refused_chief[2] or launched[2] or json.dumps(launched[1])[:200])
+    for record in [*records(run, bot), *records(run, CHIEF)]:
+        record.unlink()
+    bots_file.write_text(kept_bots)
 
     guard_file.write_text(kept_guard.replace("trusted_authors:", f't3code_projects:\n  Acme/Shop: "{MAPPED_PROJECT}"\ntrusted_authors:', 1))
     code, printed, err = prepare(run, "override-unit.md", unit, bot, *flag)
