@@ -368,3 +368,40 @@ def ops_launch_steps(run: Run, board: Board) -> None:
     run.step("ops launch: a completed thread of the launched ops unit is told to close with --as verified and its report, and a code unit of the same verified part still gets the folded verdict",
              "--as verified" in ended["ops-on-t3"]["reason"] and "--as verified" in ended["ops-on-t3"]["tell"] and "--as folded" in ended["code-thread"]["reason"]
              and "--as verified" not in ended["code-thread"]["tell"], json.dumps([ended["ops-on-t3"]["reason"][:80], ended["code-thread"]["reason"][:80]]))
+
+    report = "set FREN_ADS_ENABLED=true on the fren deployment (value not shown); rollout fren-7 ready 2/2; GET /healthz 200 and ads slot rendered in the logs"
+
+    def state() -> tuple[int, str]:
+        return board.mutations(), json.dumps(board.state()["evidence"], sort_keys=True)
+
+    before = state()
+    refusals = {
+        "an empty report": project("loop", "close", "ops-on-cloud", "--as", "verified", "--evidence", ""),
+        "a blank report": project("loop", "close", "ops-on-cloud", "--as", "verified", "--evidence", "   "),
+        "no report": project("loop", "close", "ops-on-cloud", "--as", "verified"),
+        "two reports": project("loop", "close", "ops-on-cloud", "--as", "verified", "--evidence", "one", "--evidence", "two"),
+        "a reason instead of a report": project("loop", "close", "ops-on-cloud", "--as", "verified", "--reason", "done"),
+        "a report that holds a token": project("loop", "close", "ops-on-cloud", "--as", "verified", "--evidence", "ghp_" + "A" * 36),
+        "evidence on another close": project("loop", "close", "ops-on-cloud", "--as", "junk", "--reason", "x", "--evidence", report),
+        "a code unit of the same verified part": project("loop", "close", "code-in-ops-part", "--as", "verified", "--evidence", report),
+        "a unit of a part with no launch as ops": project("loop", "close", "ops-bot-part", "--as", "verified", "--evidence", report),
+        "a unit with no part": project("loop", "close", "ops-no-part", "--as", "verified", "--evidence", report),
+    }
+    run.step("ops close: an empty, blank, missing, doubled or token-like report, a reason in place of the report, and any unit the ops launch did not mark (a code unit of the same verified part, "
+             "or one that never launched) are refused and change nothing; the units stay open",
+             all(r[0] != 0 for r in refusals.values()) and state() == before and "report" in refusals["an empty report"][2]
+             and all("not an ops unit" in refusals[k][2] for k in ("a code unit of the same verified part", "a unit of a part with no launch as ops"))
+             and "not by a verified report" in refusals["a unit with no part"][2]
+             and all(board.by_key()[f"faker-kit:{PROJECT}:{n}"]["status"] not in ("done", "archived") for n in ("ops-on-cloud", "code-in-ops-part")),
+             " | ".join(f"{k}: {v[2].strip()[:70]}" for k, v in refusals.items()))
+    dry = json_of(project("loop", "close", "ops-on-cloud", "--as", "verified", "--evidence", report, "--dry-run"))
+    run.step("ops close: --dry-run names the report it would record and writes nothing",
+             dry["closed"] is False and dry["dry_run"] is True and dry["would_record"] == {"verified": report} and state() == before, json.dumps(dry)[:200])
+    closed = json_of(project("loop", "close", "ops-on-cloud", "--as", "verified", "--evidence", report))
+    card = board.by_key()[f"faker-kit:{PROJECT}:ops-on-cloud"]
+    found = [e for e in board.state()["evidence"] if e["task_id"] == card["id"] and e["kind"] == "other_result"]
+    run.step("ops close: --as verified on the launched ops unit records one verified result with the report and completes the card, with no pull request recorded or opened",
+             closed["closed"] is True and closed["kind"] == "verified" and card["status"] == "done" and len(found) == 1 and report in json.dumps(found[0]["payload"])
+             and "PRs:" not in card["body"], json.dumps([card["status"], len(found)]))
+    again = project("loop", "close", "ops-on-cloud", "--as", "verified", "--evidence", report)
+    run.step("ops close: closing it again is refused as already closed", again[0] != 0 and "already closed" in again[2], again[2].strip()[:120])

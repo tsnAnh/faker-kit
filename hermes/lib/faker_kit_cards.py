@@ -34,7 +34,7 @@ from faker_kit_loop import (
 from faker_kit_merge import unit_of
 from faker_kit_packet import packet_of, with_packet
 from faker_kit_refs import belongs_elsewhere, clean_phrase, ensure_prefix, find_ref, foreign, known_ref, next_ref, numbered, owner_of, with_ref
-from faker_kit_reports import reserved_refusal
+from faker_kit_reports import OPS_FIELD, reserved_refusal
 from faker_kit_session_card import steered
 from faker_kit_text import WAITING_FOR_ACCEPTANCE, WAITING_NOTE, one_line, pull_numbers, refresh, summary_of, work_sentence
 from faker_kit_units import brief_source, read_units, unit_index
@@ -793,6 +793,8 @@ def verified_unit(kanban: Kanban, home: Path, role: str, project: str | None, ta
     if fields.get("Outcome", DEFAULT_OUTCOME) != "verified":
         raise LoopError(f"card {card.id} is done by {fields.get('Outcome', DEFAULT_OUTCOME)}, not by a verified report: "
                         "only an ops unit of a part handed off with --outcome verified closes this way; nothing was changed")
+    if not fields.get(OPS_FIELD):
+        raise LoopError(f"card {card.id} was not launched from an owner-approved CHANGES: none brief, so it is not an ops unit and only a merged pull request completes it; nothing was changed")
     if fields.get("PRs") or card.header.lines("PR"):
         raise LoopError(f"card {card.id} records a pull request, so it is not an ops unit; loop reconcile settles it; nothing was changed")
     return card
