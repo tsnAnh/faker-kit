@@ -125,6 +125,9 @@ class Report:
             return self.explicit_state, self.explicit_note, self.explicit_at
         return self.state, self.note, self.at
 
+    def said_at(self, nonce: str) -> float | None:
+        return self.summary_at if self.summary and self.nonce == nonce else None
+
     def asking(self, now: float) -> bool:
         return (self.explicit_state == BLOCKED and self.explicit_at is not None and self.answered is None
                 and (self.answering is None or now - self.answering >= ANSWER_HOLD_SECONDS))

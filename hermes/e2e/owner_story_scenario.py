@@ -6,6 +6,7 @@ import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
+from ci_classification_scenario import PAYMENTS
 from kanban_scenario import BOT, CHIEF, PROJECT, Board, ledger
 
 if TYPE_CHECKING:
@@ -194,3 +195,81 @@ def owner_story_scenario(run: Run, check_run: Callable[..., dict]) -> None:
              bad[0] == 1 and "told" in bad[2] and extra[0] == 1 and "takes no arguments" in extra[2] and wrong[0] == 1 and "not one of" in wrong[2]
              and stray[0] == 1 and "--told-stdin belongs" in stray[2],
              json.dumps([bad[2], extra[2], wrong[2], stray[2]])[:400])
+
+    finished_cases = [(84, "done-no-runner", "owner"), (85, "done-billing", "chief"), (86, "done-passed", "owner"), (87, "done-running", "chief"), (88, "done-quiet", "chief"),
+                      (89, "done-draft", "owner")]
+    run.update_gh(lambda state: state["pulls"].extend({**run.pull(n, sha(n)), "title": f"Change {n} for visitors", "body": f"Unit: {unit}\n\nChange for {unit}", "branch": f"claude/{unit}",
+                                                      **({"draft": True} if n == 89 else {})} for n, unit, _ in finished_cases))
+
+    def seed_finished(state: dict) -> None:
+        dates = state.setdefault("commit_dates", {})
+        for number, minutes in ((84, 45), (85, 10), (86, 10), (87, 10), (88, 10)):
+            dates[sha(number)] = ago(minutes)
+        billed = {**check_run("build", (200 + 85) * 100, "failure"), "id": 8500, "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(run.clock - 3)),
+                  "completed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(run.clock)), "output": {"annotations_count": 1}}
+        state["check_runs"][sha(85)] = [billed]
+        state.setdefault("annotations", {})["8500"] = [{"message": PAYMENTS}]
+        state["check_runs"][sha(86)] = [check_run("build", 8600)]
+        state["check_runs"][sha(87)] = [check_run("build", 8700, "", "in_progress")]
+        state["check_runs"][sha(88)] = [check_run("build", 8800)]
+    run.update_gh(seed_finished)
+    for number, unit, origin in finished_cases:
+        made = project("loop", "unit", unit, "--title", f"Visitors see change {number}", "--pr", str(number), *(["--part", "1"] if origin == "chief" else []))
+        assert made[0] == 0, made
+
+    def finish(unit: str, minutes: float) -> None:
+        nonce = (unit.encode().hex() + "0123456789abcdef")[:16]
+        board.edit_card(key(unit), body=board.body(key(unit)).replace("Kind: unit", f"Kind: unit\nLaunch-nonce: {nonce}", 1))
+        said = run.clock - minutes * 60
+        folder = run.team / "reports" / BOT
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"{unit}.json").write_text(json.dumps({"version": 1, "unit": unit, "nonce": nonce, "launched": said - 600, "session": None, "state": "idle", "note": "", "at": said,
+                                                         "explicit_state": None, "explicit_note": "", "explicit_at": None, "answering": None, "answered": None, "pr": None, "head": "",
+                                                         "summary": "Closing summary:\nDone: the change.\nSkipped: nothing.", "summary_at": said}))
+
+    for unit, minutes in (("done-no-runner", 20), ("done-billing", 15), ("done-passed", 5), ("done-running", 5), ("done-draft", 5)):
+        finish(unit, minutes)
+    ask_item = "\n".join([f"Key: faker-kit:{PROJECT}:item-done-question", "Kind: item", f"Project: {PROJECT}", "Source: summary", "Unit: done-passed", "Item: owner_question", "State: open",
+                          "PRs: 86", "Added: 1.0", "Updated: 1.0"])
+    board.add_card(f"faker-kit:{PROJECT}:item-done-question", "FK-86 open question", f"An open question\n\n{FOOTER}\n{ask_item}", BOT, "ready")
+
+    finished = {row["pr"]: row for row in news().get("story", []) if row["pr"] >= 84}
+    run.step("news: a unit whose session ended its turn with a closing summary carries how long ago it said so, the pull request title and the CI state in plain words: "
+             "no runner, billing, running or passed; a unit that said nothing carries none",
+             sorted(finished) == [84, 85, 86, 87, 88, 89] and [finished[n]["ci_note"] for n in (84, 85, 86, 87, 88)]
+             == ["not started: no runner", "not started: billing", "passed", "running", "passed"]
+             and all(finished[n]["finished_ago"] is not None for n in (84, 85, 86, 87, 89)) and finished[88]["finished_ago"] is None
+             and 19 * 60 <= finished[84]["finished_ago"] <= 21 * 60 and finished[84]["title"] == "Change 84 for visitors", json.dumps(finished[84]))
+    run.step("news: the open owner questions of a unit are listed by their keys on its pull request row, and the other rows list none",
+             finished[86]["asks"] == [f"ask|{PROJECT}|question|faker-kit:{PROJECT}:item-done-question"] and finished[86]["asked"] is True and finished[84]["asks"] == [], json.dumps(finished[86]))
+
+    publish(list(finished.values()))
+    code, report, err = told_story([], "--told-stdin")
+    done = by_pr(report)
+    run.step("loop story: a finished session's pull request is told at once while CI has not started, with its title, the CI state in plain words and no session text; "
+             "a quiet unit, a draft and a unit with nothing to say give no row",
+             code == 0 and sorted(done) == [84, 85, 86, 87] and all(row["events"] == ["done"] for row in done.values()) and done[84]["ci_state"] == "not started: no runner"
+             and done[85]["ci_state"] == "not started: billing" and done[86]["ci_state"] == "passed" and done[87]["ci_state"] == "running"
+             and done[84]["title"] == "Change 84 for visitors" and done[84]["log"] is None and "Closing summary" not in json.dumps(report), err + json.dumps(done)[:600])
+    run.step("loop story: the row lists the keys of the open owner questions for that pull request so the chief puts them in the same item",
+             done[86]["asks"] == finished[86]["asks"] and done[84]["asks"] == [], json.dumps(done[86])[:300])
+    run.step("loop story: done is one key for the pull request and one message key, with no phase",
+             done[84]["keys"] == [f"{PROJECT}#84|done|", f"{PROJECT}#84|msg|1"], json.dumps(done[84]["keys"]))
+    keys_done = sorted(key_ for row in done.values() for key_ in row["keys"])
+    again = by_pr(told_story(keys_done, "--told-stdin")[1])
+    later = alone({**finished[84], "idle": 30.0, "finished_ago": 30.0, "ci_note": "running"}, told=keys_done)
+    run.step("loop story: once its keys are told a pull request is not told done again, not on the next run and not when the session pushes again and ends another turn",
+             again == {} and later == {}, json.dumps([again, later])[:300])
+    elsewhere = alone({**finished[84], "pr": 90, "unit": "done-other"}, told=keys_done)
+    run.step("loop story: a different pull request of the same unit's project is told done on its own", elsewhere.get(90, {}).get("events") == ["done"], json.dumps(elsewhere)[:300])
+    then_red = alone({**finished[84], "ci": "red", "ci_note": "failed", "failed": ["build"], "idle": 600.0}, told=keys_done)
+    run.step("loop story: a done told while CI had not started does not hide the red that comes after", then_red.get(84, {}).get("events") == ["red"], json.dumps(then_red)[:300])
+    both = alone({**finished[84], "ci": "red", "ci_note": "failed", "failed": ["build"], "idle": 600.0})
+    run.step("loop story: a pull request that is already red when its session finishes is one row with both events and one message", both.get(84, {}).get("events") == ["done", "red"]
+             and sum(key_.endswith("|msg|1") for key_ in both[84]["keys"]) == 1, json.dumps(both)[:300])
+    spent_done = [f"{PROJECT}#84|msg|{n}" for n in range(1, 5)]
+    run.step("loop story: done counts toward the four messages of a pull request, and a pull request that spent them is not told done",
+             alone(finished[84], told=spent_done) == {} and alone(finished[84], told=spent_done[:3]).get(84, {}).get("events") == ["done"], "")
+    run.step("loop story: a session that finished more than a day ago is not told done, and neither is a merged, closed or draft pull request",
+             alone({**finished[84], "finished_ago": 25 * 3600.0}) == {} and alone({**finished[84], "state": "merged", "merged_ago": 60.0, "origin": "chief"}) == {}
+             and alone({**finished[84], "state": "closed"}) == {} and alone({**finished[84], "draft": True}) == {}, "")

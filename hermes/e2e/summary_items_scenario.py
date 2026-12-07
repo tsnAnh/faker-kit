@@ -143,14 +143,23 @@ def summary_scenario(run: Run) -> None:
     def gh_writes() -> int:
         return len(writes(run))
 
+    def scanned() -> dict:
+        done = project("item", "scan")
+        assert done[0] == 0, done[2]
+        return json.loads(done[1])
+
+    def histories(name: str) -> list[str]:
+        return [line for r in listing() if r["unit"] == name for line in task(r["card"])["body"].splitlines() if line.startswith("History: ")]
+
     assert chief("loop", "migrate", "--apply")[0] == 0
     assert project("loop", "migrate", "--apply")[0] == 0
     covered_body = ("Unit: sum-cover\n\nResolved: the docs for the export option were not written yet, now added to the readme\n"
                     "Resolved: renamed the export flag in the settings page")
     run.update_gh(lambda state: state["pulls"].extend([
         pull(31, "sum-all"), pull(32, "sum-cover", covered_body), pull(33, "sum-none"), pull(34, "sum-missing"), pull(35, "sum-land"), pull(36, "sum-ask"),
-        pull(37, "sum-note"), pull(38, "sum-gate"), pull(39, "sum-notrun")]))
-    for number, name in ((31, "sum-all"), (32, "sum-cover"), (33, "sum-none"), (34, "sum-missing"), (35, "sum-land"), (36, "sum-ask"), (37, "sum-note"), (38, "sum-gate"), (39, "sum-notrun")):
+        pull(37, "sum-note"), pull(38, "sum-gate"), pull(39, "sum-notrun"), pull(40, "sum-abandoned")]))
+    for number, name in ((31, "sum-all"), (32, "sum-cover"), (33, "sum-none"), (34, "sum-missing"), (35, "sum-land"), (36, "sum-ask"), (37, "sum-note"), (38, "sum-gate"), (39, "sum-notrun"),
+                         (40, "sum-abandoned")):
         if name != "sum-land":
             unit(name, number)
     part = str(json_of(chief("handoff", "--project", PROJECT, "--part", "Visitors export their orders", "--title", "Visitors export their orders", "--decisions", DECISIONS))["id"])
@@ -191,6 +200,13 @@ def summary_scenario(run: Run) -> None:
              all(r["action"] == "exists" for r in again["items"]) and len(again["items"]) == 6 and len(board.state()["tasks"]) == count and board.mutations() == mutations,
              json.dumps(actions(again)))
 
+    mutations = board.mutations()
+    swept = scanned()
+    run.step("item scan: a pull request that is still open keeps every item its closing summary left open, so the owner question stays on the board and the unit stays in progress",
+             len(cards("sum-all")) == 5 and cards("sum-all", "archived") == [] and sum(1 for r in cards("sum-all") if r["class"] == "owner_question") == 1
+             and not any(r.get("action") == "closed" for r in swept["items"]) and histories("sum-all") == [] and "RESOLVED" not in json.dumps(swept),
+             json.dumps([histories("sum-all"), swept["items"]])[:400])
+
     says(33, "Closing summary:\n\n**Done**\n- Added it.\n\n**Skipped**\n- None\n\n**Open questions**\n- n/a\n\n**Blockers**\n- None.\n")
     empty = summary("sum-none")
     unread = summary("sum-missing")
@@ -230,6 +246,17 @@ def summary_scenario(run: Run) -> None:
              actions(notrun) == [("verification_missing", "created")] and blocker in notrun_card.get("body", "")
              and notrun_card.get("title", "").startswith("Verify what was left unverified on #39"), json.dumps(actions(notrun)))
 
+    says(40, "Closing summary:\n\n**Open questions**\n- Should abandoned exports be deleted after a week?\n")
+    abandoned = summary("sum-abandoned")
+    scanned()
+    kept = cards("sum-abandoned")
+    run.update_gh(lambda state: next(p for p in state["pulls"] if p["number"] == 40).update(state="closed"))
+    scanned()
+    run.step("item scan: an item whose pull request was closed without merging is closed with the pull request's own reason and never the review thread's, while it stays open as long as the "
+             "pull request is open",
+             actions(abandoned) == [("owner_question", "created")] and len(kept) == 1 and cards("sum-abandoned") == [] and len(cards("sum-abandoned", "archived")) == 1
+             and histories("sum-abandoned") == ["History: closed: the pull request is no longer open"], json.dumps(histories("sum-abandoned")))
+
     check = project("loop", "check")
     found = json.loads(check[1])["findings"]
     open_items = [f for f in found if f["class"] == "summary_item_open"]
@@ -254,6 +281,10 @@ def summary_scenario(run: Run) -> None:
              "chief's part keeps waiting",
              waiting.get("sum-land", {}).get("items") == [land_card] and "sum-land" not in held["entries"]["merged"] and state_of("sum-land") not in ("merged", "done")
              and board.by_key()[key("sum-land")]["status"] != "done" and part_row is not None and "sum-note" in held["entries"]["merged"], json.dumps(held["entries"]["waiting_on_units"])[:300])
+
+    scanned()
+    run.step("item scan: a merged pull request keeps its open items, because the unit waits for them and a merge is not an answer",
+             len(cards("sum-land")) == 1 and len(cards("sum-ask")) == 1 and len(cards("sum-all")) == 5 and histories("sum-land") == [], json.dumps(histories("sum-land")))
 
     closed = project("item", "close", land_card, "--resolution", "removed the legacy export path in the same release")
     done_card = task(land_card)
@@ -307,6 +338,7 @@ def summary_scenario(run: Run) -> None:
     shutil.copytree(HERMES / "cron" / "scripts", scripts)
     shutil.copy(HERMES / "lib" / "faker_kit_cron_list.py", scripts)
     shutil.copy(HERMES / "lib" / "faker_kit_story.py", scripts)
+    shutil.copy(HERMES / "lib" / "faker_kit_told.py", scripts)
     for path in scripts.glob("*.py"):
         path.write_text(path.read_text().replace("@WRAPPER@", str(work / "faker-kit")).replace("@HERMES_HOME@", str(run.profile)).replace("@FAKER_KIT_HOME@", str(run.team))
                         .replace("@PATH@", str(run.bin)))
@@ -357,6 +389,11 @@ def summary_scenario(run: Run) -> None:
              row.get("kind") == "owner_question" and row.get("card") == gate_card[0]["card"] and chief_rows == [row] and row["url"].endswith("/pull/38")
              and set(row) == {"kind", "key", "project", "unit", "card", "url"},
              json.dumps(row)[:300])
+    marked = chief("loop", "told", "--key", row.get("key", ""))
+    kept = run.team / "gates" / CHIEF / "faker-kit-loop-asks.json"
+    run.step("owner asks: faker-kit loop told takes the key the real loop asks row carries into the asks record the loop gate reads, and a project bot may not run it",
+             marked[0] == 0 and json.loads(marked[1])["told"] == [row["key"]] and json.loads(kept.read_text()) == [row["key"]] and project("loop", "told", "--key", row["key"])[0] == 1,
+             marked[1] + marked[2])
     listed_ask = next(r for r in listing() if r["card"] == gate_card[0]["card"])
     run.step("owner asks: the row and the item's gate line hold no text the session wrote, the card title is a neutral phrase and item id, and the quote is read in the wrapped card text",
              "archived orders" not in json.dumps(row) and "archived orders" not in lines[0] and "archived orders" not in task(gate_card[0]["card"])["title"]

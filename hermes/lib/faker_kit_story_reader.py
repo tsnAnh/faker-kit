@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 
 import faker_kit_ci_red as red
+from faker_kit_attempts import clean_text
 from faker_kit_card_watch import open_card, session_of
 from faker_kit_cards import unit_key
 from faker_kit_ci_log import job_of
@@ -13,10 +14,25 @@ from faker_kit_gh import Gh, Refused
 from faker_kit_kanban import Card
 from faker_kit_merge import PASSING_CONCLUSIONS, CiState, Outcome, from_fork, label_state, parse_checks, unit_of
 from faker_kit_reconcile import CLOSED_UNIT_STATES
-from faker_kit_reports import SessionReports
+from faker_kit_reports import NONCE_FIELD, SessionReports
 from faker_kit_reviews import instant
 from faker_kit_session_card import ci_followups, owner_hold
-from faker_kit_story import CHIEF_ORIGIN, CI_GREEN, CI_OTHER, CI_RED, CLOSED, MERGED_STATE, MERGED_WINDOW_SECONDS, OPEN, OWNER_ORIGIN, TOLD_ORIGINS, Seen
+from faker_kit_story import (
+    CHIEF_ORIGIN,
+    CI_GREEN,
+    CI_OTHER,
+    CI_RED,
+    CI_UNREAD,
+    CLOSED,
+    MERGED_STATE,
+    MERGED_WINDOW_SECONDS,
+    OPEN,
+    OWNER_ORIGIN,
+    TITLE_CHARS,
+    TOLD_ORIGINS,
+    Seen,
+    ci_words,
+)
 from faker_kit_text import pull_numbers
 from faker_kit_units import unit_index
 
@@ -63,6 +79,13 @@ def followed_cards(cards: list[Card], project: str, now: float, unit_ok: Callabl
     return sorted(found, key=lambda item: item.number)
 
 
+def asks_by_unit(asks: list[dict]) -> dict[str, tuple[str, ...]]:
+    found: dict[str, list[str]] = {}
+    for row in asks:
+        found.setdefault(str(row["unit"]), []).append(str(row["key"]))
+    return {unit: tuple(keys) for unit, keys in found.items()}
+
+
 def state_of(detail: dict) -> str:
     return MERGED_STATE if detail.get("merged_at") else CLOSED if detail.get("state") == "closed" else OPEN
 
@@ -79,7 +102,7 @@ class Reader:
     now: float
     login: str
     cards: dict[str, Card]
-    asked: frozenset[str]
+    asks: Mapping[str, tuple[str, ...]]
     ci_state: Callable[[str, list[dict], list[dict]], CiState]
     reports: SessionReports
 
@@ -111,6 +134,14 @@ class Reader:
             return ended, f"session told at {clock(max(told))}"
         return ended, "replacement session started" if self.started(card.slug, number) else NOBODY
 
+    def finished_ago(self, unit: str, number: int) -> float | None:
+        card = self.card_of(unit, number)
+        if card is None or card.header is None:
+            return None
+        report = self.reports.read(card.slug)
+        said = report.said_at(card.header.fields.get(NONCE_FIELD, "")) if report is not None else None
+        return None if said is None else max(0.0, self.now - said)
+
     def seen(self, item: Followed, detail: dict) -> Seen | None:
         number, state = item.number, state_of(detail)
         author = str((detail.get("user") or {}).get("login") or "").lower()
@@ -119,15 +150,17 @@ class Reader:
             return None
         head = str((detail.get("head") or {}).get("sha") or "")
         merged = instant(detail.get("merged_at"))
+        asks = self.asks.get(item.unit, ())
         quiet = Seen(self.project, number, item.unit, item.origin, str(detail.get("html_url") or f"https://github.com/{self.gh.repo}/pull/{number}"), state, bool(detail.get("draft")),
-                     CI_OTHER, (), None, None if merged is None else max(0.0, self.now - merged), False, item.unit in self.asked, "", NOBODY, ())
+                     CI_OTHER, (), None, None if merged is None else max(0.0, self.now - merged), False, bool(asks), "", NOBODY, (),
+                     clean_text(str(detail.get("title") or ""), TITLE_CHARS), CI_UNREAD, self.finished_ago(item.unit, number), asks)
         if state != OPEN or quiet.draft or not head:
             return quiet
         runs, statuses = self.gh.check_runs(head), self.gh.statuses(head)
         kind = self.ci_state(head, runs, statuses).kind
         pending = any(check.outcome is Outcome.PENDING for check in parse_checks(runs, statuses))
         pushed = instant(((self.gh.commit(head).get("commit") or {}).get("committer") or {}).get("date"))
-        quiet = replace(quiet, idle=None if pushed is None else max(0.0, self.now - pushed))
+        quiet = replace(quiet, idle=None if pushed is None else max(0.0, self.now - pushed), ci_note=ci_words(kind, pending))
         if kind == "passed":
             held = self.cards.get(unit_key(self.project, item.unit))
             return replace(quiet, ci=CI_GREEN, owner_reason=owner_hold(held.header, head) if held is not None and held.header is not None else "")

@@ -6,6 +6,7 @@ import pwd
 import re
 import subprocess
 import sys
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -13,6 +14,7 @@ from pathlib import Path
 from typing import NoReturn
 
 import faker_kit_cron_list as cron_list
+import faker_kit_told as told
 
 KIT_OWNED = True
 WRAPPER = "@WRAPPER@"
@@ -288,29 +290,17 @@ def state_path(job: str) -> Path:
     return Path(KIT_HOME) / "gates" / profile_name() / f"{job}.json"
 
 
-def told_path(job: str, kind: str) -> Path:
-    return Path(KIT_HOME) / "gates" / profile_name() / f"{job}-{kind}.json"
-
-
 def read_told(job: str, kind: str) -> set[str]:
-    try:
-        data = json.loads(told_path(job, kind).read_text())
-    except (OSError, ValueError):
-        return set()
-    return {key for key in data if isinstance(key, str)} if isinstance(data, list) else set()
+    return told.read(Path(KIT_HOME), profile_name(), job, kind)
 
 
 def write_told(job: str, keys: set[str], kind: str) -> None:
-    path = told_path(job, kind)
-    temp = path.with_name(f".{path.name}.{os.getpid()}")
-    try:
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as out:
-            out.write(json.dumps(sorted(keys)))
-        temp.replace(path)
-    except OSError:
-        with suppress(OSError):
-            temp.unlink(missing_ok=True)
+    keep_told(job, kind, lambda _: set(keys))
+
+
+def keep_told(job: str, kind: str, change: Callable[[set[str]], set[str]]) -> None:
+    with suppress(OSError):
+        told.update(Path(KIT_HOME), profile_name(), job, kind, change)
 
 
 def read_marks(raw: object) -> dict[str, Mark] | None:

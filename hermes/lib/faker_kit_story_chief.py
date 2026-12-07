@@ -6,7 +6,7 @@ from pathlib import Path
 
 import faker_kit_ci_log as ci_log
 from faker_kit_gh import Refused
-from faker_kit_story import MAIN_KEY_PREFIX, MAIN_RED, OWNER_DECIDES, RED, STUCK, TWO_WRITERS, WRITERS_KEY_PREFIX, Seen, decide, seen_of
+from faker_kit_story import DONE, MAIN_KEY_PREFIX, MAIN_RED, OWNER_DECIDES, RED, STUCK, TWO_WRITERS, WRITERS_KEY_PREFIX, Seen, decide, seen_of
 
 KIT_OWNED = True
 
@@ -96,7 +96,8 @@ def owner_story(home: Path, bots: list[tuple[str, str]], told: set[str], now: fl
                 continue
             rows.append({"project": seen.project, "pr": seen.number, "unit": seen.unit, "url": seen.url, "events": list(story.events), "failed": list(seen.failed),
                          "fixing": seen.fixing, "owner_reason": seen.owner_reason if OWNER_DECIDES in story.events else "",
-                         "log": log_excerpt(seen, read) if RED in story.events or STUCK in story.events else None, "keys": list(story.keys)})
+                         "log": log_excerpt(seen, read) if RED in story.events or STUCK in story.events else None, "keys": list(story.keys),
+                         **({"title": seen.title, "ci_state": seen.ci_note, "asks": list(seen.asks)} if DONE in story.events else {})})
     default_rows, forget = main_story(home, bots, told, now)
     return {"story": [*rows, *default_rows, *writers_story(home, bots, told, now)], "scopes": scopes, "forget": forget}
 
