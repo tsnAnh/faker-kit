@@ -129,7 +129,8 @@ def merge_flexible_scenario(run: Run, bed_type: Callable[[Run], OwnerBed], check
             result = run.kit("merge", "--all-projects", "--open", "--owner-approved", bot=CHIEF, says=None)
             if result[0] == 0 or "owner's own" not in result[2] or bed.landed != len(run.merged()):
                 wrong.append(f"{name}: {result[0]} {(result[2] or result[1]).strip()[:100]}")
-        run.step("merge flexible 8c: a relay of the answer, the answer text from a bot and the answer text in a wake do not make the chief's merge request", not wrong, "; ".join(wrong) or "three refused")
+        run.step("merge flexible 8c: a relay of the answer, the answer text from a bot and the answer text in a wake do not make the chief's merge request",
+                 not wrong, "; ".join(wrong) or "three refused")
 
         bed.gates()
         run.update_gh(lambda state: (state["check_runs"].__setitem__(head, []), state["statuses"].__setitem__(head, [])))
