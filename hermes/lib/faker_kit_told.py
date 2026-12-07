@@ -18,7 +18,7 @@ NAME = r"[a-z0-9][a-z0-9_-]{0,63}"
 KEY_SHAPES = {
     CI_CAUSES: re.compile(r"\A\d{4}-\d{2}-\d{2}\|[A-Za-z0-9-]{1,39}\|[a-z_]{1,40}\|[0-9a-f]{12}\Z"),
     ASKS: re.compile(rf"\Aask\|{NAME}\|question\|[A-Za-z0-9_.:/-]{{1,200}}\Z"),
-    STORY: re.compile(rf"\A(?:{NAME}#\d{{1,9}}\|(?:red|stuck|green|owner-decides|merged|msg)\|[0-9a-f]{{0,12}}|main\|{NAME}\|[0-9a-f]{{12}}|writers\|{NAME}\|[^|\s]{{1,200}}\|[^|\s]{{1,200}})\Z"),
+    STORY: re.compile(rf"\A(?:{NAME}#\d{{1,9}}\|(?:red|stuck|green|owner-decides|merged|done|msg)\|[0-9a-f]{{0,12}}|main\|{NAME}\|[0-9a-f]{{12}}|writers\|{NAME}\|[^|\s]{{1,200}}\|[^|\s]{{1,200}})\Z"),
 }
 
 
