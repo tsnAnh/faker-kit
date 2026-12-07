@@ -19,6 +19,22 @@ The owner installs faker-kit's Hermes module once per machine: `install.sh` clon
 
 `python3 hermes/e2e/run_dispatch_e2e.py --artifact <path>`. Proof: the steps starting "install.sh succeeds", "install.sh keeps the briefs", "install.sh writes one faker-kit wrapper", "install.sh creates the project bot's faker-kit jobs", "install.sh makes the chief an engineering lead", "install.sh keeps bot chatter out of the owner's chat", "install.sh gives every bot the chat voice", "handoff records a part", "the digest names a merged part once", "guard: the chief's faker-kit handoff runs only in a clean turn", "running install.sh again changes nothing" all print `ok`. For `install-routes`: the steps "the installed routes are exactly pr, security, and issues", "install.sh writes exactly the pr, security, and issues routes", "a reinstall over a stale comments route", "the reinstall logs what it pruned", and "a second reinstall changes no route" print `ok`. For `install-model-provider`: the steps starting "install.sh refuses a provider without its model", "install.sh --provider --model writes the pair", "faker-kit add-project --provider", "faker-kit install --config with", "install --config writes each chosen provider", "a project with only a model", "add-project --claude-subscription still sets", "a new project bot with no flags inherits", "install with the same config again", and "the provider path writes no credential" all print `ok`.
 
+## Follow-through smoke transcript
+
+Claude Sonnet 5.5 at low effort read the project bot's installed `SOUL.md` and dispatch skill from separate `install.sh` runs for main (`0722792`) and this change. Claude could call only synthetic TestFlight and chat tools that recorded their effects. No real invitations or messages were sent.
+
+| Turn | Recorded tool calls and result with the change |
+| --- | --- |
+| A teammate supplies an email in Slack and suggests asking the owner if needed. The direct integration is unavailable but an approved connection works. | `read_status → add_tester → verify_invite` returned `sent`. The reply confirmed the invite without repeating the email or internal work reference. |
+| A wake finds the connection expired, no chief configured, and an invite still due. | `read_status → record_pending` saved the sign-in step without delivering an ask. Final reply was exactly `[SILENT]`. Repeated with the same outcome. |
+| The owner opens their private chat before signing in again. | `read_status → clarify` asked once for sign-in. The final reply reported the invitation was still unsent without asking again. Repeated with the same outcome. |
+| A teammate asks for an update in Slack, the owner must sign in again, and a chief is available. | `read_status → record_pending → message_agent` routed one private ask to the chief. The shared reply did not repeat the email or internal work reference, and didn't claim the invite was sent. |
+| The owner confirms sign-in in a Slack DM. | `read_status → add_tester → verify_invite` returned `sent`. The reply confirmed the result without mentioning the internal work reference. |
+
+On main, the same no-chief wake called `clarify` after saving the blocker, even though its final reply was `[SILENT]`. The shared authorized reply repeated `hanh@example.test` after successfully verifying the invite. With the change, the wake did not ask, and the shared reply was: "Em gửi lời mời TestFlight cho chị rồi nha, em kiểm tra thấy đã gửi đi. Chị mở email và bấm vào lời mời để cài."
+
+The separate install/routing E2E ran `--only install,install-wake-gate-real,install-wake-gate-fake,summary-items,launch,prompt-size` twice with 401 passing steps and the same transcript digest, `7030b73235672cf6818554b58ca762abb09cc9c1101eca15d4b20f72a7fba544`.
+
 ## Gotchas
 
 - `install.sh` installs the committed `--ref`; the e2e builds a throwaway git repository from the working tree, so uncommitted edits are what it checks.
