@@ -13,32 +13,14 @@ PREFIX = "mcp__t3code__"
 LAUNCH_TOOL = f"{PREFIX}t3_thread_launch"
 SEND_TOOL = f"{PREFIX}t3_thread_send"
 LAUNCHES = "launches"
+THREAD_IN_RESULT = re.compile(r'threadId\\*"\s*:\s*\\*"([A-Za-z0-9][A-Za-z0-9._:-]{0,99})')
 LAUNCH_TTL_SECONDS = 3600
 RECORD_KEEP_SECONDS = 7 * 24 * 3600
 RECORD_VERSION = 1
 LOCK_NAME = ".lock"
-DENIED_REASONS = {
-    "t3_thread_merge_back": "merging a thread back changes another thread's work, and landing is the owner's",
-    "t3_thread_transfer": "forking or merging a thread starts or changes work outside faker-kit launch",
-    "t3_project_create": "registering a folder on the owner's Mac is the owner's",
-    "t3_project_clone": "cloning onto the owner's Mac is the owner's",
-    "t3_project_update": "a project's settings and saved scripts are the owner's",
-    "t3_project_delete": "deleting a project is the owner's",
-    "t3_worktree_handoff": "handing a thread to a worktree starts work outside faker-kit launch",
-    "t3_environment_link": "linking another machine is the owner's",
-    "t3_environment_unlink": "unlinking another machine is the owner's",
-    "t3_thread_configure": "a thread's model comes from the repository's dispatch.json, not the bot",
-    "t3_thread_send_attachments": "files go to a thread only through the owner",
-    "t3_attachment_prepare_upload": "files go to a thread only through the owner",
-    "t3_attachment_discard": "files go to a thread only through the owner",
-    "create_threads": "a thread starts only through faker-kit launch and t3_thread_launch",
-    "delegate_task": "a thread starts only through faker-kit launch and t3_thread_launch",
-    "request_secret": "a bot never asks for or handles a secret",
-}
 READERS = frozenset({
     "t3_thread_read", "t3_thread_wait", "t3_thread_list", "t3_thread_search", "t3_pending_request", "t3_worktree_status", "t3_worktree_list",
 })
-ALLOWED = READERS | {"t3_thread_launch", "t3_thread_send", "t3_thread_interrupt", "t3_project_list", "t3_project_read"}
 SECRET_SHAPES = re.compile(
     r"gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|xapp-[A-Za-z0-9-]{10,}"
     r"|sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----"
@@ -103,13 +85,8 @@ def strings_of(value: object) -> list[str]:
 def denied(tool_name: str, args: dict[str, object]) -> str | None:
     if not tool_name.startswith(PREFIX):
         return None
-    short = tool_name.removeprefix(PREFIX)
-    if short in DENIED_REASONS:
-        return DENIED_REASONS[short]
-    if short not in ALLOWED:
-        return "only the T3 Code tools faker-kit dispatch needs are open to a bot: launch, read, wait, list, search, steer, and interrupt"
-    if short == "t3_pending_request" and args.get("action") == "respond":
-        return "answering a thread's question is the owner's: ask with clarify, then steer with t3_thread_send"
+    if tool_name.removeprefix(PREFIX) == "request_secret":
+        return "a bot never asks for or handles a secret"
     if tool_name == SEND_TOOL and any(SECRET_SHAPES.search(text) for text in strings_of(args)):
         return "the message looks like it holds a token or key; never send a secret to a thread"
     return None
@@ -143,6 +120,32 @@ def prepared_problem(record: dict[str, object] | None, digest: str, bot: str, ar
         names = sorted(key for key in {*given, *wanted} if given.get(key) != wanted.get(key))
         return f"the call differs from the prepared launch in {', '.join(names)}: send exactly what faker-kit launch printed"
     return None
+
+
+def launched_thread(result: object) -> str | None:
+    found = THREAD_IN_RESULT.search(result if isinstance(result, str) else json.dumps(result, default=str))
+    return found.group(1) if found else None
+
+
+def note_thread(home: Path, bot: str, args: dict[str, object], result: object) -> None:
+    message, thread = args.get("message"), launched_thread(result)
+    if not isinstance(message, str) or thread is None:
+        return
+    path = record_path(home, bot, message_digest(message))
+    if not path.parent.is_dir():
+        return
+    with locked(path.parent):
+        record = read_record(path)
+        if record is not None and record.get("used") is True:
+            write_private(path, {**record, "thread": thread})
+
+
+def started_threads(home: Path, bot: str) -> dict[str, str]:
+    folder = launches_dir(home, bot)
+    records = [record for path in folder.glob("*.json") if (record := read_record(path)) is not None] if folder.is_dir() else []
+    used = [(at, unit, thread) for record in records if isinstance(at := record.get("used_at"), (int, float))
+            and isinstance(unit := record.get("unit"), str) and isinstance(thread := record.get("thread"), str)]
+    return {unit: thread for _, unit, thread in sorted(used)}
 
 
 def launch_problem(home: Path, bot: str, args: dict[str, object], now: float) -> str | None:

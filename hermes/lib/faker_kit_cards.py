@@ -4,10 +4,11 @@ import contextlib
 import json
 import os
 import re
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, replace
 from pathlib import Path
 
+from faker_kit_attempts import MergedCheck, predecessors
 from faker_kit_gh import scrub
 from faker_kit_guard.t3code import SECRET_SHAPES
 from faker_kit_kanban import ACCEPTANCE_CLASSIFICATIONS, CLAIM_TTL, AlreadyDone, Card, EvidenceRow, FailedCheck, Header, Kanban, KanbanError, NewCard, Receipt
@@ -31,9 +32,11 @@ from faker_kit_loop import (
     show_view,
 )
 from faker_kit_merge import unit_of
+from faker_kit_packet import packet_of, with_packet
 from faker_kit_refs import belongs_elsewhere, clean_phrase, ensure_prefix, find_ref, foreign, known_ref, next_ref, numbered, owner_of, with_ref
+from faker_kit_reports import reserved_refusal
 from faker_kit_session_card import steered
-from faker_kit_text import WAITING_FOR_ACCEPTANCE, pull_numbers, refresh, summary_of
+from faker_kit_text import WAITING_FOR_ACCEPTANCE, WAITING_NOTE, one_line, pull_numbers, refresh, summary_of, work_sentence
 from faker_kit_units import brief_source, read_units, unit_index
 
 CHIEF_KEY = "chief"
@@ -186,30 +189,25 @@ def hold(kanban: Kanban, card: Card, session: str) -> dict:
     return {"card": card.id, "claim": "claimed", "run_id": run_id}
 
 
+def unit_view(unit: Card) -> tuple[str, str, str]:
+    fields = unit.header.fields if unit.header else {}
+    title = unit.title[len(unit.ref) + 1:] if unit.ref and unit.title.startswith(f"{unit.ref} ") else unit.title
+    bucket = "done" if unit.status == "done" or fields.get("State") == "merged" else {"blocked": "blocked", "running": "running"}.get(unit.status, "waiting")
+    return one_line(title), bucket, one_line(fields.get("Waits-on", ""))
+
+
 def work_line(kanban: Kanban, part: Card, cards: dict[str, Card]) -> str:
-    units = [cards[p] for p in kanban.parents(part.id) if p in cards]
-    running = [u for u in units if u.status == "running"]
-    if running:
-        shown = []
-        for unit in running:
-            prs = unit.header.fields.get("PRs", "") if unit.header else ""
-            shown.append(f"unit {unit.slug} running (card {unit.id}" + (f", PR #{prs.split(',')[-1]}" if prs else "") + ")")
-        return "in progress: " + "; ".join(shown)
-    if units and all(u.status == "done" for u in units):
-        return "every unit done"
-    if units:
-        return "no unit running: " + ", ".join(f"unit {u.slug} {u.status} (card {u.id})" for u in units)
-    return "no unit card yet"
+    return work_sentence([unit_view(cards[p]) for p in kanban.parents(part.id) if p in cards])
 
 
 def refresh_work(kanban: Kanban, part: Card, cards: dict[str, Card], repo: str | None, apply: bool) -> dict | None:
     if part.header is None:
         return None
     line = work_line(kanban, part, cards)
-    if part.header.fields.get("Work") == line:
+    if part.header.fields.get("Work", "") == line:
         return None
     if apply:
-        kanban.edit_body_if_changed(part.id, refresh(part.header.with_fields({"Work": line}), part.title, repo), part.header)
+        kanban.edit_body_if_changed(part.id, refresh(part.header.with_fields({"Work": line or None}), part.title, repo), part.header)
     return {"part": part.key, "card": part.id, "work": line}
 
 
@@ -251,8 +249,9 @@ def part_entry(card: Card) -> dict:
         if stage not in STAGES:
             raise shape
         stages[stage] = ref
+    packet = packet_of(header)
     return {"id": ident, "project": fields["Project"], "bot": fields["Bot"], "part": summary_of(header, card.title), "decisions": fields.get("Decisions", ""),
-            "outcome": outcome, "stages": stages, "state": state, "prs": prs, "waits_on": fields.get("Waits-on"),
+            **({"packet": packet} if packet else {}), "outcome": outcome, "stages": stages, "state": state, "prs": prs, "waits_on": fields.get("Waits-on"),
             "added": number(fields.get("Added"), card, "Added"), "updated": number(fields.get("Updated"), card, "Updated"), "reported": fields.get("Reported")}
 
 
@@ -305,8 +304,9 @@ class CardLoop:
     def entries(self) -> list[dict]:
         return sorted((part_entry(c) for c in part_cards(self.kanban)), key=lambda e: e["id"])
 
-    def add(self, project: str, owner_bot: str, repo: str, text: str, decisions: str, now: float, outcome: str = DEFAULT_OUTCOME, title: str | None = None) -> dict:
-        part, owner_decisions = check_new(text, decisions, outcome)
+    def add(self, project: str, owner_bot: str, repo: str, text: str, decisions: str, now: float, outcome: str = DEFAULT_OUTCOME, title: str | None = None,
+            packet: dict | None = None) -> dict:
+        part, owner_decisions = check_new(text, decisions, outcome, packet)
         with self.locked():
             self.kanban.require_external()
             held_part(self.entries(), project, part)
@@ -315,16 +315,29 @@ class CardLoop:
             card_title = with_ref(ref, clean_phrase(title, ref))
             next_id = max(max((e["id"] for e in self.entries()), default=0), ledger_max(self.home, self.bot)) + 1
             for _ in range(5):
-                entry = new_entry(next_id, project, owner_bot, part, owner_decisions, outcome, now)
-                header = refresh(entry_header(entry).with_fields({"Ref": ref}), part, repo)
+                entry = new_entry(next_id, project, owner_bot, part, owner_decisions, outcome, now, packet)
+                base = entry_header(entry).with_fields({"Ref": ref})
+                header = refresh(with_packet(base, packet) if packet else base, part, repo)
                 made = self.kanban.create(NewCard(part_key(next_id), card_title, header, self.bot, self.bot, outcome_contract(outcome, repo), completion_contract(repo)))
                 if made.title == card_title and made.ref == ref and made.header is not None and made.header.fields.get("Project") == project:
                     return {**part_row(entry), "card": made.id, "ref": ref, "title": card_title, **prefix_note(project, ref, registered)}
                 next_id += 1
         raise LoopError("could not reserve a part id; run the handoff again")
 
+    def store_packet(self, part_id: int, packet: dict, now: float) -> dict:
+        with self.locked():
+            self.kanban.require_external()
+            card = self.kanban.find_card(part_key(part_id), archived=True)
+            if card is None or card.header is None:
+                raise LoopError(f"no part {part_id}; faker-kit loop lists them")
+            entry = part_entry(card)
+            fresh = refresh(with_packet(card.header.with_fields({"Updated": str(float(now))}), packet), card.title, self.repos.get(entry["project"]))
+            self.kanban.edit_body_if_changed(card.id, fresh, card.header)
+        return {**entry, "packet": packet}
+
     def update(self, part_id: int, state: str | None, prs: list[int], waits_on: str | None, reported: bool, now: float, evidence: list[str] | None = None,
-               head: Callable[[str, list[int]], str | None] | None = None, extra: dict[str, str | None] | None = None) -> dict:
+               head: Callable[[str, list[int]], str | None] | None = None, extra: dict[str, str | None] | None = None,
+               history: str | None = None) -> dict:
         check_update(state, prs, waits_on)
         parse_card_evidence(evidence or [])
         with self.locked():
@@ -337,7 +350,10 @@ class CardLoop:
             changed = apply_update(entry, part_id, state, prs, waits_on, reported, now, {s: stage_ref(p) for s, p in payloads.items()})
             deferred = bool(payloads) and not self.record(card, payloads)
             work = work_line(self.kanban, card, {c.id: c for c in self.kanban.cards(False)})
-            fresh = refresh(entry_header(changed, card.header).with_fields({"Work": work, **(extra or {})}), card.title, self.repos.get(entry["project"]))
+            header = entry_header(changed, card.header).with_fields({"Work": work or None, **(extra or {})})
+            if history and ("History", history) not in header.repeated:
+                header = header.with_fields({}, (*header.repeated, ("History", history)))
+            fresh = refresh(header, card.title, self.repos.get(entry["project"]))
             self.kanban.edit_body_if_changed(card.id, fresh, card.header)
             if changed["state"] != entry["state"] and changed["state"] in ("abandoned", "taken-back"):
                 let_go(self.kanban, card, f"faker-kit: part {part_id} is {changed['state']}")
@@ -391,7 +407,7 @@ class CardLoop:
                     self.kanban.evidence_add(card.id, run_id, STAGE_KIND[stage], payload)
             finally:
                 if borrowed and completion_pending(card):
-                    self.kanban.schedule(card.id, f"Status: {WAITING_FOR_ACCEPTANCE}stage evidence recorded, completion adds it on its own run")
+                    self.kanban.schedule(card.id, f"Status: {WAITING_FOR_ACCEPTANCE}stage evidence recorded, completion adds it on its own run{WAITING_NOTE}")
                 elif borrowed:
                     self.kanban.release(card.id, "faker-kit: stage evidence recorded, claim released; completion adds it again on its own run")
         except KanbanError as err:
@@ -420,21 +436,30 @@ def unit_source(home: Path, bot: str, project: str, unit_id: str) -> tuple[str, 
     return brief_source(home, bot, unit_id, None if unit_id in twice else found.get(unit_id))
 
 
+def replaced_part(kanban: Kanban, project: str, unit_id: str) -> int | None:
+    units = {c.slug: c.header.fields.get("Part", "") for c in kanban.cards(True) if c.header is not None and c.header.fields.get("Kind") == "unit" and c.header.fields.get("Project") == project}
+    return next((int(units[name]) for name in predecessors(unit_id, units) if units[name].isdigit()), None)
+
+
 def create_unit(kanban: Kanban, bot: str, project: str, repo: str, unit_id: str, part: int | None, prs: list[int], now: float, home: Path, title: str | None = None) -> dict:
     if not UNIT_ID.match(unit_id):
         raise LoopError("a unit id is lowercase letters, digits, and hyphens, at most 64 characters")
+    reserved = reserved_refusal(unit_id)
+    if reserved:
+        raise LoopError(reserved)
     if any(not 0 < pr < 10**9 for pr in prs):
         raise LoopError("a pull request number must be a positive integer")
     kanban.require_external()
     with numbered(home, bot):
         outcome, parent = DEFAULT_OUTCOME, None
+        key = unit_key(project, unit_id)
+        existing = kanban.find_card(key)
+        part = part if part is not None or existing is not None else replaced_part(kanban, project, unit_id)
         if part is not None:
             parent = kanban.find_card(part_key(part), archived=True)
             if parent is None or parent.header is None or parent.header.fields.get("Project") != project:
                 raise LoopError(f"no part {part} for {project}; ask the chief which part this unit serves")
             outcome = part_entry(parent)["outcome"]
-        key = unit_key(project, unit_id)
-        existing = kanban.find_card(key)
         registered = False
         recorded = sorted(set(prs))
         if existing is not None:
@@ -445,6 +470,8 @@ def create_unit(kanban: Kanban, bot: str, project: str, repo: str, unit_id: str,
             changes: dict[str, str | None] = {}
             if ",".join(str(p) for p in bound) != have.fields.get("PRs", ""):
                 changes = {"PRs": ",".join(str(p) for p in bound) or None, "Updated": str(float(now))}
+            if part is not None and not have.fields.get("Part"):
+                changes = {**changes, "Part": str(part), "Updated": str(float(now))}
             summary = None if have.text else unit_source(home, bot, project, unit_id)[0]
             kanban.edit_body_if_changed(existing.id, refresh(have.with_fields(changes), existing.title, repo, summary), have)
             card = existing
@@ -498,6 +525,21 @@ def bound_pr_url(rows: list[EvidenceRow]) -> str | None:
     return urls[0] if urls else None
 
 
+def open_unit(card: Card, project: str) -> bool:
+    fields = card.header.fields if card.header else {}
+    return fields.get("Kind") == "unit" and fields.get("Project") == project and not card.archived and card.status != "done" and fields.get("State") not in CLOSED
+
+
+def owning_card(cards: Iterable[Card], project: str, pull: dict) -> Card | None:
+    unit = unit_of(pull)
+    units = [c for c in cards if c.header is not None and c.header.fields.get("Kind") == "unit" and c.header.fields.get("Project") == project]
+    named = next((c for c in units if c.slug == unit), None) if unit else None
+    if named is not None and open_unit(named, project):
+        return named
+    recording = [c for c in units if c.header is not None and open_unit(c, project) and pull.get("number") in pull_numbers(c.header)]
+    return max(recording, key=lambda c: added_at(c.header.fields if c.header else {}) or 0.0) if recording else named
+
+
 class PullOwners:
     def __init__(self, kanban: Kanban, project: str) -> None:
         self.kanban, self.project = kanban, project
@@ -505,10 +547,11 @@ class PullOwners:
 
     def of(self, pull: dict) -> tuple[str | None, str | None]:
         unit = unit_of(pull)
-        if unit is not None:
-            return unit, None
         if self.loaded is None:
             self.loaded = self.kanban.cards(True)
+        if unit is not None:
+            owner = owning_card(self.loaded, self.project, pull)
+            return owner.slug if owner is not None else unit, None
         number, url = pull.get("number"), str(pull.get("html_url") or "")
         owners: list[str] = []
         for card in self.loaded:
@@ -531,9 +574,48 @@ class Merged:
     merge_commit: str
 
 
-def completion_evidence(card: Card, outcome: str, merged: Merged, stages: dict[str, str] | None = None) -> list[tuple[str, dict[str, object]]]:
+RepoIds = Callable[[str], int | None]
+PULL_REPO = re.compile(r"\Ahttps://github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)/pull/[1-9][0-9]{0,8}\Z", re.I)
+
+
+def same_repository(first: str, second: str, repo_ids: RepoIds | None) -> bool:
+    if first.lower() == second.lower():
+        return True
+    if repo_ids is None:
+        return False
+    one, two = repo_ids(first), repo_ids(second)
+    return one is not None and one == two
+
+
+def contract_of(kanban: Kanban, card_id: str) -> tuple[str | None, str | None]:
+    task = kanban.shown(card_id).get("task")
+    raw = task.get("outcome_contract") if isinstance(task, dict) else None
+    try:
+        contract = json.loads(raw) if isinstance(raw, str) else raw
+    except ValueError:
+        return None, None
+    if not isinstance(contract, dict):
+        return None, None
+    kind, repo = contract.get("kind"), contract.get("repo")
+    return (kind if isinstance(kind, str) else None), (repo if isinstance(repo, str) else None)
+
+
+def in_contract_repo(kanban: Kanban, card: Card, merged: Merged, repo_ids: RepoIds | None) -> tuple[Merged, str | None]:
+    _, wanted = contract_of(kanban, card.id)
+    pull = PULL_REPO.match(merged.url)
+    if not wanted or not pull or pull.group(1).lower() == wanted.lower() or repo_ids is None:
+        return merged, None
+    if same_repository(pull.group(1), wanted, repo_ids):
+        return replace(merged, url=f"https://github.com/{wanted}/pull/{merged.pr}"), None
+    one, two = repo_ids(pull.group(1)), repo_ids(wanted)
+    if one is None or two is None:
+        return merged, None
+    return merged, f"pull request #{merged.pr} is in {pull.group(1)}, which is not the repository {wanted} that the card's contract names (different GitHub repository ids)"
+
+
+def completion_evidence(card: Card, outcome: str, merged: Merged | None, stages: dict[str, str] | None = None, contract: str | None = None) -> list[tuple[str, dict[str, object]]]:
     wanted: list[tuple[str, dict[str, object]]] = []
-    if outcome == DEFAULT_OUTCOME:
+    if merged is not None and ((contract == "merged_pr") if contract else outcome == DEFAULT_OUTCOME):
         wanted = [("pr_published", {"pr_url": merged.url, "head_sha": merged.head}),
                   ("pr_merged", {"pr_url": merged.url, "head_sha": merged.head, "merge_commit": merged.merge_commit})]
     held = stages if stages is not None else dict(line.partition("=")[::2] for line in (card.header.lines("Stage") if card.header else []))
@@ -554,7 +636,7 @@ def release_claim(kanban: Kanban, card_id: str) -> dict:
 
 def park_card(kanban: Kanban, card_id: str, reason: str, live_run: bool) -> dict:
     try:
-        kanban.schedule(card_id, f"Status: {WAITING_FOR_ACCEPTANCE}{reason}")
+        kanban.schedule(card_id, f"Status: {WAITING_FOR_ACCEPTANCE}{reason}{WAITING_NOTE}")
     except KanbanError as err:
         notice = f"Kanban would not schedule the card ({scrub(str(err))[:100]}); the old behaviour applies: the claim is released and the card returns to Ready"
         return {"schedule_unavailable": notice, **(release_claim(kanban, card_id) if live_run else {})}
@@ -566,17 +648,22 @@ def waiting_reason(result: dict) -> str:
     return scrub(said)[:MAX_WAITING]
 
 
-def complete_card(kanban: Kanban, card: Card, outcome: str, merged: Merged, stages: dict[str, str] | None = None) -> dict:
+def complete_card(kanban: Kanban, card: Card, outcome: str, merged: Merged | None, stages: dict[str, str] | None = None, repo_ids: RepoIds | None = None) -> dict:
     run_id: int | None = None
     try:
+        if merged is not None:
+            merged, other_repo = in_contract_repo(kanban, card, merged, repo_ids)
+            if other_repo:
+                return {"id": card.id, "completion": "refused", "classification": "mismatch", "detail": other_repo}
+        contract = contract_of(kanban, card.id)[0]
         run_id = kanban.open_run(card.id)
         if run_id is None:
             if card.status == "scheduled":
                 kanban.unblock(card.id)
             run_id = kanban.claim(card.id)
-        for kind, payload in completion_evidence(card, outcome, merged, stages):
+        for kind, payload in completion_evidence(card, outcome, merged, stages, contract):
             kanban.evidence_add(card.id, run_id, kind, payload)
-        kanban.complete(card.id, run_id, merged.url, f"Merged pull request #{merged.pr}")
+        kanban.complete(card.id, run_id, merged.url if merged else "", f"Merged pull request #{merged.pr}" if merged else f"The {outcome} evidence is recorded on the card")
     except AlreadyDone:
         return {"id": card.id, "completion": "done"}
     except KanbanError as err:
@@ -647,7 +734,8 @@ def close_target(kanban: Kanban, home: Path, role: str, project: str | None, tar
     return card
 
 
-def close_card(kanban: Kanban, home: Path, role: str, bot: str, project: str | None, repos: dict[str, str], target: int | str, reason: str | None, kind: str, now: float, dry_run: bool) -> dict:
+def close_card(kanban: Kanban, home: Path, role: str, bot: str, project: str | None, repos: dict[str, str], target: int | str, reason: str | None, kind: str, now: float, dry_run: bool,
+               merged: Callable[[Card], MergedCheck] | None = None) -> dict:
     why = clean_reason(reason)
     if kind not in CLOSE_KINDS:
         raise LoopError(f"--as must be one of {', '.join(CLOSE_KINDS)}")
@@ -668,12 +756,15 @@ def close_card(kanban: Kanban, home: Path, role: str, bot: str, project: str | N
             raise LoopError(f"card {card.id} holds text that looks like a token or key; nothing was changed")
         if card.archived or card.status == "done":
             raise LoopError(f"card {card.id} is already closed; nothing was changed")
+        found = merged(card) if merged is not None and fields.get("Kind") == "unit" else MergedCheck()
+        if found.answer is not None:
+            return found.answer
         if (fields.get("PRs") or header.lines("PR")) and kind not in ("superseded", "folded"):
             raise LoopError(f"card {card.id} records a pull request; close it with --as superseded or --as folded, or let loop reconcile settle it; nothing was changed")
         changed = header.with_fields({"State": "abandoned", "Waits-on": None, "Updated": str(float(now))}, (*header.repeated, ("History", f"closed {kind}: {why}")))
         repo = repos.get(fields.get("Project", ""))
         fresh = refresh(changed, card.title, repo)
-        out = {"card": card.id, "key": card.key, "kind": kind, "reason": why}
+        out = {"card": card.id, "key": card.key, "kind": kind, "reason": why, **({"notice": found.notice} if found.notice else {})}
         if dry_run:
             return {**out, "closed": False, "dry_run": True, "would_record": {"state": "abandoned", "text": fresh.text.split("\n", 1)[0], "closed": f"Closed ({kind}): {why}"}}
         fresh.render()

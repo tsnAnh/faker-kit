@@ -15,6 +15,10 @@ class InstallError(Exception):
         self.detail = detail
 
 
+class UnknownKey(InstallError):
+    pass
+
+
 def hermes(*args: str, timeout: float | None = None) -> str:
     label = " ".join(a for a in args[:4] if not a.startswith("-") or a == "-p")
     try:
@@ -84,7 +88,7 @@ def config_set(root: Path, profile: str, keys: tuple[str, ...], value: object) -
     if result.returncode:
         raise InstallError(f"Hermes config set failed for {profile}: {key}; check CLI/schema compatibility")
     if "not a recognized config key" in (result.stdout + result.stderr).lower():
-        raise InstallError(f"Hermes config set {profile}: {key} is not a config key this Hermes knows; remove it from the kit's profile snippet or override")
+        raise UnknownKey(f"Hermes config set {profile}: {key} is not a config key this Hermes knows; remove it from the kit's profile snippet or override")
     if not holds(path, keys, value):
         raise InstallError(f"Hermes config set did not persist {profile}: {key} with the expected type/value")
 
@@ -133,5 +137,5 @@ def cron_spec(source: Path, bot: str, chief: str | None = None) -> list[dict]:
         if to_chief and chief is None:
             continue
         out.append({"name": name, "schedule": field("Schedule"), "deliver": field("Deliver"), "prompt": field("Prompt"), "skill": field("Skill", optional=True), "script": script,
-                    "no_agent": field("Mode", optional=True) == "no-agent", "chief": to_chief})
+                    "no_agent": field("Mode", optional=True) == "no-agent", "chief": to_chief, "needs": field("Needs", optional=True)})
     return out

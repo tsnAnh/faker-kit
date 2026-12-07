@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from faker_kit_cards import unit_key
+from faker_kit_cards import owning_card, unit_key
 from faker_kit_gh import Gh, Refused, scrub
 from faker_kit_kanban import Card, Kanban
 from faker_kit_merge import from_fork, instant, label_state, unit_of
@@ -10,11 +10,19 @@ from faker_kit_reconcile import card_prs
 from faker_kit_session_summary import closing_comments
 
 READY_COMMAND = "faker-kit loop ready"
+WRONG_BASE = "targets another branch than the default branch"
 DRAFT_HOLD = (
     "#{number} is a draft, which is a hold: the kit marks a finished unit PR ready on the babysit tick; "
     "a draft that is still running or red stays one; the owner marks it ready or asks for the merge"
 )
 BULK_DRAFT_HOLD = "#{number} is a draft, which is a hold; a bulk merge never marks one ready: name it with --pr {number} --owner-approved, or the owner marks it ready"
+
+
+DRAFT_GATE_APPS = ("wip",)
+
+
+def draft_gate(run: dict) -> bool:
+    return str((run.get("app") or {}).get("slug") or "") in DRAFT_GATE_APPS
 
 
 def mark_ready(gh: Gh, number: int, head: str) -> str | None:
@@ -40,25 +48,30 @@ def closing_summary_after_head(pull: dict, comments: list[dict], machine_login: 
     return any((posted := instant(c.get("created_at"))) is not None and posted >= pushed for c in closing_comments(pull, comments, machine_login))
 
 
+def unowned(pull: dict, card: Card | None, bot: str) -> bool:
+    return label_state(pull) == "labeled" and not from_fork(pull) and (card is None or (card.assignee == bot and card.status != "blocked"))
+
+
 def unit_hold(pull: dict, repo: str, project: str, bot: str, cards: dict[str, Card], kanban: Kanban) -> tuple[str | None, Card | None]:
-    if from_fork(pull, repo):
+    if from_fork(pull):
         return "comes from a fork", None
-    unit = unit_of(pull)
+    owner = owning_card(cards.values(), project, pull)
+    unit = owner.slug if owner is not None else unit_of(pull)
     if unit is None:
         return "not a unit pull request: its body has no `Unit: <id>` first line", None
     state = label_state(pull)
     if state != "labeled":
         return f"not labeled faker-kit ({'labels unreadable' if state == 'unreadable' else 'no label'})", None
-    card = cards.get(unit_key(project, unit))
+    card = owner or cards.get(unit_key(project, unit))
     if card is None or card.header is None:
-        return f"no unit card for {unit}", None
+        return f"no unit card for {unit}; create it with faker-kit loop unit {unit} --title \"<phrase>\" --pr {pull['number']}", None
     if card.archived or card.status == "done":
         return f"unit card {card.id} is already {'archived' if card.archived else 'done'}", card
     if card.assignee != bot:
         return f"unit card {card.id} belongs to {card.assignee or 'nobody'}, not {bot}", card
     numbers, problem = card_prs(kanban, card, repo)
     if problem or int(pull["number"]) not in numbers:
-        return f"unit card {card.id} is not bound to this pull request", card
+        return f"unit card {card.id} is not bound to this pull request; bind it with faker-kit loop unit {unit} --pr {pull['number']}", card
     if card.status == "blocked":
         return f"unit card {card.id} is blocked: it waits on the owner", card
     return None, card

@@ -29,16 +29,23 @@ guard:
   ask_owner: true
   max_in_flight_total: 500
   max_in_flight_per_project: 50
+  max_in_flight_t3code: 4
   # T3 Code projects for `faker-kit launch --backend t3code`, by repository. The kit ships a few; a line here wins.
   # t3code_projects:
   #   OWNER/REPO: <T3 project id>
+  # Incident settings for `faker-kit incidents`, by repository. They stay on this machine, never in the repository.
+  # incident_settings:
+  #   OWNER/REPO: {main_checks: true, health: [{name: api, url: "https://api.example.com/health"}], andon_on_red: false}
+  # Platform checks for `faker-kit merge`, by repository: a pull request that changes a path matching `paths` merges only when the check named `context` is green on its head.
+  # platform_checks:
+  #   OWNER/REPO: [{paths: ["apps/ios/**"], context: "ios-test"}]
 
 # One project bot per repository. Each plays the long-lived coordinator chat for its project.
 projects:
   - bot: my-project
     project: my-project
     repo: CHANGE-ME/repo
-    heartbeat_every: 1h    # the fallback wake; GitHub webhooks wake the bot as events happen
+    heartbeat_every: 6h    # the fallback wake; GitHub webhooks wake the bot as events happen
     # Optional: the bot's model. model alone sets only the model; provider needs model with it.
     # provider: CHANGE-ME
     # model: CHANGE-ME
@@ -55,6 +62,12 @@ chief:
   bot: chief
   # provider: CHANGE-ME    # optional, as for a project bot
   # model: CHANGE-ME
+
+# Optional, needs the chief: once a day at `at` (this machine's local time) the kit hands the chief a one-line task for this
+# project bot's repository and follows it to the merge. It says something to you only when a step is late.
+# canary:
+#   bot: my-canary-project
+#   at: "03:00"
 
 # Optional: GitHub events reach Hermes through a Cloudflare Tunnel at this address, a hostname in a
 # zone of your Cloudflare account. Only the signed webhook paths are public.

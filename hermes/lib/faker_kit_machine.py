@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import re
 from dataclasses import dataclass, field
@@ -7,6 +9,8 @@ from pathlib import Path
 from typing import TypedDict
 
 import yaml
+from faker_kit_incidents import SETTINGS as INCIDENT_SETTING_KEYS
+from faker_kit_merge import platform_rules
 from faker_kit_pickup import DEFAULT_TOTAL
 
 NAME = re.compile(r"\A[a-z0-9][a-z0-9_-]{0,63}\Z")
@@ -18,21 +22,38 @@ SLACK_CHANNEL = re.compile(r"\A[CG][A-Z0-9]{8,}\Z")
 ABSOLUTE_PATH = re.compile(r"\A/[A-Za-z0-9_./-]+\Z")
 T3_PROJECT_ID = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._:-]{0,199}\Z")
 SERVICE_UNIT = re.compile(r"\A[A-Za-z0-9_.@-]+\.service\Z")
+CLOCK_TIME = re.compile(r"\A(?:[01][0-9]|2[0-3]):[0-5][0-9]\Z")
+CANARY_KEYS = frozenset({"bot", "at"})
 PLACEHOLDER = "CHANGE-ME"
 MAX_IN_FLIGHT = 1000
+T3CODE_KEY = "max_in_flight_t3code"
 SUBSCRIPTION_PROVIDER = "claude-subscription-directsdk-experimental"
 
 WEBHOOK_HOST = "127.0.0.1"
 WEBHOOK_PORT = 8644
-ROUTE_JOBS: dict[str, tuple[str, tuple[str, ...], str, tuple[dict[str, str], ...]]] = {
-    "pr": ("faker-kit-babysit", ("pull_request", "pull_request_review", "check_suite", "status"),
-           "GitHub event {event_type} ({action}) in {repository.full_name}. Pull request {pull_request.number}, "
-           "check suite head {check_suite.head_sha}. Babysit the open pull requests.", ()),
+WEBHOOK_RATE_LIMIT = 300
+PR_EVENTS = ("pull_request", "pull_request_review", "pull_request_review_comment", "pull_request_review_thread", "check_suite", "check_run",
+             "workflow_run", "status", "issue_comment", "push")
+PROBE_FIELD = "faker_kit_probe"
+IDENTITY_PREFIX = "faker-kit-route-"
+ROUTE_JOBS: dict[str, tuple[str, tuple[str, ...], str, tuple[dict[str, str | bool], ...]]] = {
+    "pr": ("faker-kit-babysit", PR_EVENTS,
+           "GitHub event {event_type} in {repository.full_name}. Babysit the open pull requests.", ({"field": PROBE_FIELD, "exists": False},)),
     "issues": ("faker-kit-babysit", ("issues",),
                "GitHub event issues ({action}) in {repository.full_name}: the faker:fix label was added to issue {issue.number}. "
-               "Follow the Bug reports section of the dispatch skill.",
+               "Follow the Bug reports section of references/bug-reports.md in the dispatch skill.",
                ({"field": "action", "equals": "labeled"}, {"field": "label.name", "equals": "faker:fix"})),
 }
+
+
+COALESCE: dict[str, str | int] = {"key": "repository.full_name", "window_seconds": 60, "max_wait_seconds": 600}
+SESSION_KIND = "session"
+SESSION_SCRIPT = "faker-kit-session-report.py"
+SESSION_JOB = "faker-kit-babysit"
+SESSION_PROMPT = "A coding session of this project reported its status. Babysit the open pull requests."
+SESSION_SECRET_LABEL = b"faker-kit session route v1"
+SESSION_KEY_LABEL = "session report v1"
+SESSION_KEY_CHARS = 32
 
 
 class Route(TypedDict):
@@ -42,7 +63,18 @@ class Route(TypedDict):
     cron_job: str
     deliver: str
     prompt: str
-    filters: list[dict[str, str]]
+    filters: list[dict[str, str | bool]]
+    coalesce: dict[str, str | int]
+
+
+class SessionRoute(TypedDict):
+    secret: str
+    signature: str
+    profile: str
+    cron_job: str
+    deliver: str
+    prompt: str
+    script: str
 
 
 class MachineError(ValueError):
@@ -72,6 +104,12 @@ class Slack:
 
 
 @dataclass(frozen=True)
+class CanarySetting:
+    bot: str
+    at: str
+
+
+@dataclass(frozen=True)
 class Machine:
     bootstrap_bot: str
     trusted_authors: tuple[str, ...]
@@ -93,7 +131,11 @@ class Machine:
     skills: tuple[str, ...] = ()
     ci_runners: tuple[CiRunner, ...] = ()
     max_in_flight_per_project: int | None = None
+    max_in_flight_t3code: int | None = None
     t3code_projects: dict[str, str] = field(default_factory=dict)
+    incident_settings: dict[str, dict[str, object]] = field(default_factory=dict)
+    platform_checks: dict[str, list[dict[str, object]]] = field(default_factory=dict)
+    canary: CanarySetting | None = None
 
 
 def _mapping(value: object, where: str) -> dict[str, object]:
@@ -154,6 +196,9 @@ def parse_machine(data: object) -> Machine:
     per_project = guard.get("max_in_flight_per_project")
     if per_project is not None and (not isinstance(per_project, int) or isinstance(per_project, bool) or not 1 <= per_project <= MAX_IN_FLIGHT):
         raise MachineError(f"guard.max_in_flight_per_project must be a number from 1 to {MAX_IN_FLIGHT}")
+    t3_cap = guard.get(T3CODE_KEY)
+    if t3_cap is not None and (not isinstance(t3_cap, int) or isinstance(t3_cap, bool) or not 1 <= t3_cap <= MAX_IN_FLIGHT):
+        raise MachineError(f"guard.{T3CODE_KEY} must be a number from 1 to {MAX_IN_FLIGHT}")
     raw_t3 = {} if guard.get("t3code_projects") is None else _mapping(guard["t3code_projects"], "guard.t3code_projects")
     t3_projects = {}
     for repo, project in raw_t3.items():
@@ -162,6 +207,26 @@ def parse_machine(data: object) -> Machine:
         if repo.lower() in t3_projects:
             raise MachineError(f"guard.t3code_projects lists {repo} twice")
         t3_projects[repo.lower()] = project
+    raw_incidents = {} if guard.get("incident_settings") is None else _mapping(guard["incident_settings"], "guard.incident_settings")
+    incident_settings: dict[str, dict[str, object]] = {}
+    for repo, section in raw_incidents.items():
+        if not REPO.match(repo) or not isinstance(section, dict) or not set(section) <= INCIDENT_SETTING_KEYS:
+            raise MachineError(f"guard.incident_settings.{repo} must map OWNER/REPO to main_checks, health, sources, and andon_on_red")
+        if repo.lower() in incident_settings:
+            raise MachineError(f"guard.incident_settings lists {repo} twice")
+        incident_settings[repo.lower()] = {str(k): v for k, v in section.items()}
+    raw_platforms = {} if guard.get("platform_checks") is None else _mapping(guard["platform_checks"], "guard.platform_checks")
+    platform_checks: dict[str, list[dict[str, object]]] = {}
+    for repo, rules in raw_platforms.items():
+        if not REPO.match(repo):
+            raise MachineError(f"guard.platform_checks.{repo} must name OWNER/REPO")
+        if repo.lower() in platform_checks:
+            raise MachineError(f"guard.platform_checks lists {repo} twice")
+        try:
+            parsed = platform_rules(rules, f"guard.platform_checks.{repo}")
+        except ValueError as err:
+            raise MachineError(str(err)) from err
+        platform_checks[repo.lower()] = [{"paths": list(rule.paths), "context": rule.context} for rule in parsed]
     subscription = top.get("claude_subscription", False)
     if not isinstance(subscription, bool):
         raise MachineError("claude_subscription must be true or false")
@@ -199,6 +264,17 @@ def parse_machine(data: object) -> Machine:
     tunnel_config = _text(webhooks, "tunnel_config", "webhooks", ABSOLUTE_PATH, required=False)
     tunnel_unit = _text(webhooks, "tunnel_unit", "webhooks", SERVICE_UNIT, required=False)
 
+    canary = None
+    if top.get("canary") is not None:
+        raw_canary = _mapping(top["canary"], "canary")
+        if not set(raw_canary) <= CANARY_KEYS:
+            raise MachineError("canary takes only bot and at")
+        canary = CanarySetting(bot=str(_text(raw_canary, "bot", "canary", NAME)), at=str(_text(raw_canary, "at", "canary", CLOCK_TIME)))
+        if canary.bot not in bots:
+            raise MachineError(f"canary.bot {canary.bot} must be one of the project bots")
+        if chief_bot is None:
+            raise MachineError("canary needs a chief bot: the daily task enters the flow through the chief")
+
     slack = None
     if top.get("slack") is not None:
         raw = _mapping(top["slack"], "slack")
@@ -226,7 +302,8 @@ def parse_machine(data: object) -> Machine:
                    claude_subscription=subscription, projects=tuple(projects), chief=chief_bot,
                    chief_model=chief_model, chief_provider=chief_provider, bootstrap_model=bootstrap_model,
                    bootstrap_provider=bootstrap_provider, webhook_url=url, tunnel=tunnel, tunnel_config=tunnel_config, tunnel_unit=tunnel_unit, slack=slack, kit_ref=kit_ref,
-                   skills=tuple(dict.fromkeys(skills)), ci_runners=tuple(runners), max_in_flight_per_project=per_project, t3code_projects=t3_projects)
+                   skills=tuple(dict.fromkeys(skills)), ci_runners=tuple(runners), max_in_flight_per_project=per_project, max_in_flight_t3code=t3_cap,
+                   t3code_projects=t3_projects, incident_settings=incident_settings, platform_checks=platform_checks, canary=canary)
 
 
 def load_machine(path: Path) -> Machine:
@@ -240,10 +317,39 @@ def secret_env(bot: str) -> str:
     return "FAKER_KIT_WEBHOOK_SECRET_" + re.sub(r"[^A-Z0-9]", "_", bot.upper())
 
 
+def route_identity(bot: str, events: tuple[str, ...], job: str, prompt: str, filters: tuple[dict[str, str | bool], ...]) -> str:
+    digest = hashlib.sha256(json.dumps([bot, events, job, prompt, filters, COALESCE], sort_keys=True).encode()).hexdigest()
+    return IDENTITY_PREFIX + digest[:12]
+
+
 def routes(bot: str) -> dict[str, Route]:
-    return {f"{bot}-{kind}": Route(events=list(events), secret="${" + secret_env(bot) + "}", profile=bot, cron_job=job, deliver="log", prompt=prompt,
-                                   filters=[dict(f) for f in filters])
+    return {f"{bot}-{kind}": Route(events=[*events, route_identity(bot, events, job, prompt, filters)], secret="${" + secret_env(bot) + "}", profile=bot, cron_job=job,
+                                   deliver="log", prompt=prompt, filters=[dict(f) for f in filters], coalesce=dict(COALESCE))
             for kind, (job, events, prompt, filters) in ROUTE_JOBS.items()}
+
+
+def session_route_name(bot: str) -> str:
+    return f"{bot}-{SESSION_KIND}"
+
+
+def session_secret(webhook_secret: str) -> str:
+    return hmac.new(webhook_secret.encode(), SESSION_SECRET_LABEL, hashlib.sha256).hexdigest()
+
+
+def session_route(bot: str, webhook_secret: str) -> SessionRoute:
+    return SessionRoute(secret=session_secret(webhook_secret), signature="gitlab", profile=bot, cron_job=SESSION_JOB, deliver="log", prompt=SESSION_PROMPT, script=SESSION_SCRIPT)
+
+
+def session_report_key(webhook_secret: str, project: str, unit: str, nonce: str) -> str:
+    return hmac.new(webhook_secret.encode(), f"{SESSION_KEY_LABEL}\n{project}\n{unit}\n{nonce}".encode(), hashlib.sha256).hexdigest()[:SESSION_KEY_CHARS]
+
+
+def github_events(route: Route) -> list[str]:
+    return [event for event in route["events"] if not event.startswith(IDENTITY_PREFIX)]
+
+
+def identity_event(route: Route) -> str:
+    return next(event for event in route["events"] if event.startswith(IDENTITY_PREFIX))
 
 
 def route_url(base: str, bot: str, route: str) -> str:
@@ -252,7 +358,7 @@ def route_url(base: str, bot: str, route: str) -> str:
 
 def stale_route(name: str, bot: str) -> bool:
     kind = re.fullmatch(re.escape(bot) + r"-([a-z]+)", name)
-    return kind is not None and kind.group(1) not in ROUTE_JOBS
+    return kind is not None and kind.group(1) not in ROUTE_JOBS and kind.group(1) != SESSION_KIND
 
 
 def stale_hook(url: str, base: str, bot: str) -> bool:
@@ -290,10 +396,28 @@ def edit_guard(text: str, machine: Machine) -> str:
             text = replace(rf"^{PER_PROJECT_KEY}:.*$", line, text, PER_PROJECT_KEY)
         else:
             text = replace(r"^max_in_flight_total:.*$", f"max_in_flight_total: {machine.max_in_flight_total}\n{line}", text, "max_in_flight_total")
+    if machine.max_in_flight_t3code is not None:
+        line = f"{T3CODE_KEY}: {machine.max_in_flight_t3code}"
+        if re.search(rf"^{T3CODE_KEY}:", text, re.M):
+            text = replace(rf"^{T3CODE_KEY}:.*$", line, text, T3CODE_KEY)
+        else:
+            text = replace(r"^max_in_flight_total:.*$", f"max_in_flight_total: {machine.max_in_flight_total}\n{line}", text, "max_in_flight_total")
     if machine.t3code_projects:
         block = "t3code_projects:\n" + "".join(f"  {repo}: {json.dumps(project)}\n" for repo, project in sorted(machine.t3code_projects.items()))
         if re.search(r"^t3code_projects:", text, re.M):
             text = replace(r"^t3code_projects:\n(?:[ \t]+[^\n]*\n)*", block, text, "t3code_projects")
+        else:
+            text = replace(r"^trusted_authors:", block + "trusted_authors:", text, "trusted_authors")
+    if machine.incident_settings:
+        block = "incident_settings:\n" + "".join(f"  {repo}: {json.dumps(section)}\n" for repo, section in sorted(machine.incident_settings.items()))
+        if re.search(r"^incident_settings:", text, re.M):
+            text = replace(r"^incident_settings:\n(?:[ \t]+[^\n]*\n)*", block, text, "incident_settings")
+        else:
+            text = replace(r"^trusted_authors:", block + "trusted_authors:", text, "trusted_authors")
+    if machine.platform_checks:
+        block = "platform_checks:\n" + "".join(f"  {repo}: {json.dumps(rules)}\n" for repo, rules in sorted(machine.platform_checks.items()))
+        if re.search(r"^platform_checks:", text, re.M):
+            text = replace(r"^platform_checks:\n(?:[ \t]+[^\n]*\n)*", block, text, "platform_checks")
         else:
             text = replace(r"^trusted_authors:", block + "trusted_authors:", text, "trusted_authors")
     authors = "trusted_authors:\n" + "".join(f"  - {a}\n" for a in machine.trusted_authors)

@@ -1,8 +1,8 @@
 # Dispatch work with Hermes
 
-You tell a Hermes project bot what you want in Hermes Desktop. The bot is the long-lived coordinator chat for that project. It splits the work into units, writes a brief for each, and starts a Claude Code cloud session on every brief, or, for a repository that names T3 Code as its backend, a thread in T3 Code on your Mac. Each unit ends as one pull request. The bot babysits the pull requests until they are green, has a separate cloud session verify them, and lands the ones that pass the merge gate. You answer the questions it cannot, and you keep every pull request the gate leaves to you.
+You tell a Hermes project bot what you want in Hermes Desktop. The bot is the long-lived coordinator chat for that project. It splits the work into units, writes a brief for each, and starts a Claude Code cloud session on every brief, or, for a unit that needs a test on your Mac, a thread in T3 Code. Each unit ends as one pull request. The bot babysits the pull requests until they are green, has a separate cloud session verify them, and lands the ones that pass the merge gate. You answer the questions it cannot, and you keep every pull request the gate leaves to you.
 
-This is the Orchestrate, Autopilot, Babysit, and Shipping playbooks (see the pstack guide's [Run work while you sleep](../../plugins/pstack/docs/guide/07-overnight.md)) with a Hermes bot as the coordinator and Claude Code cloud (or T3 Code on your Mac) as the place sessions run. How many sessions run at once comes from `max_in_flight_per_project` in the machine's `guard.yaml` (one number for every project; without it the repository's `max_in_flight` in `.agents/dispatch.json` applies, then 50); T3 Code threads have their own `t3code.max_in_flight`.
+This is the Orchestrate, Autopilot, Babysit, and Shipping playbooks (see the pstack guide's [Run work while you sleep](../../plugins/pstack/docs/guide/07-overnight.md)) with a Hermes bot as the coordinator and Claude Code cloud (or T3 Code on your Mac) as the place sessions run. How many sessions run at once comes from `max_in_flight_per_project` in the machine's `guard.yaml` (one number for every project, 50 without it; a `max_in_flight` in `.agents/dispatch.json` is ignored); T3 Code threads have their own machine cap, `max_in_flight_t3code` (4 without it).
 
 The Hermes side is the kit's [`hermes/`](../../hermes/) module. Its [README](../../hermes/README.md) lists every file it installs.
 
@@ -12,7 +12,7 @@ One Hermes machine runs one bootstrap bot, one bot per project, and, if you want
 
 | Bot | How many | Does | Its commands |
 |---|---|---|---|
-| Bootstrap bot | One per machine | Sets up a project: its project bot, the andon label, a cloud session that opens the setup pull request. Loads the [bootstrap](../../hermes/skills/bootstrap/SKILL.md) skill | `faker-kit add-project`, `launch --project`, `status`, `andon` |
+| Bootstrap bot | One per machine | Sets up a project: its project bot, the andon label and the jobs, with nothing written into the repository and no pull request. Loads the [bootstrap](../../hermes/skills/bootstrap/SKILL.md) skill | `faker-kit add-project`, `status`, `andon` |
 | Project bot | One per project | The coordinator chat: plans units, writes a brief per unit, launches cloud sessions, babysits their pull requests, has them verified, and lands them. Loads the [dispatch](../../hermes/skills/dispatch/SKILL.md) skill | `faker-kit launch`, `merge`, `status`, `andon`, `incidents`, `issues`, for its own repository only |
 | Chief of staff | Optional, one per machine | An engineering lead that owns the loop. Tell it what you want across projects; it hands each part to the right project bot in a message, records every part with `faker-kit handoff` and keeps it open in `faker-kit loop` until its pull request merges or you drop it, and hears from the bot that owns it when its pull request opens, blocks, waits on you, or merges. It runs weekdays (`faker-kit-loop` hourly 10:00 to 18:00, with a gate script that skips the turn unless a waiting part is due or a part has news for you, and `faker-kit-digest` at 09:00), stays quiet while work is healthy, and tells you only what is blocked, ready for you to merge, or done; the rest goes in the morning digest. Loads the [chief](../../hermes/skills/chief/SKILL.md) skill | `faker-kit status --all` |
 | Cloud session or T3 Code thread | One per unit, in the cloud or in T3 Code on your Mac | Works the brief in faker-mode, opens one pull request, gets its checks green | none |
@@ -30,12 +30,12 @@ A unit has no GitHub issue and no label. The brief is the cloud session's first 
 1. You state the work in the project bot's Bot Chat. It reads the repository's `AGENTS.md`, restates the units, and asks you to confirm (unless `ask_owner` is false).
 2. For each unit it writes a brief file (the first line is `/faker-mode`) and runs `faker-kit launch --brief-file <path>`. That starts a Claude Code cloud session from the project's kept launch checkout with the brief as its first message. The launch refuses while the andon cord is pulled.
 3. The session works on a branch, proves the change on the real artifact, and opens a pull request.
-4. On every pull request, review, or check event (a webhook, with an hourly check as the fallback) the bot wakes and babysits; the hourly check wakes it only when a pull request's line in `faker-kit status` changed (a new comment or review counts), an issue is listed, a `faker-kit notice:` line printed, six hours passed since it last woke while a pull request is open, or its previous run did not finish ok, and it never wakes it while no pull request is open and no issue is listed, so a quiet hour costs no model turn: conflicts, review threads, red CI.
+4. On every pull request, review, or check event (a webhook, with an hourly check as the fallback) the bot wakes and babysits; the hourly check wakes it only when a pull request's line in `faker-kit status` changed (a new comment or review counts), an issue is listed, a `faker-kit notice:` line printed, a day passed since it last woke while a pull request is open, or its previous run did not finish ok, and it never wakes it while no pull request is open and no issue is listed, so a quiet hour costs no model turn: conflicts, review threads, red CI.
 5. A green pull request is verified by a separate cloud session that did not write it. That session runs the project's verification skills (`verification_skill` in `.agents/dispatch.json`, and any other `verify-*` skill the repository has, such as one made by `/create-formal-verification-skill`) on the exact head and comments a verdict. The bot records the verdict and lands the pull request on its next wake. This is an instruction in the bot's skill, not a code gate: `faker-kit merge` does not read verdicts.
 6. The bot lands a pull request with `faker-kit merge --pr <n>`, the only merge route the guard allows. The gate:
    - every check on the head passed, none pending, and at least one passing check run on it comes from a `push` or `pull_request` workflow run of this head, in a workflow other than `.github/workflows/faker-kit-checks.yml` (the kit's own check), found through the head's workflow runs and each check run's check suite; a `pull_request` run counts only when it comes from this pull request's branch in this repository (which never targeted another base) and started after the pull request opened and is attached to this pull request and its base branch, a `push` run counts only when the head's `.github/workflows` folder equals the default branch's, and runs started by `workflow_dispatch`, `pull_request_target`, `workflow_run`, or any other event never count (the repository needs GitHub Actions CI that builds and tests every pull request);
    - no other open pull request has the same head;
-   - the pull request touches none of `.github/workflows/`, `.agents/dispatch.json`, the guard and its policy files, or a path in `risk_paths_high` or `forbidden_paths` of `.agents/dispatch.json`: those are yours to merge;
+   - the pull request touches none of `.agents/dispatch.json`, the guard and its policy files, or a path in `risk_paths_high` or `forbidden_paths` of `.agents/dispatch.json`: those are yours to merge;
    - a one-hour window passed. The first passing call tells you first, in code: a Slack message to the bot's channel through Hermes, or, for a bot with no channel, a pull request comment that mentions you. Only when that is delivered does it record the head and the time, print `faker-kit notice: PR #N merges in 1 hour unless you request changes`, and refuse. If you cannot be told, it records nothing and refuses; the next call tries again. A later call merges only if the head is unchanged and no person has a changes-requested review. A new head restarts the window.
 
    It also refuses a fork, a conflict, a non-default base, a pulled andon cord, and a turn that read untrusted text.
@@ -57,37 +57,24 @@ A collaborator with write access turns a GitHub issue into work by adding the la
 
 ### T3 Code instead of the cloud
 
-A repository can hand its units to T3 Code running on your Mac instead of a Claude Code cloud session. The repository's `.agents/dispatch.json` on the default branch decides, so every unit of that repository goes the same way:
+Only a unit that truly needs a test on your Mac runs on T3 Code; every other unit runs on Claude Code cloud. The bot says which in the brief's `NEEDS-MAC-TEST: yes <reason>` or `NEEDS-MAC-TEST: no <reason>` line, and `launch` routes by it, so no repository file picks the backend: yes means Swift, Xcode, macOS or iOS UI, device or screen behaviour, anything verified by running the app; no means Python, web, API, tests, docs, CI, scripts. `launch` prints the choice, for example `backend: claude (NEEDS-MAC-TEST: no, docs only)`, and refuses a missing, malformed or reason-less line. A repository's `.agents/dispatch.json` `backend` and `max_in_flight` are ignored (`launch` prints a notice while a file still has them), and a unit already running is never moved.
 
-```json
-{
-  "backend": "t3code",
-  "t3code": {
-    "project": "<T3 project id, or the absolute path of the project on your Mac>",
-    "base_ref": "origin/main",
-    "provider": "<T3 provider instance id>",
-    "model": "<model slug>",
-    "max_in_flight": 2
-  }
-}
-```
-
-Only `project` is required. `base_ref` defaults to `origin/<default branch>`, so the thread's worktree starts from the fresh remote branch (set it to a local branch for a repository with no remote). `provider` and `model` go together; without them `launch` sends `claudeAgent` / `claude-sonnet-5-5`. `faker-kit launch` refuses an unknown backend, an unreadable file, and an invalid `t3code` object.
+The T3 project of a repository comes from `t3code_projects` in the machine file (the kit ships a few). Only when the kit holds none does `launch` read an optional `t3code` object from the repository's `.agents/dispatch.json` (`project`, plus `base_ref`, `provider` and `model`) and print a notice saying so; `base_ref` then defaults to `origin/<default branch>`, and without `provider` and `model` `launch` sends `claudeAgent` / `claude-sonnet-5-5`.
 
 Connect T3 Code in the Pal app on your Mac. Hermes then exposes T3 Code's tools to the bots as `mcp__t3code__<tool>`. The `t3` command line is not used: the Hermes machine never reaches it.
 
 A unit goes through the same steps as a cloud unit, except the session:
 
-1. The bot runs `faker-kit launch --brief-file <unit-id>.md`. Every check a cloud launch makes still runs: the brief rules, the andon cord, both footers. Nothing starts yet. `launch` prints the one `mcp__t3code__t3_thread_launch` call to make (project, the title `Unit: <unit-id>`, a worktree from `base_ref`, the model from `dispatch.json`, and the brief as the message) and records a prepared launch in `~/.hermes/faker-kit/launches/<bot>/`.
+1. The bot runs `faker-kit launch --brief-file <unit-id>.md`. Every check a cloud launch makes still runs: the brief rules, the andon cord, both footers. Nothing starts yet. `launch` prints the one `mcp__t3code__t3_thread_launch` call to make (project, the title `Unit: <unit-id>`, a worktree from `base_ref`, the model from `--model` or else `dispatch.json`, and the brief as the message) and records a prepared launch in `~/.hermes/faker-kit/launches/<bot>/`.
 2. The bot makes that call. The guard passes it only for the message `launch` printed, from the bot that ran `launch`, within one hour, with no argument added or changed, and only once.
 3. T3 Code runs the brief in its own worktree and opens one pull request whose body begins `Unit: <unit-id>`. The bot finds it, babysits it, and lands it with `faker-kit merge`, as for any unit.
 4. The bot reads and waits on the thread with `mcp__t3code__t3_thread_read` and `_wait`, steers it with `_send`, and stops a turn with `_interrupt`. Text from a thread arrives wrapped as untrusted data.
 
-If T3 Code is not connected, the bot starts nothing and tells you to connect it in the Pal app. It never falls back to a cloud session. The guard also refuses the T3 tools that change work outside `launch`: merging a thread back, forking or handing off a thread, creating, cloning, changing, or deleting a project, changing a thread's model, files, linking machines, and requesting a secret.
+If T3 Code is not connected, the bot starts nothing and tells you to connect it in the Pal app. It never falls back to a cloud session. The guard passes the `launch` call only when it matches the prepared launch exactly, and refuses a secret request and secret-shaped text sent to a thread.
 
 ### How many run at once
 
-`max_in_flight_total` in `guard.yaml` (500 by default, at most 1000) is how many sessions the machine carries, because every project draws on the same Claude subscription. Keep it at or above `max_in_flight_per_project` times the number of projects. The bot counts the running unit cards and launches the next wave only when there is room. A T3 Code thread's card counts like any other; `t3code.max_in_flight` is only printed by `launch`, nothing enforces it.
+`max_in_flight_total` in `guard.yaml` (500 by default, at most 1000) is how many sessions the machine carries, because every project draws on the same Claude subscription. Keep it at or above `max_in_flight_per_project` times the number of projects. The bot counts the running unit cards and launches the next wave only when there is room. `max_in_flight_t3code` in `guard.yaml` (4 by default) is how many T3 Code threads the Mac runs at once, counted apart from cloud units, and `launch` refuses the next one past it. A unit may declare an optional `TOUCHES:` line of paths, and `launch` holds it while a running unit declares an overlapping path.
 
 ## Install
 
@@ -158,7 +145,7 @@ Use this only on private repositories: on a public one anyone's pull request wou
 Run `/setup-hermes-project` in Claude Code on this machine, or open the bootstrap bot in Hermes Desktop Bot Mode and say "set up project shop for acme/shop". Either runs:
 
 1. `faker-kit add-project acme/shop` creates the project bot, its agent job (`faker-kit-babysit`, which also handles bug reports), removes the retired `faker-kit-issues`, `faker-kit-security`, and `faker-kit-incidents` jobs if an earlier kit made them, the `agent:andon` and bug-report labels, the webhook routes (when the machine config is kept), and the launch checkout. faker-kit marks the checkout trusted in Claude Code for you.
-2. `faker-kit launch --project shop --brief-file <setup brief>` starts one cloud session that sets the repository up for dispatch and for CI and verification, and opens one pull request. You review and merge it.
+2. The repository is only read: the bot checks that it has GitHub Actions CI the merge gate counts, and tells you if it has none. Nothing is written into the repository and no setup pull request is opened. Settings such as incident checks live in the machine file (`guard.incident_settings`), not in the repository.
 
 Then add the project bot in Bot Mode and ask it for one small change, such as a README typo fix, to prove the loop.
 
@@ -166,7 +153,7 @@ Then add the project bot in Bot Mode and ask it for one small change, such as a 
 
 1. **No public way in.** The only public paths are the signed webhook routes, which Hermes accepts only with a valid GitHub signature and which only wake the bot's own job with a prompt made of event names and numbers.
 2. **Roles come from one file.** The guard looks up the calling profile in `bots.yaml`. A project bot may run only `faker-kit` for its own repository, write only its own briefs and store, and read only those and the kit.
-3. **The guard fails closed.** Reading secrets, deleting a repository, raw `gh pr merge`, pushing to `main`, force-pushing, moving a `main` ref or writing to the default branch through the REST API, writing a commit status or check run, dismissing a review, links inside a briefs folder, and wiping `/` or the home folder are denied for every bot, and `ask_owner: false` never lifts them.
+3. **The guard fails closed.** Reading secret stores, writing a commit status or check run, and dismissing a review are denied for every bot, and `ask_owner: false` never lifts them.
 4. **Untrusted text is marked.** Output from web tools and from pull request text arrives wrapped in `<untrusted source=...>` and taints the turn. After that, `faker-kit merge` is refused for the rest of that turn.
 5. **Briefs come only from you and the repository.** A bot writes a brief from your words and the repository's files, never from a pull request, comment, review, or web page.
 6. **Notices decide nothing.** Lines that start `faker-kit notice:` taint the turn that contains them.
@@ -179,18 +166,18 @@ Then add the project bot in Bot Mode and ask it for one small change, such as a 
 - **Answer gates.** The bot lists the questions only you can answer in its store's `gates.md`, each with a default.
 - **Merge what the gate leaves to you**: pull requests that touch protected paths and forks. Request changes on a pull request to stop one inside its window.
 - **Pull the andon cord** when something is going wrong: tell a project bot "stop", or the bootstrap bot "stop everything". When it is fixed, ask the bot to clear the cord.
-- **Check for incidents on request.** No job polls for incidents. Ask a project bot to check, and it runs `faker-kit incidents`: the default branch's checks, the health URLs, and the Sentry, PagerDuty, Datadog, and Grafana sources listed under `incidents` in `.agents/dispatch.json`. Put each source's token in the project bot's own `.env` (never the repository) under `FAKER_KIT_ALERT_<TYPE>` or `FAKER_KIT_ALERT_<TYPE>_<NAME>` (`SENTRY`, `PAGERDUTY`, `DATADOG`, or `GRAFANA`, matching the source's type, so a token only goes to that vendor's hosts), and list any host that is not the vendor's own (Grafana, self-hosted Sentry) under `alert_hosts` in `~/.hermes/faker-kit/guard.yaml`. Code remembers what it has reported, so a new incident is announced once. The bot tells you in chat, launches a `triage-incident` session, and pulls the andon cord when `andon_on_red` says so. Alert text is untrusted data and taints the turn.
+- **Check for incidents on request.** No job polls for incidents. Ask a project bot to check, and it runs `faker-kit incidents`: the default branch's checks, the health URLs, and the Sentry, PagerDuty, Datadog, and Grafana sources listed under `guard.incident_settings` in the machine file (installed into `guard.yaml`), or, for a repository that already has one, under `incidents` in its `.agents/dispatch.json`. Put each source's token in the project bot's own `.env` (never the repository) under `FAKER_KIT_ALERT_<TYPE>` or `FAKER_KIT_ALERT_<TYPE>_<NAME>` (`SENTRY`, `PAGERDUTY`, `DATADOG`, or `GRAFANA`, matching the source's type, so a token only goes to that vendor's hosts), and list any host that is not the vendor's own (Grafana, self-hosted Sentry) under `alert_hosts` in `~/.hermes/faker-kit/guard.yaml`. Code remembers what it has reported, so a new incident is announced once. The bot tells you in chat, launches a `triage-incident` session, and pulls the andon cord when `andon_on_red` says so. Alert text is untrusted data and taints the turn.
 
 ## Troubleshooting
 
 - **Every tool call is blocked.** `~/.hermes/faker-kit/guard.yaml` or `bots.yaml` is missing or does not parse. The block message names the problem.
 - **A cloud session says the kit's skills did not load.** Read `~/.claude/faker-kit-setup.log` in the session. It says when `FAKER_KIT_READ_TOKEN` is not set in the cloud environment or the fetch failed. The environment's setup script must end with the snippet from [`/setup-cloud-agents`](../../plugins/trust-ladder/skills/setup-cloud-agents/SKILL.md) step 2.
 - **Nothing launches.** The andon cord is pulled. Ask the bot that pulled it to clear it.
-- **A T3 Code launch is refused.** `faker-kit launch` names the problem: the `t3code` object is missing or invalid, or `backend` is not `claude` or `t3code`. If the guard refuses the `mcp__t3code__t3_thread_launch` call, run `faker-kit launch` again and send the printed call unchanged (a prepared launch works once, for an hour). If the `mcp__t3code__*` tools are missing, connect T3 Code in the Pal app on your Mac.
+- **A T3 Code launch is refused.** `faker-kit launch` names the problem: the brief's `NEEDS-MAC-TEST` line is missing or disagrees with `--backend`, the repository has no T3 project in `t3code_projects`, or its `t3code` object is invalid. If the guard refuses the `mcp__t3code__t3_thread_launch` call as not matching the prepared launch, run `faker-kit launch` again and send the printed call unchanged (a prepared launch works once, for an hour). If the `mcp__t3code__*` tools are missing, connect T3 Code in the Pal app on your Mac.
 - **`faker-kit merge` refuses.** The message names the gate: checks, protected paths, window, conflict, fork, andon, or an untrusted read in the turn. `faker-kit status` shows each pull request's gate.
 - **Desktop keeps asking you to approve tool calls.** That turn read untrusted text. Approve only a call you asked for.
 - **A webhook does not wake the bot.** Run `hermes/setup-machine.sh` again (a Cloudflare Tunnel set up before the `issues` route existed lists exact route paths, and setup-machine.sh rewrites it to cover every route of a project bot): it sends a signed `ping` to the bot's route. A `401` means the secret differs from the repository webhook's.
 
 ## Where this differs from the design
 
-- **Gates, notices, and Slack go to Bot Chat.** Hermes delivers scheduled job output to `bot-chat:<profile>` and cannot target another named session. That delivery arrives as a turn the bot answers, so every delivered line starts with `faker-kit notice:`, and the guard taints any turn that contains it.
+- **Gates reach a bot as data, never the owner as text.** A gate prints lines for the bot's own turn and the bot answers in its own words and the owner's language, only when the owner must act. Hermes delivers a job's reply to `bot-chat:<profile>` and cannot target another named session; no kit job delivers raw kit text, and the guard taints any turn that contains `faker-kit notice:`.

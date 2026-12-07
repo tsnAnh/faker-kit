@@ -5,8 +5,10 @@ import binascii
 import hashlib
 import json
 import os
+import random
 import re
 import subprocess
+import time
 import urllib.parse
 from collections.abc import Callable
 from pathlib import Path
@@ -18,7 +20,13 @@ STATUS_LINE = re.compile(r"HTTP/\S+\s+([0-9]{3})")
 
 Runner = Callable[..., str]
 
+THREADS_QUERY = ("query($owner: String!, $name: String!, $number: Int!, $after: String) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { "
+                 "reviewThreads(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { id isResolved isOutdated path line "
+                 "comments(first: 1) { nodes { databaseId url body createdAt author { login __typename } } } } } } } }")
 READY_MUTATION = "mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) { pullRequest { isDraft } } }"
+REVERT_MUTATION = "mutation($id: ID!) { revertPullRequest(input: {pullRequestId: $id}) { revertPullRequest { number } } }"
+BRANCH_TIPS_QUERY = ("query($owner: String!, $name: String!, $prefix: String!, $after: String) { repository(owner: $owner, name: $name) { "
+                     "refs(refPrefix: $prefix, first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { name target { oid ... on Commit { committedDate } } } } } }")
 
 
 class Refused(Exception):
@@ -31,15 +39,94 @@ class Coded(Refused):
         self.code, self.action, self.data = code, action, data or {}
 
 
-def run_gh(args: list[str], input: str | None = None) -> str:
-    done = subprocess.run(["gh", *args], capture_output=True, text=True, input=input)
-    if done.returncode != 0:
+RETRY_ATTEMPTS = 4
+RETRY_BASE_SECONDS = 2.0
+RETRY_FACTOR = 2
+RETRY_JITTER = 0.25
+RETRY_WALL_SECONDS = 90.0
+RETRY_SCALE_ENV = "FAKER_KIT_GH_RETRY_SCALE"
+HEAD_CHARS = 4000
+ERROR_STATUS = re.compile(r"\(HTTP ([0-9]{3})\)")
+RATE_LIMIT_TEXT = re.compile(r"rate limit|abuse detection|too many requests|x-ratelimit-remaining:\s*0\b", re.IGNORECASE)
+RETRY_AFTER = re.compile(r"^retry-after:\s*([0-9]+)\s*$", re.IGNORECASE | re.MULTILINE)
+
+
+def rate_limit_hint(stdout: str, stderr: str) -> float | None:
+    status = STATUS_LINE.match(stdout)
+    code = int(status.group(1)) if status else (int(found.group(1)) if (found := ERROR_STATUS.search(stderr)) else 0)
+    text = f"{stdout[:HEAD_CHARS]}\n{stderr[:HEAD_CHARS]}"
+    after = RETRY_AFTER.search(text)
+    if code == 429 or (code == 403 and (RATE_LIMIT_TEXT.search(text) or after)):
+        return float(after.group(1)) if after else 0.0
+    return None
+
+
+def retry_scale() -> float:
+    try:
+        scale = float(os.environ.get(RETRY_SCALE_ENV, "1"))
+    except ValueError:
+        return 1.0
+    return scale if 0 < scale <= 1 else 1.0
+
+
+def run_gh(args: list[str], input: str | None = None, *, sleep: Callable[[float], None] = time.sleep, monotonic: Callable[[], float] = time.monotonic,
+           jitter: Callable[[], float] = random.random, timeout: float | None = None, wall: float | None = None) -> str:
+    scale, started = retry_scale(), monotonic()
+    limit = RETRY_WALL_SECONDS * scale if wall is None else min(RETRY_WALL_SECONDS * scale, wall)
+    for attempt in range(1, RETRY_ATTEMPTS + 1):
+        try:
+            done = subprocess.run(["gh", *args], capture_output=True, text=True, input=input, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            raise Refused(f"gh {' '.join(args[:2])} did not answer within {timeout:.0f} seconds") from None
+        if done.returncode == 0:
+            return done.stdout
         if args[:1] == ["api"] and "--include" in args:
             status = STATUS_LINE.match(done.stdout)
             if status and status.group(1) == "304":
                 return done.stdout
-        raise Refused(f"gh {' '.join(args[:2])} failed: {done.stderr.strip()[:300]}")
-    return done.stdout
+        hint = rate_limit_hint(done.stdout, done.stderr) if args[:1] == ["api"] else None
+        message = f"gh {' '.join(args[:2])} failed: {done.stderr.strip()[:300]}"
+        if hint is None:
+            raise Refused(message)
+        delay = max(RETRY_BASE_SECONDS * RETRY_FACTOR ** (attempt - 1), hint) * scale
+        delay += delay * RETRY_JITTER * jitter()
+        waited = monotonic() - started
+        if attempt == RETRY_ATTEMPTS or waited + delay > limit:
+            raise Refused(f"{message} (GitHub is rate limiting this login; gave up after {attempt} attempts over {waited:.0f} seconds, so wait for the limit to reset and run it again)")
+        sleep(delay)
+    raise AssertionError("unreachable")
+
+
+SHARED_PATH = re.compile(r"\Arepos/[^/?]+/[^/?]+(?:/(?:pulls|issues)\?[^/]*)?\Z")
+WRITE_FLAGS = ("-X", "--method", "--input")
+
+
+def writes(args: list[str]) -> bool:
+    return args[:1] != ["api"] or any(flag in args for flag in WRITE_FLAGS) or any("mutation" in part for part in args)
+
+
+def shared_key(args: list[str]) -> tuple[str, ...] | None:
+    if args[:2] == ["api", "--include"] and SHARED_PATH.match(args[-1]):
+        return ("include", args[-1])
+    return tuple(args) if args[:2] == ["api", "user"] and not writes(args) else None
+
+
+class SharedReads:
+    """Within one batch of commands the signed-in login and a repository's list endpoints are asked of GitHub once, and any write clears what was read."""
+
+    def __init__(self, run: Runner) -> None:
+        self.run = run
+        self.held: dict[tuple[str, ...], str] = {}
+
+    def __call__(self, args: list[str], input: str | None = None, **options: object) -> str:
+        if writes(args):
+            self.held.clear()
+        key = shared_key(args) if input is None and not options else None
+        if key is None:
+            return self.run(args, input, **options)
+        if key not in self.held:
+            self.held[key] = self.run(args, input, **options)
+        return self.held[key]
 
 
 TOKEN_SHAPES = re.compile(r"gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|(?:bearer|token)\s+\S+", re.IGNORECASE)
@@ -81,7 +168,8 @@ def fix_git_protocol(run: Runner) -> str | None:
     try:
         run(["config", "set", "-h", GIT_HOST, "git_protocol", "https"])
     except Refused as err:
-        raise Refused(f"gh git protocol for {GIT_HOST} is {scrub(current)} and could not be set to https: {scrub(str(err).partition('failed:')[2])}") from None
+        raise Refused(f"gh git protocol for {GIT_HOST} is {scrub(current)} and could not be set to https: {scrub(str(err).partition('failed:')[2])}; "
+                      f"run gh config set -h {GIT_HOST} git_protocol https") from None
     return f"{scrub(current)} -> https"
 
 
@@ -162,9 +250,9 @@ class Gh:
             raise Refused(f"gh api returned no object for {path}")
         return data
 
-    def pages(self, path: str, params: dict[str, str] | None = None, key: str | None = None) -> list[dict]:
+    def pages(self, path: str, params: dict[str, str] | None = None, key: str | None = None, done: Callable[[list[dict]], bool] | None = None, newest: int | None = None) -> list[dict]:
         items: list[dict] = []
-        for number in range(1, PAGE_LIMIT + 1):
+        for number in range(1, (newest or PAGE_LIMIT) + 1):
             query = urllib.parse.urlencode({**(params or {}), "per_page": str(PAGE_SIZE), "page": str(number)})
             body, more = self.page(f"{path}?{query}")
             data = json.loads(body)
@@ -172,15 +260,51 @@ class Gh:
             if not isinstance(rows, list):
                 raise Refused(f"gh api returned no list for {path}")
             items.extend(row for row in rows if isinstance(row, dict))
-            if not more or not rows:
+            if not more or not rows or (done and done(items)):
                 return items
+        if newest:
+            return items
         raise Refused(f"more than {PAGE_LIMIT * PAGE_SIZE} items at {path}")
 
     def pull(self, number: int) -> dict:
         return self.json(f"repos/{self.repo}/pulls/{int(number)}")
 
+    def pull_files(self, number: int) -> list[str]:
+        rows = self.pages(f"repos/{self.repo}/pulls/{int(number)}/files")
+        return [str(row[key]) for row in rows for key in ("filename", "previous_filename") if row.get(key)]
+
+    def pull_file_rows(self, number: int) -> list[dict]:
+        return self.pages(f"repos/{self.repo}/pulls/{int(number)}/files")
+
     def commit(self, sha: str) -> dict:
         return self.json(f"repos/{self.repo}/commits/{sha}")
+
+    def branch_tips(self, prefix: str) -> list[tuple[str, str, str]]:
+        owner, _, name = self.repo.partition("/")
+        found: list[tuple[str, str, str]] = []
+        after: str | None = None
+        for _page in range(PAGE_LIMIT):
+            args = ["api", "graphql", "-f", f"query={BRANCH_TIPS_QUERY}", "-f", f"owner={owner}", "-f", f"name={name}", "-f", f"prefix=refs/heads/{prefix}"]
+            try:
+                refs = json.loads(self.run([*args, *(["-f", f"after={after}"] if after else [])]))["data"]["repository"]["refs"]
+                for node in refs["nodes"]:
+                    target = node.get("target") or {}
+                    found.append((f"{prefix}{node['name']}", str(target.get("oid") or ""), str(target.get("committedDate") or "")))
+                more, after = bool(refs["pageInfo"]["hasNextPage"]), refs["pageInfo"]["endCursor"]
+            except (ValueError, KeyError, TypeError, AttributeError):
+                raise Refused(f"GitHub listed no readable branches under {prefix}") from None
+            if not more:
+                return found
+        raise Refused(f"more than {PAGE_LIMIT * PAGE_SIZE} branches under {prefix}")
+
+    def merge_base(self, base: str, head: str) -> str:
+        return str((self.json(f"repos/{self.repo}/compare/{base}...{head}").get("merge_base_commit") or {}).get("sha") or "")
+
+    def compare_status(self, base: str, head: str) -> str:
+        return str(self.json(f"repos/{self.repo}/compare/{base}...{head}?per_page=1").get("status") or "")
+
+    def update_branch(self, number: int, head: str) -> None:
+        self.run(["api", "-X", "PUT", f"repos/{self.repo}/pulls/{int(number)}/update-branch", "-f", f"expected_head_sha={head}"])
 
     def mark_ready(self, node_id: str) -> None:
         text = self.run(["api", "graphql", "-f", f"query={READY_MUTATION}", "-f", f"id={node_id}"])
@@ -191,14 +315,64 @@ class Gh:
         if draft is not False:
             raise Refused("GitHub still reports the pull request as a draft after the ready request")
 
+    def revert_pull(self, node_id: str) -> int:
+        text = self.run(["api", "graphql", "-f", f"query={REVERT_MUTATION}", "-f", f"id={node_id}"])
+        try:
+            number = json.loads(text)["data"]["revertPullRequest"]["revertPullRequest"]["number"]
+        except (ValueError, KeyError, TypeError):
+            raise Refused("GitHub did not confirm the revert pull request") from None
+        if not isinstance(number, int) or number < 1:
+            raise Refused("GitHub did not confirm the revert pull request")
+        return number
+
+    def set_pull_body(self, number: int, body: str) -> None:
+        self.run(["api", "-X", "PATCH", f"repos/{self.repo}/pulls/{int(number)}", "-f", f"body={body}"])
+
+    def add_label(self, number: int, label: str) -> None:
+        self.run(["api", "-X", "POST", f"repos/{self.repo}/issues/{int(number)}/labels", "-f", f"labels[]={label}"])
+
+    def rerun_failed_jobs(self, run_id: int) -> None:
+        self.run(["api", "-X", "POST", f"repos/{self.repo}/actions/runs/{int(run_id)}/rerun-failed-jobs"])
+
+    def compare_files(self, base: str, head: str) -> list[dict]:
+        rows = self.json(f"repos/{self.repo}/compare/{base}...{head}").get("files")
+        if not isinstance(rows, list):
+            raise Refused(f"GitHub listed no files between {base[:12]} and {head[:12]}")
+        return [row for row in rows if isinstance(row, dict)]
+
     def open_pulls(self) -> list[dict]:
         return sorted(self.pages(f"repos/{self.repo}/pulls", {"state": "open"}), key=lambda p: int(p["number"]))
 
     def reviews(self, number: int) -> list[dict]:
         return self.pages(f"repos/{self.repo}/pulls/{int(number)}/reviews")
 
+    def review_comments(self, number: int) -> list[dict]:
+        return self.pages(f"repos/{self.repo}/pulls/{int(number)}/comments")
+
+    def review_threads(self, number: int) -> list[dict]:
+        owner, _, name = self.repo.partition("/")
+        threads: list[dict] = []
+        after = ""
+        for _ in range(PAGE_LIMIT):
+            args = ["api", "graphql", "-f", f"query={THREADS_QUERY}", "-F", f"owner={owner}", "-F", f"name={name}", "-F", f"number={int(number)}", *(["-F", f"after={after}"] if after else [])]
+            try:
+                page = json.loads(self.run(args))["data"]["repository"]["pullRequest"]["reviewThreads"]
+                nodes, more, after = page["nodes"], bool(page["pageInfo"]["hasNextPage"]), str(page["pageInfo"].get("endCursor") or "")
+            except (ValueError, KeyError, TypeError):
+                raise Refused(f"GitHub did not answer the review threads of #{int(number)} in the expected shape") from None
+            threads.extend(node for node in nodes if isinstance(node, dict))
+            if not more or not after:
+                return threads
+        raise Refused(f"more than {PAGE_LIMIT * PAGE_SIZE} review threads on #{int(number)}")
+
     def check_runs(self, head: str) -> list[dict]:
         return self.pages(f"repos/{self.repo}/commits/{head}/check-runs", key="check_runs")
+
+    def annotations(self, run_id: int) -> list[dict]:
+        return self.pages(f"repos/{self.repo}/check-runs/{int(run_id)}/annotations")
+
+    def job_log(self, job_id: int, limit: int, seconds: float) -> str:
+        return self.run(["api", f"repos/{self.repo}/actions/jobs/{int(job_id)}/logs"], timeout=seconds, wall=seconds)[-limit:]
 
     def statuses(self, head: str) -> list[dict]:
         newest_first = self.pages(f"repos/{self.repo}/commits/{head}/statuses")
@@ -215,6 +389,12 @@ class Gh:
 
     def timeline(self, number: int) -> list[dict]:
         return self.pages(f"repos/{self.repo}/issues/{int(number)}/timeline")
+
+    def check_suites(self, head: str) -> list[dict]:
+        return self.pages(f"repos/{self.repo}/commits/{head}/check-suites", key="check_suites")
+
+    def pulls_newest_first(self, done: Callable[[list[dict]], bool]) -> list[dict]:
+        return self.pages(f"repos/{self.repo}/pulls", {"state": "all", "sort": "created", "direction": "desc"}, done=done)
 
     def head_runs(self, head: str) -> list[dict]:
         return self.pages(f"repos/{self.repo}/actions/runs", {"head_sha": head}, key="workflow_runs")

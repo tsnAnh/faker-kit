@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from faker_kit_ci_rule import CI_FOOTER, CI_RULE
@@ -8,6 +9,18 @@ from faker_kit_coding_rule import SESSION_CODING_FOOTER, SESSION_CODING_RULE
 BRIEF_NOTICE_CHARS = 6_000
 BRIEF_NOTICE = "brief is {chars} chars; the usual brief is under 3,000: cut recited rules and hypotheses"
 CHARS_PER_TOKEN = 4
+CI_WAIT_NOTICE = (
+    "the brief tells the session to wait for, watch or reach green CI: it never waits for CI (the kit and you watch it) and ends after its push; "
+    "ask for the repository's local checks to pass and be named instead"
+)
+CI_WAIT = re.compile(
+    r"\b(?:(?:wait|watch|poll|monitor|babysit)\b[^.\n]{0,40}?\b(?:CI|checks?|workflows?|pipelines?|builds?|green)"
+    r"|(?:until|till|get|make|keep|reach)\b[^.\n]{0,40}?\bgreen"
+    r"|green\s+(?:CI|builds?|checks?|pipelines?|tests?))\b",
+    re.I,
+)
+NEGATION = re.compile(r"\b(?:never|not|no|nor|without)\b|n't", re.I)
+NEGATION_REACH = 30
 
 ANDON_FOOTER = (
     "\n\nStop rule: before every push run `gh api 'repos/{repo}/issues?labels=agent:andon&state=open' --jq length`; "
@@ -18,10 +31,22 @@ ANDON_FOOTER = (
 )
 SUMMARY_FOOTER = (
     "\nClosing summary rule: before ending, post a pull request comment starting `Closing summary:` with Done, Skipped, Open questions, Blockers. "
-    "Open the pull request ready, or if you cannot finish a draft whose body begins `Unit: <unit-id>` with that summary. "
-    "Never guess an open requirement: copy the existing pattern or leave it out, and list it under Open questions.\n"
+    "Open the pull request ready, or a draft with that summary if you cannot finish. "
+    "Whatever the brief says, the pull request body's first line is `Unit: <unit-id>`. "
+    "Never guess an open requirement: copy the existing pattern or leave it out, and list it under Open questions. "
+    "A check you could not run starts Blockers: `local checks not run: <check>, <why>`.\n"
 )
 SUMMARY_RULE = SUMMARY_FOOTER.strip().removeprefix("Closing summary rule: ")
+STATUS_COMMAND = ("curl -sS -m 20 --retry 3 '{url}' -H 'X-Gitlab-Token: {token}' -d 'unit={unit}&launch={nonce}&key={key}&state=STATE' "
+                  '--data-urlencode "note=ONE LINE"')
+STATUS_FOOTER = (
+    "\nStatus rule: run this to say where you are, and never print or commit its token: `{command}`. STATE: `working` when you start and before a long build, "
+    "`blocked` only for a missing credential or service (note: which), never a question: list it under Open questions, "
+    "`done` once the pull request is open or updated, your summary is posted and each check ran or is named as not run, `failed` when you cannot deliver (note: why). If it fails, go on.\n"
+)
+STATUS_PLACEHOLDERS = {"token": "<token>", "nonce": "<launch>", "key": "<key>"}
+UNIT_PLACEHOLDER = "<unit-id>"
+ANY_UNIT = r"(?:<unit-id>|[a-z0-9][a-z0-9-]*)"
 FAKER_FOOTER = (
     "\nFaker-mode rule: smallest change; no documentation file or code comment but a non-obvious why.\n"
 )
@@ -35,30 +60,42 @@ class Part:
     held_by_brief: bool = False
 
 
-def parts_of(brief: str, repo: str) -> list[Part]:
+def status_footer(url: str, unit: str, token: str, nonce: str, key: str) -> str:
+    return STATUS_FOOTER.format(command=STATUS_COMMAND.format(url=url, unit=unit, token=token, nonce=nonce, key=key))
+
+
+def placeholder_status(url: str, unit: str) -> str:
+    return status_footer(url, unit, **STATUS_PLACEHOLDERS)
+
+
+def parts_of(brief: str, repo: str, unit: str | None = None, previous: str | None = None, status: str = "", refs: str = "") -> list[Part]:
+    def named(text: str) -> str:
+        return text.replace(UNIT_PLACEHOLDER, unit) if unit else text
+
     footers = (
         ("closing summary", SUMMARY_RULE, SUMMARY_FOOTER),
         ("CI", CI_RULE, CI_FOOTER),
         ("faker-mode rule", FAKER_RULE, FAKER_FOOTER),
         ("coding rule", SESSION_CODING_RULE, SESSION_CODING_FOOTER),
     )
-    parts = [Part("brief", brief), Part("andon", ANDON_FOOTER.format(repo=repo))]
+    parts = [Part("brief", brief), *([Part("previous attempt", previous)] if previous else []), Part("andon", ANDON_FOOTER.format(repo=repo))]
     for name, rule, footer in footers:
-        held = rule in brief
-        parts.append(Part(name, "" if held else footer, held))
-    return parts
+        held = re.search(re.escape(rule).replace(re.escape(UNIT_PLACEHOLDER), ANY_UNIT), brief) is not None
+        parts.append(Part(name, "" if held else named(footer), held))
+    parts = [*parts, Part("reference images", refs)] if refs else parts
+    return [*parts, Part("status", status)] if status else parts
 
 
-def prompt_of(brief: str, repo: str) -> str:
-    return "".join(part.text for part in parts_of(brief, repo))
+def prompt_of(brief: str, repo: str, unit: str | None = None, previous: str | None = None, status: str = "", refs: str = "") -> str:
+    return "".join(part.text for part in parts_of(brief, repo, unit, previous, status, refs))
 
 
 def tokens_of(chars: int) -> int:
     return -(-chars // CHARS_PER_TOKEN)
 
 
-def describe(brief: str, repo: str) -> dict[str, object]:
-    parts = parts_of(brief, repo)
+def describe(brief: str, repo: str, unit: str | None = None, previous: str | None = None, status: str = "", refs: str = "") -> dict[str, object]:
+    parts = parts_of(brief, repo, unit, previous, status, refs)
     total = sum(len(part.text) for part in parts)
     return {
         "prompt": "".join(part.text for part in parts),
@@ -71,3 +108,11 @@ def describe(brief: str, repo: str) -> dict[str, object]:
 
 def brief_notice(brief: str) -> str | None:
     return BRIEF_NOTICE.format(chars=len(brief)) if len(brief) > BRIEF_NOTICE_CHARS else None
+
+
+def ci_wait_notice(brief: str) -> str | None:
+    own = brief.replace(CI_RULE, "").replace(SUMMARY_RULE, "")
+    for found in CI_WAIT.finditer(own):
+        if not NEGATION.search(own[max(0, found.start() - NEGATION_REACH):found.start()]):
+            return CI_WAIT_NOTICE
+    return None

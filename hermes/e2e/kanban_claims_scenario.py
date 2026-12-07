@@ -21,8 +21,8 @@ def claims_scenario(run: Run) -> None:
     def chief(*argv: str) -> tuple[int, str, str]:
         return run.kit(*argv, bot=CHIEF)
 
-    def project(*argv: str) -> tuple[int, str, str]:
-        return run.kit(*argv, bot=BOT)
+    def project(*argv: str, env: dict[str, str] | None = None) -> tuple[int, str, str]:
+        return run.kit(*argv, bot=BOT, env=env)
 
     def key(unit: str) -> str:
         return f"faker-kit:{PROJECT}:{unit}"
@@ -164,3 +164,21 @@ def claims_scenario(run: Run) -> None:
              "blocked one), and reclaim (release a claim on an unmerged card); no force or dispatch call appears",
              {"schedule", "unblock", "reclaim"} <= flat and unblocked and all(row["from"] == "scheduled" for row in unblocked)
              and not tokens & {"--force", "dispatch", "daemon", "swarm", "specify", "decompose", "set-dispatch-mode"}, ",".join(sorted(flat)))
+
+    starts, calls = board.batch_starts(), len(board.calls())
+    batched = project("loop", "reconcile")
+    run.step("kanban batch: one command that makes several Kanban calls starts one hermes batch process per bot, not one process per call",
+             batched[0] == 0 and board.batch_starts() == starts + 1 and len(board.calls()) >= calls + 2, f"{board.batch_starts() - starts} starts for {len(board.calls()) - calls} calls")
+
+    starts, calls = board.batch_starts(), len(board.calls())
+    fallback = project("loop", "reconcile", env={"E2E_HERMES_NO_BATCH": "1"})
+    run.step("kanban batch: a Hermes without `batch` (usage error, exit 2, before any answer) is tried once, then each call of that command runs as its own process",
+             fallback[0] == 0 and board.batch_starts() == starts + 1 and len(board.calls()) >= calls + 2, f"{board.batch_starts() - starts} starts for {len(board.calls()) - calls} calls")
+
+    mutations, cards = board.mutations(), len(board.state()["tasks"])
+    dropped = project("loop", "unit", "dropped-g", "--title", "Visitors see the fixture change", env={"E2E_BATCH_DROP_WRITE": "1"})
+    applied = (board.mutations() - mutations, len(board.state()["tasks"]) - cards)
+    retried = project("loop", "unit", "dropped-g", "--title", "Visitors see the fixture change")
+    run.step("kanban batch: a write whose answer never came back is reported as not accepted and is never sent again; the next command starts a new batch process and finds the card",
+             dropped[0] != 0 and "did not accept the change (no answer within" in dropped[2] and applied == (1, 1) and retried[0] == 0 and board.mutations() == mutations + 1,
+             f"{dropped[2].strip()[:200]} applied={applied}")

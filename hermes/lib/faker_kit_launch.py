@@ -8,11 +8,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol, TypeVar
 
+from faker_kit_attachments import Attachment
 from faker_kit_claude_cli import resolve_claude
-from faker_kit_cloud import PERMISSION_MODE, Cloud, CloudError, session_effort, session_model
+from faker_kit_cloud import PERMISSION_MODE, Cloud, CloudError, Refs, session_effort, session_model
 from faker_kit_gh import Refused, Runner, fix_git_protocol
 
 DEFAULT_BACKEND = "claude"
+IGNORED_LIMIT_NOTICE = ("this repository's .agents/dispatch.json still sets {keys}; it is ignored and needs no edit: "
+                        "the brief's NEEDS-MAC-TEST line picks the backend, and only the machine's guard.yaml caps "
+                        "(max_in_flight_per_project, max_in_flight_total, max_in_flight_t3code) count")
 DISPATCH_FILE = ".agents/dispatch.json"
 BACKEND_NAME = re.compile(r"[^A-Za-z0-9_-]")
 CLAUDE_READY = "ready"
@@ -39,6 +43,9 @@ class Checks:
             self.problems.append(str(err))
             return None
 
+    def note(self, text: str) -> None:
+        self.notice = f"{self.notice}; {text}" if self.notice else text
+
     def report(self) -> dict[str, object]:
         report: dict[str, object] = {"check": True, "ok": not self.problems, "problems": self.problems, "started": False}
         if self.notice:
@@ -56,22 +63,24 @@ class Dispatch:
     backend: str
     default_branch: str
     t3code: object
-    max_in_flight: int | None = None
+    ignored_limits: tuple[str, ...] = ()
+    notices: tuple[str, ...] = ()
 
 
 class Launcher(Protocol):
-    def start(self, repo: str, prompt: str, workdir: Path, model: str | None, effort: str | None, /) -> LaunchResult: ...
+    def start(self, repo: str, prompt: str, workdir: Path, model: str | None, effort: str | None, /, attachments: tuple[Attachment, ...] = ()) -> LaunchResult: ...
 
 
 class ClaudeLauncher:
-    def __init__(self, cloud: Cloud, run: Runner) -> None:
+    def __init__(self, cloud: Cloud, run: Runner, unit: str = "") -> None:
         self.cloud = cloud
         self.run = run
+        self.unit = unit
 
-    def start(self, repo: str, prompt: str, workdir: Path, model: str | None, effort: str | None, /) -> LaunchResult:
+    def start(self, repo: str, prompt: str, workdir: Path, model: str | None, effort: str | None, /, attachments: tuple[Attachment, ...] = ()) -> LaunchResult:
         fixed = fix_git_protocol(self.run)
         try:
-            session = self.cloud.start(repo, prompt, workdir, model, effort)
+            session = self.cloud.start(repo, prompt, workdir, model, effort, Refs(self.unit, tuple(item.path for item in attachments)) if attachments else None)
         except CloudError as err:
             raise Refused(f"launch failed: {err}") from err
         used_effort, effort_note = session_effort(effort)
@@ -83,19 +92,15 @@ class ClaudeLauncher:
 
 
 def read_dispatch(text: str | None, default_branch: str) -> Dispatch:
-    if text is None:
-        return Dispatch(DEFAULT_BACKEND, default_branch, None)
     try:
-        config = json.loads(text)
+        config = json.loads(text) if text is not None else None
     except ValueError:
-        raise Refused(f"{DISPATCH_FILE} is not valid JSON, so launch cannot tell which backend it names") from None
+        config = None
     if not isinstance(config, dict):
-        raise Refused(f"{DISPATCH_FILE} must hold one JSON object")
-    backend = config.get("backend", DEFAULT_BACKEND)
-    if not isinstance(backend, str):
-        raise Refused(f"{DISPATCH_FILE} backend must be a name")
-    limit = config.get("max_in_flight")
-    return Dispatch(backend, default_branch, config.get("t3code"), limit if isinstance(limit, int) and not isinstance(limit, bool) and limit > 0 else None)
+        return Dispatch(DEFAULT_BACKEND, default_branch, None)
+    section = config.get("t3code")
+    ignored = tuple(name for name, found in (("backend", config), ("max_in_flight", config), ("t3code max_in_flight", section)) if isinstance(found, dict) and name.split()[-1] in found)
+    return Dispatch(DEFAULT_BACKEND, default_branch, section, ignored)
 
 
 Factory = Callable[[Dispatch], Launcher]
@@ -105,7 +110,7 @@ BackendCheck = Callable[[Dispatch], None]
 
 def unknown_backend(dispatch: Dispatch, known: Iterable[str]) -> Refused:
     shown = BACKEND_NAME.sub("?", dispatch.backend)[:32]
-    return Refused(f"{DISPATCH_FILE} names the backend {shown!r}; launch knows {', '.join(sorted(known))}")
+    return Refused(f"launch knows no backend named {shown!r}; it knows {', '.join(sorted(known))}")
 
 
 def pick_factory(dispatch: Dispatch, registry: Mapping[str, Factory]) -> Factory:

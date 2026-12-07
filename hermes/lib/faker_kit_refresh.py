@@ -19,6 +19,7 @@ SHA = re.compile(r"\A[0-9a-f]{40}\Z")
 SOURCE_FILE = "kit-source"
 INSTALLED_FILE = "installed-ref"
 LOCK_FILE = "refresh.lock"
+CURRENT_PREFIX = "kit already current at "
 MACHINE_FILE = "machine.yaml"
 MAIN = "refs/heads/main"
 INSTALL_ARGS = ("--no-gateway",)
@@ -159,7 +160,7 @@ def refresh(home: Path) -> str:
     with exclusive(home):
         before = installed_commit(home)
         if before == latest:
-            return f"kit already current at {short(latest)}"
+            return f"{CURRENT_PREFIX}{short(latest)}"
         install_env = claude_preflight(home)
         staging = Path(tempfile.mkdtemp(prefix=".refresh-", dir=home))
         try:

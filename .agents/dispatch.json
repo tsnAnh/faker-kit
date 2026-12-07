@@ -2,7 +2,6 @@
   "backend": "claude",
   "max_in_flight": 5,
   "forbidden_paths": [
-    ".github/workflows/",
     "infra/",
     "*.lock",
     "bun.lock",

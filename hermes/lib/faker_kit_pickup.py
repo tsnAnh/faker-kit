@@ -18,6 +18,9 @@ KIT_OWNED = True
 FILE = "pickup.json"
 DEFAULT_PER_PROJECT = 50
 DEFAULT_TOTAL = 500
+DEFAULT_T3CODE = 4
+T3CODE_BACKEND = "t3code"
+BACKEND_FIELD = "Backend"
 STEER_GRACE_SECONDS = 3600
 STAMP = "%Y-%m-%dT%H:%M:%SZ"
 
@@ -94,9 +97,13 @@ def needs_brief(card: Card, bot: str, project: str) -> bool:
     return card.assignee == bot and project_unit(card, project) and card.status == "ready" and not started(card) and not workable(card)
 
 
-def running_units(cards: list[Card], project: str | None = None) -> list[Card]:
+def on_t3code(card: Card) -> bool:
+    return fields_of(card).get(BACKEND_FIELD) == T3CODE_BACKEND
+
+
+def running_units(cards: list[Card], project: str | None = None, t3code: bool = False) -> list[Card]:
     return [c for c in cards if c.status == "running" and not c.archived and fields_of(c).get("Kind") == "unit" and fields_of(c).get("State") not in CLOSED
-            and (project is None or fields_of(c).get("Project") == project)]
+            and on_t3code(c) is t3code and (project is None or fields_of(c).get("Project") == project)]
 
 
 @dataclass(frozen=True)
@@ -107,6 +114,7 @@ class Slots:
     per_project: int
     total: int
     source: str = "default"
+    t3code: bool = False
 
     @property
     def free(self) -> int:
@@ -117,22 +125,22 @@ class Slots:
             return None
         def named(cards: list[Card]) -> str:
             return ", ".join(f"{c.id} {c.slug}" for c in cards) or "none"
-        return (f"launching {unit} would exceed the pickup limits, so nothing was launched: {self.project} runs {len(self.in_project)} of {self.per_project} unit cards ({named(self.in_project)}), "
-                f"{len(self.everywhere)} of {self.total} in total ({named(self.everywhere)}); free slots: 0. Launch again when a running unit card finishes; "
+        kind = "T3 Code unit cards" if self.t3code else "unit cards"
+        limits = "T3 Code limits" if self.t3code else "pickup limits"
+        return (f"launching {unit} would exceed the {limits}, so nothing was launched: {self.project} runs {len(self.in_project)} of {self.per_project} {kind} ({named(self.in_project)}), "
+                f"{len(self.everywhere)} of {self.total} in total ({named(self.everywhere)}); free slots: 0. "
+                "Run faker-kit launch --brief-file again for this unit when a running card finishes, no need to ask the owner; "
                 "a card whose pull request already merged frees its slot on the next faker-kit loop reconcile")
 
 
-def per_project_limit(machine: int | None, repository: int | None) -> tuple[int, str]:
-    if machine is not None:
-        return machine, "machine"
-    if repository is not None:
-        return repository, "repository"
-    return DEFAULT_PER_PROJECT, "default"
-
-
-def slots(cards: list[Card], project: str, repository: int | None, total: int, machine: int | None = None) -> Slots:
-    per_project, source = per_project_limit(machine, repository)
+def slots(cards: list[Card], project: str, total: int, machine: int | None = None) -> Slots:
+    per_project, source = (machine, "machine") if machine is not None else (DEFAULT_PER_PROJECT, "default")
     return Slots(project, running_units(cards, project), running_units(cards), per_project, total, source)
+
+
+def t3code_slots(cards: list[Card], project: str, machine: int | None = None) -> Slots:
+    cap, source = (machine, "machine") if machine is not None else (DEFAULT_T3CODE, "default")
+    return Slots(project, running_units(cards, project, True), running_units(cards, None, True), cap, cap, source, True)
 
 
 def abandoned_after_steer(cards: list[Card], bot: str, project: str, open_units: dict[tuple[str, str], dict], now: float) -> list[Card]:

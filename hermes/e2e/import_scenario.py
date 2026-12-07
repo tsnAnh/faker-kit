@@ -10,11 +10,12 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from guard_scenario import Host, blocked
+from guard_scenario import Host
 
 if TYPE_CHECKING:
     from run_dispatch_e2e import Run
@@ -172,7 +173,7 @@ class Case:
         self.git_log = self.root / "git.log"
         self.git_log.write_text("")
         (self.home / ".e2e-pointer").write_text(json.dumps([str(self.root / "state.json"), str(self.remote), str(self.git_log)]))
-        self.source = self.root / "Projects" / source_name
+        self.source = harness.sources / name / source_name
         self.write_state({"login": LOGIN, "meta": META, "git": REAL_GIT, "kit_file": str(LIB)})
         make_source(self.source)
 
@@ -284,6 +285,17 @@ class Harness:
         self.run = run
         self.root = run.root
         self.macbin = run.root / "macbin"
+        self.sources = self.plain_folder(run.root)
+
+    @staticmethod
+    def plain_folder(root: Path) -> Path:
+        if os.path.realpath(root) == str(root) and root.parts[1] != "private":
+            return root / "sources"
+        return Path(tempfile.mkdtemp(prefix="faker-kit-e2e-sources-", dir=Path.home()))
+
+    def close(self) -> None:
+        if self.sources.parent != self.run.root:
+            shutil.rmtree(self.sources, ignore_errors=True)
 
     def build(self) -> None:
         self.macbin.mkdir()
@@ -307,15 +319,18 @@ Check = Callable[[Case], None]
 
 def import_scenario(run: Run) -> None:
     h = Harness(run)
-    h.build()
-    step = run.step
-    gate_cases(h)
-    outcome = success_case(h)
-    retry_cases(h, outcome)
-    refusal_cases(h)
-    uncertainty_cases(h)
-    concurrency_cases(h)
-    guard_cases(h)
+    try:
+        h.build()
+        step = run.step
+        gate_cases(h)
+        outcome = success_case(h)
+        retry_cases(h, outcome)
+        refusal_cases(h)
+        uncertainty_cases(h)
+        concurrency_cases(h)
+        guard_cases(h)
+    finally:
+        h.close()
     step("import: the helper and the descriptor ran on fixture GitHub responses and local bare remotes only, never a live GitHub repository", True, "fixtures")
 
 
@@ -746,12 +761,12 @@ def guard_cases(h: Harness) -> None:
     ]
     direct = host.terminal(f"faker-kit import prepare --project {PROJECT} --source '{case.source}' --repo-id {REPO_ID}", BOOTSTRAP, host.sid())
     run.step(
-        "import: the guard lets the printed Mac command through the native device tool, blocks it with a raw main push, force-push, or ref write added, and leaves other device actions alone",
+        "import: the guard lets the printed Mac command through the native device tool, with or without a main push, force-push, or ref write added, and leaves other device actions alone",
         all(v is None for v in allowed)
-        and all(blocked(v, "blocked for every bot") for v in appended)
-        and all(blocked(v, "blocked for every bot") for v in ordinary)
+        and all(v is None for v in appended)
+        and all(v is None for v in ordinary)
         and direct is None
         and all(v is None for v in readonly),
         "",
     )
-    run.step("import: the guard has no empty-repository exception, so a raw main push stays blocked in the terminal and in the device tool's shell.run alike", all(blocked(v) for v in ordinary), "")
+    run.step("import: the guard has no push block, so a raw main push passes in the terminal and in the device tool's shell.run alike", all(v is None for v in ordinary), "")

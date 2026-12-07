@@ -5,9 +5,11 @@ import re
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ci_classification_scenario import CI_BYPASSED, CI_CASES, CI_TEXT, ci_case
 from kanban_scenario import BOT, CHIEF, FOOTER, PROJECT, Board, head_of, json_of
 from kanban_visibility_scenario import part_body
 
@@ -39,9 +41,9 @@ def cron(_argv: list[str], _seconds: int) -> tuple[int, str]:
     return 0, CRON_LIST
 
 
-def pickup_scenario(run: Run) -> None:
+def pickup_scenario(run: Run, shop_and_crm: Callable[..., None], ready_head: Callable[[int], str], check_run: Callable[..., dict]) -> None:
     guard = run.team / "guard.yaml"
-    guard.write_text(re.sub(r"^max_in_flight_per_project:.*\n", "", guard.read_text().replace("max_in_flight_total: 500", "max_in_flight_total: 20"), flags=re.M))
+    guard.write_text(guard.read_text().replace("max_in_flight_total: 500", "max_in_flight_total: 20").replace("max_in_flight_per_project: 50", "max_in_flight_per_project: 5"))
     bots = run.team / "bots.yaml"
     bots.write_text(bots.read_text().replace("bots:\n", f"bots:\n  {CHIEF}:\n    role: chief\n", 1))
     board = Board(run)
@@ -136,9 +138,9 @@ def pickup_scenario(run: Run) -> None:
 
     status_now = json_of(project("pickup", "status"))
     chief_now = json_of(chief("pickup", "status"))
-    run.step("pickup limits: a machine with no per-project key and a repository that says 5 print 5 per project (source repository) and the machine's 20 in total in pickup status",
-             status_now.get("total") == 20 and status_now.get("per_project") == 5 and status_now.get("per_project_source") == "repository" and chief_now.get("total") == 20
-             and chief_now.get("per_project") == {PROJECT: 5} and chief_now.get("per_project_source") == {PROJECT: "repository"},
+    run.step("pickup limits: a machine that says 5 per project prints 5 (source machine) and the machine's 20 in total in pickup status",
+             status_now.get("total") == 20 and status_now.get("per_project") == 5 and status_now.get("per_project_source") == "machine" and chief_now.get("total") == 20
+             and chief_now.get("per_project") == {PROJECT: 5} and chief_now.get("per_project_source") == {PROJECT: "machine"},
              json.dumps({"project": [status_now.get("per_project"), status_now.get("per_project_source"), status_now.get("total")], "chief": [chief_now.get("per_project"), chief_now.get("total")]}))
 
     [add(f"busy-{i}", card_body(f"busy-{i}", goal, decisions, 3.0), status="running") for i in range(4)]
@@ -194,21 +196,20 @@ def pickup_scenario(run: Run) -> None:
     run.step("pickup limits: one free slot caps the candidate lines at one, the oldest", listed() == [old], json.dumps(listed()))
     board.edit_card(key("other-1", "blog"), status="done")
     run.step("pickup limits: two free slots list two candidates, oldest first", listed() == [old, mid], json.dumps(listed()))
-    run.update_gh(lambda st: st["files"].__setitem__(".agents/dispatch.json", json.dumps({"max_in_flight": 1})))
+    guard.write_text(guard.read_text().replace("max_in_flight_per_project: 5", "max_in_flight_per_project: 1"))
     board.edit_card(key("busy-0"), status="running")
     capped = json_of(project("pickup", "status"))
-    run.step("pickup limits: max_in_flight from the repository's dispatch.json replaces the default of 5 (1 running of 1 leaves no slot) and is the number printed",
+    run.step("pickup limits: the machine's max_in_flight_per_project of 1 (1 running of 1 leaves no slot) is the number printed",
              listed() == [] and capped.get("per_project") == 1 and capped.get("total") == 3, json.dumps([capped.get("per_project"), capped.get("total")]))
     board.edit_card(key("busy-0"), status="done")
-    guard.write_text(guard.read_text().replace("max_in_flight_total: 3", "max_in_flight_total: 20"))
-    run.update_gh(lambda st: st["files"].__setitem__(".agents/dispatch.json", json.dumps({"max_in_flight": 5, "forbidden_paths": ["infra/"]})))
+    guard.write_text(guard.read_text().replace("max_in_flight_total: 3", "max_in_flight_total: 20").replace("max_in_flight_per_project: 1", "max_in_flight_per_project: 5"))
 
     stuck_unit, pr_unit = "stuck-unit", "pr-unit"
     long_ago = stamp(run.clock - 2 * HOUR)
     recent = stamp(run.clock - 10 * 60)
 
     def running_steered(unit: str, at: str) -> str:
-        ident = add(unit, card_body(unit, goal, decisions, 4.0, fields={"Run": f"4 session {SESSION_URL}"}, repeated=(("Session", SESSION_URL),),
+        ident = add(unit, card_body(unit, goal, decisions, run.clock - 30 * 60, fields={"Run": f"4 session {SESSION_URL}"}, repeated=(("Session", SESSION_URL),),
                                     tail=(f"Session steer: asked session {STEER_SESSION} at {at} for a closing summary.",)), status="ready")
         board.leave_claim(key(unit), url="https://github.com/acme/shop/pull/1", head=head_of(1), commit=head_of(2))
         return ident
@@ -259,3 +260,48 @@ def pickup_scenario(run: Run) -> None:
              all(t["status"] == "ready" and t["body"] == body for t, body in (
                  (next(x for x in board.state()["tasks"] if x["id"] == i), next(x for x in naive if x["id"] == i)["body"]) for i in chief_ids)),
              ", ".join(sorted(chief_ids)))
+
+    for unit in ("w-old", "w-mid"):
+        board.edit_card(key(unit), status="done")
+
+    def ci_never_blocks(number: int, kind: str) -> None:
+        slug = kind.replace("_", "-")
+        stuck_unit, free_unit, waiting_unit = f"ci-{slug}", f"free-{slug}", f"after-{slug}"
+        head = ready_head(number)
+        runs, notes, pushed = ci_case(run, check_run, kind, number)
+
+        def seed(state: dict) -> None:
+            state["pulls"][0]["body"] = f"Unit: {stuck_unit}\n\nthe change"
+            state["check_runs"][head] = runs
+            state["annotations"].update(notes)
+            if pushed:
+                state.setdefault("commit_dates", {})[head] = pushed
+
+        shop_and_crm(run, [(number, f"Change for {kind}", f"dispatch/{stuck_unit}", "ready")])
+        run.update_gh(seed)
+        bound = project("loop", "unit", stuck_unit, "--title", "Visitors see the fixture change", "--pr", str(number))
+        free = add(free_unit, card_body(free_unit, goal, decisions, 40.0))
+        waiting = add(waiting_unit, card_body(waiting_unit, goal, decisions, 41.0))
+        board.set(links=[*board.state()["links"], [board.by_key()[key(stuck_unit)]["id"], waiting]])
+        line = next((row for row in project("status")[1].splitlines() if row.startswith(f"#{number} ")), "")
+        run.step(f"ci never blocks work, {kind}: the open pull request's head reads as that CI state in status, and its unit card is bound to it",
+                 bound[0] == 0 and CI_TEXT[kind] in line, line or bound[2])
+        offered = listed()
+        run.step(f"ci never blocks work, {kind}: pickup status lists the independent ready unit card and not the one that waits on the blocked unit's card",
+                 offered == [free], json.dumps(offered))
+        started = project("launch", "--brief-file", str(run.brief(f"{free_unit}.md", "/faker-mode\nbuild the independent change\n")))
+        run.step(f"ci never blocks work, {kind}: launch of the independent unit's brief starts a session and claims its card",
+                 started[0] == 0 and json_of(started).get("card", {}).get("claim") == "claimed" and status_of(free_unit) == "running" and len(live_runs(free_unit)) == 1,
+                 started[2].strip() or started[1][:160])
+        held = project("launch", "--brief-file", str(run.brief(f"{waiting_unit}.md", "/faker-mode\nbuild the dependent change\n")))
+        run.step(f"ci never blocks work, {kind}: a unit whose card has the blocked unit's card as a prerequisite still waits, because that is a dependency and not CI",
+                 held[0] != 0 and "todo, not ready" in held[2] and live_runs(waiting_unit) == [] and CI_TEXT[kind] not in held[2], held[2].strip())
+        refused = project("merge", "--pr", str(number))
+        approved = project("merge", "--pr", str(number), "--owner-approved")
+        merged_now = [m["pr"] for m in run.merged()]
+        run.step(f"ci never blocks work, {kind}: merge without owner approval still refuses with the CI class, and --owner-approved still merges and prints it",
+                 refused[0] == 1 and CI_TEXT[kind] in refused[2] and approved[0] == 0 and merged_now == [number] and CI_BYPASSED[kind] in approved[1], refused[2].strip() + approved[1].strip())
+        for unit in (free_unit, waiting_unit, stuck_unit):
+            board.edit_card(key(unit), status="done")
+    for number, kind in enumerate(CI_CASES, 51):
+        ci_never_blocks(number, kind)

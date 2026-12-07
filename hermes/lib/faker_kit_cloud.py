@@ -17,13 +17,20 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from faker_kit_attachments import REFS_FOLDER
 from faker_kit_claude_cli import claude_command
 from faker_kit_env import CLAUDE_CONFIG_DIR
+from faker_kit_gh import TOKEN_SHAPES
+from faker_kit_guard.t3code import SECRET_SHAPES
+from faker_kit_incidents import redact
 
 SESSION = re.compile(r"https://claude\.ai/code/[A-Za-z0-9_-]+|\b(?:session|cse)_[A-Za-z0-9]{6,}\b")
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[PX^_][^\x1b]*\x1b\\|\x1b[ -/]*[0-~]")
 SESSION_ID = re.compile(r"https://claude\.ai/code/[A-Za-z0-9_-]+|(?:session|cse)_[A-Za-z0-9]{6,}")
 STEER_SECONDS = 120
+STEER_REASON_CHARS = 160
+SENT = re.compile(r"Sent to cloud session", re.I)
+ARCHIVED = re.compile(r"\barchived\b", re.I)
 TRUST_QUESTION = re.compile(r"trust\s*this\s*folder", re.I)
 KEEP_SECONDS = 3 * 24 * 3600
 CHECKOUT = "repo"
@@ -35,6 +42,7 @@ GIT_GRACE_SECONDS = 10
 STALE_LOCK_SECONDS = 600
 GIT_TIMEOUT_ENV = "FAKER_KIT_GIT_TIMEOUT_SECONDS"
 PROC_DIR_ENV = "FAKER_KIT_PROC_DIR"
+LSOF_FALLBACKS = ("/usr/sbin/lsof", "/usr/bin/lsof")
 LOCK_NAMES = ("index.lock", "shallow.lock", "HEAD.lock")
 EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 EFFORT_CEILING = "high"
@@ -46,6 +54,20 @@ Runner = Callable[..., str]
 
 
 class CloudError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class Refs:
+    unit: str
+    files: tuple[Path, ...]
+
+
+class SessionArchived(CloudError):
+    pass
+
+
+class SessionFenced(CloudError):
     pass
 
 
@@ -196,7 +218,7 @@ def git_holders(repo: Path) -> list[int] | None:
             if name.startswith("git") and inside(cwd, root):
                 found.append(int(entry.name))
         return found
-    lsof = shutil.which("lsof")
+    lsof = shutil.which("lsof") or next((known for known in LSOF_FALLBACKS if os.access(known, os.X_OK)), None)
     if lsof is None:
         return None
     try:
@@ -230,29 +252,66 @@ class Cloud:
     now: Callable[[], float] = field(default=time.time)
     holders: Callable[[Path], list[int] | None] = field(default_factory=lambda: git_holders)
 
-    def start(self, repo: str, prompt: str, workdir: Path, model: str | None = None, effort: str | None = None) -> str:
+    def start(self, repo: str, prompt: str, workdir: Path, model: str | None = None, effort: str | None = None, refs: Refs | None = None) -> str:
         if not prompt.strip() or prompt.startswith("-"):
             raise CloudError("the task for a Claude Code session must be text that does not start with -")
         workdir.parent.mkdir(parents=True, exist_ok=True)
         self.prune(workdir.parent)
         checkout = self.checkout(repo, workdir.parent / CHECKOUT)
+        if refs is not None:
+            checkout = self.with_refs(checkout, workdir, refs)
         trusted_in = trust_checkout(checkout, os.environ.get(CLAUDE_CONFIG_DIR, ""))
         chosen = ["--model", session_model(model)[0], "--effort", session_effort(effort)[0], "--permission-mode", PERMISSION_MODE]
         return self.launch([claude_command(), *chosen, "--cloud", prompt], checkout, workdir.with_name(workdir.name + ".log"), prompt, trusted_in)
+
+    def with_refs(self, checkout: Path, workdir: Path, refs: Refs) -> Path:
+        branch = f"faker-kit-refs/{refs.unit}-{workdir.name.rsplit('-', 1)[-1]}"
+        folder = workdir / REFS_FOLDER / refs.unit
+        if self.git(checkout, ["ls-files", "--", REFS_FOLDER]).stdout.strip():
+            raise CloudError(f"this repository already tracks {REFS_FOLDER}/, so the reference images cannot go there; "
+                             f"remove {REFS_FOLDER}/ from the repository first, or launch the unit without --attach files")
+        self.git(checkout, ["worktree", "prune"])
+        self.git(checkout, ["worktree", "add", "--quiet", "-b", branch, str(workdir), "HEAD"])
+        folder.mkdir(parents=True)
+        for source in refs.files:
+            shutil.copyfile(source, folder / source.name)
+        self.git(workdir, ["add", "--force", "--", f"{REFS_FOLDER}/{refs.unit}"])
+        self.git(workdir, ["-c", "user.name=faker-kit", "-c", "user.email=faker-kit@users.noreply.github.com", "commit", "--quiet", "-m", f"chore: reference images for {refs.unit}"])
+        self.git(workdir, ["push", "--quiet", "origin", branch])
+        return workdir
+
+    @staticmethod
+    def git(path: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
+        try:
+            done = run_git(path, args)
+        except (OSError, subprocess.TimeoutExpired):
+            raise CloudError(f"git {args[0]} did not finish in {path}") from None
+        if done.returncode:
+            raise CloudError(f"git {args[0]} failed in {path}: {done.stderr.strip()[:200]}")
+        return done
 
     def steer(self, session: str, message: str) -> None:
         if not SESSION_ID.fullmatch(session):
             raise CloudError("a session to steer is named by its session_ id or its claude.ai/code link")
         try:
-            done = subprocess.run([claude_command(), "-p", "--cloud", session, message], capture_output=True, text=True, env=child_env(), stdin=subprocess.DEVNULL, timeout=STEER_SECONDS)
+            done = subprocess.run([claude_command(), "-p", "--output-format", "json", "--cloud", session, message], capture_output=True, text=True, env=child_env(),
+                                  stdin=subprocess.DEVNULL, timeout=STEER_SECONDS)
         except (OSError, subprocess.TimeoutExpired):
             raise CloudError("claude did not send the message") from None
         try:
-            sent = done.returncode == 0 and json.loads(done.stdout).get("ok") is True
-        except (ValueError, AttributeError):
-            sent = False
-        if not sent:
-            raise CloudError(f"claude did not accept the message (exit {done.returncode})")
+            answer = json.loads(done.stdout)
+        except ValueError:
+            answer = None
+        if isinstance(answer, dict):
+            if answer.get("ok") is True:
+                return
+            said = str(answer.get("error") or "")
+        elif done.returncode == 0 and SENT.search(done.stdout):
+            return
+        else:
+            said = done.stdout + "\n" + done.stderr
+        reason = next((line.strip() for line in redact(redact(said, (), SECRET_SHAPES), (), TOKEN_SHAPES).splitlines() if line.strip()), "")[:STEER_REASON_CHARS]
+        raise (SessionArchived if ARCHIVED.search(reason) else CloudError)(f"claude did not accept the message (exit {done.returncode}){': ' + reason if reason else ''}")
 
     def checkout(self, repo: str, path: Path) -> Path:
         if not (path / ".git").exists():

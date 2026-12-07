@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import atexit
 import contextlib
 import fcntl
 import json
 import os
 import re
+import select
 import subprocess
+import threading
+import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,7 +23,11 @@ EXTERNAL = "external"
 MUTATING = frozenset({"create", "link", "edit", "claim", "heartbeat", "reclaim", "evidence", "complete", "archive", "block", "schedule", "unblock"})
 ACCEPTANCE_CLASSIFICATIONS = ("pending", "failure", "missing", "stale", "provenance", "auth", "infra", "mismatch")
 EVIDENCE_KINDS = ("execution_ref", "pr_published", "pr_merged", "artifact_built", "app_installed", "other_result")
-SINGLE = ("Key", "Ref", "Kind", "Project", "Bot", "Outcome", "State", "Waits-on", "PRs", "Reported", "Part", "Added", "Updated", "Decisions", "Run", "Work", "Acceptance", "Without-PR")
+SINGLE = ("Key", "Ref", "Kind", "Project", "Bot", "Outcome", "State", "Waits-on", "PRs", "Reported", "Part", "Added", "Updated", "Decisions", "Run", "Work", "Acceptance",
+          "Without-PR", "Backend", "Touches", "Launch-at", "Launch-failed", "Thread", "Thread-state", "Unit", "Source", "Item", "Reviewer", "Reviewer-kind", "Where",
+          "Claimed", "Merge-request", "Merge-pr", "Merge-head", "Merge-at", "Merge-source", "Merge-words", "Merge-patch", "Merge-proof", "Merge-note", "Merged-by", "Reverted-by",
+          "Pushed", "Head", "Checked", "Checks", "Branch", "Probe", "Probe-note", "Finished", "Output", "Launch-nonce", "Session-state", "Session-note", "Verify", "Owner-hold", "Writes", "Fenced",
+          "Second-writer")
 REPEATED = ("Stage", "History", "PR", "Session")
 REF = re.compile(r"\A([A-Z]{2,5})-([1-9][0-9]{0,8})\Z")
 HEADER_LINE = re.compile(r"\A([A-Za-z][A-Za-z-]*): (.*)\Z")
@@ -34,6 +42,8 @@ CHECK_URL = re.compile(r"\Ahttps://github\.com/[A-Za-z0-9._~/%?=&#-]+\Z")
 PULL_URL = re.compile(r"\Ahttps://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/pull/([0-9]{1,9})\Z")
 HEAD_SHA = re.compile(r"\A[0-9a-f]{40}\Z")
 FOOTER = "---- faker-kit machine fields (read by the kit, do not edit) ----"
+PACKET_OPEN = "<!-- faker-kit:packet "
+PACKET_CLOSE = " -->"
 
 @dataclass(frozen=True)
 class FailedCheck:
@@ -154,6 +164,7 @@ class Header:
     repeated: tuple[tuple[str, str], ...] = ()
     text: str = ""
     legacy: bool = False
+    packet: str = ""
 
     def render(self) -> str:
         lines = [f"{name}: {check_value(name, self.fields[name])}" for name in SINGLE if name in self.fields]
@@ -161,11 +172,13 @@ class Header:
         text = self.text.strip("\n")
         if FOOTER in text.split("\n"):
             raise KanbanError("the card text cannot hold the machine footer line")
+        if self.packet:
+            lines.append(f"{PACKET_OPEN}{self.packet}{PACKET_CLOSE}")
         return "\n".join([*([text, ""] if text else []), FOOTER, *lines])
 
     def with_fields(self, changes: dict[str, str | None], repeated: tuple[tuple[str, str], ...] | None = None) -> Header:
         fields = {name: value for name, value in {**self.fields, **changes}.items() if value is not None}
-        return Header(fields, self.repeated if repeated is None else repeated, self.text)
+        return Header(fields, self.repeated if repeated is None else repeated, self.text, False, self.packet)
 
     def lines(self, name: str) -> list[str]:
         return [value for key, value in self.repeated if key == name]
@@ -190,7 +203,11 @@ def parse_header(body: str) -> Header | None:
         text, head = "\n".join(rows[:at]).rstrip("\n"), "\n".join(rows[at + 1:])
     fields: dict[str, str] = {}
     repeated: list[tuple[str, str]] = []
+    packet = ""
     for line in head.split("\n"):
+        if not packet and not legacy and line.startswith(PACKET_OPEN) and line.endswith(PACKET_CLOSE):
+            packet = line[len(PACKET_OPEN):-len(PACKET_CLOSE)]
+            continue
         match = HEADER_LINE.match(line)
         if match is None:
             return None
@@ -203,7 +220,7 @@ def parse_header(body: str) -> Header | None:
             return None
     if "Ref" in fields and not REF.match(fields["Ref"]):
         return None
-    return Header(fields, tuple(repeated), text, legacy) if "Key" in fields else None
+    return Header(fields, tuple(repeated), text, legacy, packet) if "Key" in fields else None
 
 
 @dataclass(frozen=True)
@@ -280,20 +297,136 @@ def card_id(value: str) -> str:
     return value
 
 
-def hermes_runner(bot: str) -> KanbanRunner:
-    def run(args: list[str], stdin: str | None) -> str:
-        try:
-            env = {**os.environ, CLAIM_TTL_ENV: str(CLAIM_TTL)} if args[:1] == ["heartbeat"] else None
-            done = subprocess.run(["hermes", "-p", bot, "kanban", "--board", BOARD, *args], capture_output=True, text=True, input=stdin, timeout=TIMEOUT_SECONDS, env=env)
-        except FileNotFoundError:
-            raise KanbanError("the hermes executable was not found") from None
-        except subprocess.TimeoutExpired:
-            raise KanbanError(f"no answer within {TIMEOUT_SECONDS}s") from None
-        if done.returncode != 0:
-            raise KanbanError(scrub(done.stderr or done.stdout) or f"exit status {done.returncode}")
-        return done.stdout
+def hermes_command(bot: str, *args: str) -> list[str]:
+    return ["hermes", "-p", bot, "kanban", "--board", BOARD, *args]
 
-    return run
+
+def run_once(bot: str, args: list[str], stdin: str | None) -> str:
+    try:
+        env = {**os.environ, CLAIM_TTL_ENV: str(CLAIM_TTL)} if args[:1] == ["heartbeat"] else None
+        done = subprocess.run(hermes_command(bot, *args), capture_output=True, text=True, input=stdin, timeout=TIMEOUT_SECONDS, env=env)
+    except FileNotFoundError:
+        raise KanbanError("the hermes executable was not found") from None
+    except subprocess.TimeoutExpired:
+        raise KanbanError(f"no answer within {TIMEOUT_SECONDS}s") from None
+    if done.returncode != 0:
+        raise KanbanError(scrub(done.stderr or done.stdout) or f"exit status {done.returncode}")
+    return done.stdout
+
+
+class Unanswered(Exception):
+    pass
+
+
+class Batch:
+    """One `hermes kanban batch` child per bot: started on first use, killed and restarted after a lost answer."""
+
+    def __init__(self, bot: str) -> None:
+        self.bot = bot
+        self.lock = threading.Lock()
+        self.proc: subprocess.Popen[bytes] | None = None
+        self.answered = False
+        self.unsupported = False
+        self.pending = b""
+
+    def start(self) -> subprocess.Popen[bytes]:
+        if self.proc is None or self.proc.poll() is not None:
+            self.stop()
+            try:
+                self.proc = subprocess.Popen(hermes_command(self.bot, "batch"), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
+            except FileNotFoundError:
+                raise KanbanError("the hermes executable was not found") from None
+            self.answered, self.pending = False, b""
+            atexit.register(self.stop)
+        return self.proc
+
+    def stop(self) -> None:
+        proc, self.proc = self.proc, None
+        if proc is None:
+            return
+        atexit.unregister(self.stop)
+        with contextlib.suppress(OSError):
+            if proc.stdin:
+                proc.stdin.close()
+        try:
+            proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+        if proc.stdout:
+            proc.stdout.close()
+
+    @staticmethod
+    def exit_code(proc: subprocess.Popen[bytes]) -> int | None:
+        try:
+            return proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            return None
+
+    def read_line(self, proc: subprocess.Popen[bytes], deadline: float) -> bytes:
+        assert proc.stdout is not None
+        while b"\n" not in self.pending:
+            left = deadline - time.monotonic()
+            if left <= 0 or not select.select([proc.stdout], [], [], left)[0]:
+                raise Unanswered
+            chunk = os.read(proc.stdout.fileno(), 65536)
+            if not chunk:
+                raise Unanswered
+            self.pending += chunk
+        line, _, self.pending = self.pending.partition(b"\n")
+        return line
+
+    def ask(self, args: list[str], stdin: str | None) -> tuple[int, str, str] | None:
+        """The reply, or None when this Hermes has no `batch` (the child exited with a usage error before answering anything)."""
+        with self.lock:
+            proc = self.start()
+            request = json.dumps({"args": args, "stdin": stdin}).encode() + b"\n"
+            try:
+                assert proc.stdin is not None
+                proc.stdin.write(request)
+                reply = json.loads(self.read_line(proc, time.monotonic() + TIMEOUT_SECONDS))
+            except (Unanswered, OSError, ValueError):
+                code = None if self.answered else self.exit_code(proc)
+                self.stop()
+                if code == 2:
+                    return None
+                raise KanbanError(f"no answer within {TIMEOUT_SECONDS}s") from None
+            if not (isinstance(reply, dict) and isinstance(reply.get("code"), int) and isinstance(reply.get("stdout"), str) and isinstance(reply.get("stderr"), str)):
+                self.stop()
+                raise KanbanError(f"no answer within {TIMEOUT_SECONDS}s")
+            self.answered = True
+            return reply["code"], reply["stdout"], reply["stderr"]
+
+
+class HermesRunner:
+    def __init__(self, bot: str) -> None:
+        self.bot = bot
+        self.batch = Batch(bot)
+
+    def __call__(self, args: list[str], stdin: str | None) -> str:
+        if not self.batch.unsupported:
+            sent = [*args, "--ttl", str(CLAIM_TTL)] if args[:1] == ["heartbeat"] else args
+            reply = self.batch.ask(sent, stdin)
+            if reply is not None:
+                code, out, err = reply
+                if code != 0:
+                    raise KanbanError(scrub(err or out) or f"exit status {code}")
+                return out
+            self.batch.unsupported = True
+        return run_once(self.bot, args, stdin)
+
+    def warm(self) -> None:
+        with self.batch.lock, contextlib.suppress(KanbanError):
+            if not self.batch.unsupported:
+                self.batch.start()
+
+    def close(self) -> None:
+        with self.batch.lock:
+            self.batch.stop()
+
+
+def hermes_runner(bot: str) -> KanbanRunner:
+    return HermesRunner(bot)
 
 
 class Kanban:
@@ -319,6 +452,9 @@ class Kanban:
         if write:
             self.forget(args)
         return out
+
+    def refresh(self) -> None:
+        self.reads.clear()
 
     def forget(self, args: list[str]) -> None:
         touched = set(args)
@@ -456,7 +592,7 @@ class Kanban:
 
     def complete(self, card: str, run_id: int, pr_url: str, summary: str) -> None:
         self.require_external()
-        self.call(["complete", card_id(card), "--run-id", str(run_id), "--metadata", json.dumps({"published_pr": pr_url}, sort_keys=True), "--summary", summary])
+        self.call(["complete", card_id(card), "--run-id", str(run_id), "--metadata", json.dumps({"published_pr": pr_url} if pr_url else {}, sort_keys=True), "--summary", summary])
 
     def archive(self, card: str) -> None:
         self.require_external()
@@ -510,3 +646,12 @@ class Kanban:
         unblocked = max((i for i, (kind, _) in enumerate(kinds) if kind == "unblocked"), default=-1)
         lock = f"{EXTERNAL}:{card.assignee}:"
         return gave_up > unblocked and any(kind == "reclaimed" and isinstance(payload, dict) and str(payload.get("stale_lock") or "").startswith(lock) for kind, payload in kinds[:gave_up])
+
+
+class Visible(Kanban):
+    def __init__(self, run: KanbanRunner, hidden: frozenset[str]) -> None:
+        super().__init__(run)
+        self.hidden = hidden
+
+    def cards(self, archived: bool = True) -> list[Card]:
+        return [card for card in super().cards(archived) if card.header is None or card.header.fields.get("Project") not in self.hidden]

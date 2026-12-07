@@ -32,7 +32,7 @@ A pull request is checked by the repository's own CI and proved by its verificat
 
 1. **CI.** The repository's own GitHub Actions workflow must build and test every pull request, triggered by `push` or `pull_request`. A Hermes project bot's `faker-kit merge` needs a passing check run from such a workflow on the head, so a repository without one cannot have its pull requests landed by a bot. If there is none, say so under "Owner to do" in the pull request; add no check runner of your own.
 2. **Verification skills.** Recommend `/create-verification-skill` for any repository with a user-facing surface, and `/create-formal-verification-skill` for logic where a missed case is costly (a parser, a permission check, a state machine). They leave `verify-*` skills in the repository. The author's own session runs those skills on its change. For Hermes projects `verification_skill` in `.agents/dispatch.json` names the skill.
-3. **High-risk paths.** List the paths that need the closest review (authentication, secrets, migrations, deployment) under `risk_paths_high` in `.agents/dispatch.json` (`setup-hermes-project`). `CODEOWNERS` and branch protection (`templates/branch-protection.md`) hold the same line on the GitHub side.
+3. **High-risk paths.** Name the paths that need the closest review (authentication, secrets, migrations, deployment) in `CODEOWNERS`. `CODEOWNERS` and branch protection (`templates/branch-protection.md`) hold the same line on the GitHub side.
 
 ## 4. Skills
 
@@ -51,7 +51,7 @@ A pull request is checked by the repository's own CI and proved by its verificat
          - run: bash scripts/link-skills.sh --check .
    ```
 
-   That workflow checks the kit only. `faker-kit merge` does not count it as CI, so a repository whose only CI is this workflow still needs one that builds and tests every pull request before a Hermes bot can merge (`setup-hermes-project` stops without it).
+   That workflow checks the kit only. `faker-kit merge` does not count it as CI, so a repository whose only CI is this workflow still needs one that builds and tests every pull request before a Hermes bot can merge (`setup-hermes-project` tells the owner when it is missing).
 3. If the repository has a user-facing surface and no verification skill, recommend `/create-verification-skill` next. It is the most valuable skill the repository can have: it lets an agent prove its own work. For Android, iOS, Flutter, or KMP apps, point it at `control-mobile` and `references/verification-drivers.md`.
 
 ## 5. Team settings

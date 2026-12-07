@@ -1,0 +1,284 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from attach_refs_scenario import attach_refs_steps
+from kanban_scenario import BOT, CHIEF, PROJECT, Board, commit_of, head_of, json_of, ledger
+from one_writer_scenario import one_writer_steps
+from t3code_scenario import GOOD, claude_calls, dispatch, records, remove_dispatch
+
+if TYPE_CHECKING:
+    from run_dispatch_e2e import Run
+
+HERMES = Path(__file__).resolve().parent.parent
+FOOTER = "---- faker-kit machine fields (read by the kit, do not edit) ----"
+STALE_MINUTES = 30
+SESSION_LINK = "https://claude.ai/code/session_01E2Eabc"
+
+
+def unit_body(unit: str, *extra: str) -> str:
+    lines = [f"Key: faker-kit:{PROJECT}:{unit}", "Kind: unit", f"Project: {PROJECT}", f"Bot: {BOT}", "Outcome: merged-pr", "State: in-progress", "Added: 1.0", "Updated: 1.0", *extra]
+    return "\n".join([f"Unit {unit}", "", FOOTER, *lines])
+
+
+def launch_scenario(run: Run) -> None:
+    bots = run.team / "bots.yaml"
+    bots.write_text(bots.read_text().replace("bots:\n", f"bots:\n  {CHIEF}:\n    role: chief\n", 1))
+    (run.hermes / "profiles" / CHIEF).mkdir(parents=True, exist_ok=True)
+    run.update_gh(lambda state: state.update(pulls=[]))
+    run.clock = time.time()
+    board = Board(run)
+    ledger(run)
+
+    def project(*argv: str, env: dict[str, str] | None = None) -> tuple[int, str, str]:
+        return run.kit(*argv, bot=BOT, env=env)
+
+    def key(unit: str) -> str:
+        return f"faker-kit:{PROJECT}:{unit}"
+
+    def card(unit: str) -> dict:
+        return board.by_key()[key(unit)]
+
+    def runs(unit: str, live: bool = False) -> list[dict]:
+        return [r for r in board.state()["runs"] if r["task_id"] == card(unit)["id"] and (r["ended_at"] is None or not live)]
+
+    def field(unit: str, name: str) -> str:
+        return next((line.partition(": ")[2] for line in card(unit)["body"].splitlines() if line.startswith(f"{name}: ")), "")
+
+    def brief(unit: str, extra: str = "") -> Path:
+        return run.brief(f"{unit}.md", f"/faker-mode\n\nGOAL: {unit}.\n{extra}")
+
+    def spawn(unit: str, *flags: str, env: dict[str, str] | None = None, extra: str = "") -> subprocess.Popen[str]:
+        wanted = {**run.env(), "HERMES_HOME": str(run.hermes / "profiles" / BOT), "PYTHONPATH": str(HERMES / "lib"), "E2E_CLAUDE_SLEEP": "2.5", "E2E_CLAUDE_UNIQUE": "1", **(env or {})}
+        return subprocess.Popen([sys.executable, str(HERMES / "bin" / "faker_kit.py"), "launch", "--brief-file", str(brief(unit, extra)), *flags], env=wanted, cwd=str(run.home),
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+    def finish(*procs: subprocess.Popen[str]) -> list[tuple[int, str, str]]:
+        done = []
+        for proc in procs:
+            out, err = proc.communicate(timeout=120)
+            done.append((proc.returncode, out, err.strip()))
+        return done
+
+    assert run.kit("loop", "migrate", "--apply", bot=CHIEF)[0] == 0
+    assert project("loop", "migrate", "--apply")[0] == 0
+    for unit in ("warm-up", "race-one", "race-callers", "race-t3", "fails-first", "stale-launch", "stale-gate", "fresh-launch"):
+        assert project("loop", "unit", unit, "--title", f"Visitors see {unit}")[0] == 0
+
+    assert project("launch", "--brief-file", str(brief("warm-up")))[0] == 0
+    before = claude_calls(run)
+    a, b = spawn("race-one"), spawn("race-one")
+    results = finish(a, b)
+    won = [r for r in results if r[0] == 0]
+    lost = [r for r in results if r[0] != 0]
+    session = json.loads(won[0][1]).get("session", "") if len(won) == 1 else ""
+    run.step("launch claims: two launches of one card started together through the real faker-kit command start exactly one session, run and claim; the other is refused naming the "
+             "first one (its session link, or that a launch is in progress)",
+             len(won) == 1 and len(lost) == 1 and claude_calls(run) == before + 1 and len(runs("race-one")) == 1 and len(runs("race-one", True)) == 1 and card("race-one")["status"] == "running"
+             and field("race-one", "Run").endswith(f"session {session}") and session.startswith("https://claude.ai/code/session_")
+             and ("a launch is in progress" in lost[0][2] or f"already has a session: {session}" in lost[0][2]) and "no second session was launched" in lost[0][2],
+             (lost[0][2] if lost else "") + json.dumps([r[0] for r in results]))
+
+    before = claude_calls(run)
+    chat = spawn("race-callers", "--model", "sonnet", "--effort", "medium")
+    time.sleep(1.0)
+    cron = spawn("race-callers")
+    chat_done, cron_done = finish(chat, cron)
+    sessions = [line for line in card("race-callers")["body"].splitlines() if line.startswith("Session: ")]
+    run.step("launch claims: a launch that arrives while another caller's session is still starting (a chat turn with flags, then a cron-style launch of the same card) is refused with "
+             "\"a launch is in progress\", and once the session is recorded the next caller gets its link",
+             chat_done[0] == 0 and cron_done[0] != 0 and "a launch is in progress (started " in cron_done[2] and claude_calls(run) == before + 1 and len(runs("race-callers")) == 1
+             and len(sessions) == 1, cron_done[2])
+    link = sessions[0].partition(": ")[2] if sessions else ""
+    third = project("launch", "--brief-file", str(brief("race-callers")))
+    run.step("launch claims: once the session is recorded, a pickup-style launch of the card is refused with the session link, its start time and run id, and the commands to read or steer it",
+             third[0] != 0 and f"already has a session: {link} (started " in third[2] and f", run {runs('race-callers')[0]['id']})" in third[2]
+             and "faker-kit session summary race-callers, steer it with faker-kit session steer race-callers" in third[2] and claude_calls(run) == before + 1, third[2])
+
+    dispatch(run, GOOD)
+    before = claude_calls(run)
+    t3_results = finish(*[spawn("race-t3", env={"E2E_CLAUDE_SLEEP": "0"}, extra="NEEDS-MAC-TEST: yes e2e fixture\n") for _ in range(2)])
+    printed = [r for r in t3_results if r[0] == 0 and '"call"' in r[1]]
+    refused = [r for r in t3_results if r[0] != 0]
+    calls_printed = {json.dumps(json.loads(r[1])["call"], sort_keys=True) for r in printed}
+    run.step("launch claims: two T3 launches of one card started together print the identical call (never two different ones), keep one claim, one run and one prepared launch, and a caller "
+             "that is refused prints none",
+             len(printed) >= 1 and len(calls_printed) == 1 and all(("already has a session" in r[2] or "a launch is in progress" in r[2]) and not r[1].strip() for r in refused)
+             and len(runs("race-t3", True)) == 1 and len(runs("race-t3")) == 1 and len(records(run, BOT)) == 1 and claude_calls(run) == before, json.dumps([r[0] for r in t3_results]))
+    remove_dispatch(run)
+
+    flag = run.root / "claude-fails"
+    flag.write_text("")
+    failed = project("launch", "--brief-file", str(brief("fails-first")), env={"E2E_CLAUDE_FAIL": str(flag)})
+    run.step("launch claims: a session start that fails releases the claim, records the failure on the card, and leaves it ready with no live run",
+             failed[0] != 0 and "launch failed" in failed[2] and card("fails-first")["status"] == "ready" and not runs("fails-first", True) and len(runs("fails-first")) == 1
+             and field("fails-first", "Run") == "" and field("fails-first", "Launch-failed").startswith("20") and field("fails-first", "Launch-at") == "", failed[2])
+    flag.unlink()
+    retried = project("launch", "--brief-file", str(brief("fails-first")))
+    run.step("launch claims: the card that failed to start launches on the next call, with one live run and the failure note cleared",
+             retried[0] == 0 and card("fails-first")["status"] == "running" and len(runs("fails-first", True)) == 1 and field("fails-first", "Launch-failed") == "", retried[2])
+
+    held = f"Launch-at: {run.clock - (STALE_MINUTES + 1) * 60}"
+    for unit in ("stale-launch", "stale-gate"):
+        board.edit_card(key(unit), body=unit_body(unit, "Run: pending launch claude launch deadbeef", held))
+        board.leave_claim(key(unit), url="u", head="h", commit="c")
+    board.edit_card(key("fresh-launch"), body=unit_body("fresh-launch", "Run: pending launch claude launch cafe1234", f"Launch-at: {run.clock - 60}"))
+    board.leave_claim(key("fresh-launch"), url="u", head="h", commit="c")
+
+    before = claude_calls(run)
+    fresh = project("launch", "--brief-file", str(brief("fresh-launch")))
+    run.step("launch claims: a launch claim younger than 30 minutes with no session recorded blocks a second launch: a launch is in progress, and nothing starts",
+             fresh[0] != 0 and "a launch is in progress" in fresh[2] and card("fresh-launch")["status"] == "running" and len(runs("fresh-launch", True)) == 1 and claude_calls(run) == before, fresh[2])
+    stale = project("launch", "--brief-file", str(brief("stale-launch")))
+    run.step("launch claims: a launch of a card that holds a claim older than 30 minutes with no session releases it and starts exactly one session on a new run",
+             stale[0] == 0 and card("stale-launch")["status"] == "running" and len(runs("stale-launch")) == 2 and len(runs("stale-launch", True)) == 1
+             and field("stale-launch", "Run").endswith(f"session {json_of(stale).get('session')}"), stale[2])
+    swept = json_of(project("loop", "reconcile")).get("claims", [])
+    released = [c for c in swept if c.get("claim") == "released"]
+    run.step("launch claims: a gate pass (loop reconcile) releases the other stale claim in Kanban, clears its launch marker, notes the failure on the card so it is ready again, and leaves the "
+             "young claim alone",
+             [c["unit"] for c in released] == ["stale-gate"] and card("stale-gate")["status"] == "ready" and not runs("stale-gate", True) and field("stale-gate", "Run") == ""
+             and "older than 30 minutes" in field("stale-gate", "Launch-failed") and card("fresh-launch")["status"] == "running" and len(runs("fresh-launch", True)) == 1,
+             json.dumps(swept)[:240])
+
+    dispatch(run, GOOD)
+    owner_brief = run.brief_for("default", "early-t3.md", "/faker-mode\n\nGOAL: one thread.\nNEEDS-MAC-TEST: yes e2e fixture\n")
+
+    def owner_launch() -> tuple[int, str, str]:
+        return run.kit("launch", "--project", PROJECT, "--brief-file", str(owner_brief), bot=None)
+
+    first, again = owner_launch(), owner_launch()
+    owner_records = records(run, "default")
+    same_call = first[0] == 0 and again[0] == 0 and json.loads(first[1])["call"] == json.loads(again[1])["call"]
+    run.step("launch claims: a T3 unit launched with no card (by the owner) gets one printed call; the same launch again while that call is unused prints the identical call and writes no "
+             "second prepared launch",
+             same_call and len(owner_records) == 1 and "same call again" in json.loads(again[1]).get("notice", "") and "same call again" not in json.loads(first[1]).get("notice", ""), again[2])
+    record = json.loads(owner_records[0].read_text())
+    owner_records[0].write_text(json.dumps({**record, "used": True, "used_at": run.clock}))
+    spent = owner_launch()
+    run.step("launch claims: once the guard marked the prepared call used, the same launch is refused, names that the call was used, and prints no call",
+             spent[0] != 0 and "already used its prepared T3 launch" in spent[2] and not spent[1].strip() and len(records(run, "default")) == 1, spent[2])
+    run.clock += 3601
+    later = owner_launch()
+    run.step("launch claims: a launch after the 60 minute record window prints a call again", later[0] == 0 and '"call"' in later[1], later[2])
+
+    remove_dispatch(run)
+    dispatch(run, GOOD)
+    t3 = "NEEDS-MAC-TEST: yes e2e fixture\n"
+    for unit in ("lost-call", "lost-edit", "lost-used"):
+        assert project("loop", "unit", unit, "--title", f"Visitors see {unit}")[0] == 0
+
+    def t3_launch(unit: str, extra: str = t3) -> tuple[int, str, str]:
+        return project("launch", "--brief-file", str(brief(unit, extra)))
+
+    kept = len(records(run, BOT))
+    lost_first, lost_again = t3_launch("lost-call"), t3_launch("lost-call")
+    run.step("launch claims: a T3 launch run again while its printed call is unused and its card is claimed prints the identical call, with no second claim, run or prepared launch, and is not "
+             "refused as already having a session",
+             lost_first[0] == 0 and lost_again[0] == 0 and json_of(lost_first)["call"] == json_of(lost_again)["call"] and len(runs("lost-call")) == 1 and len(runs("lost-call", True)) == 1
+             and len(records(run, BOT)) == kept + 1 and json_of(lost_again)["card"]["claim"] == "held" and "same call again" in json_of(lost_again)["notice"], lost_again[2])
+    t3_launch("lost-edit")
+    edited = t3_launch("lost-edit", t3 + "SCOPE: only the header.\n")
+    message = json_of(edited).get("call", {}).get("args", {}).get("message", "")
+    stored = [json.loads(path.read_text()) for path in records(run, BOT) if json.loads(path.read_text()).get("unit") == "lost-edit"]
+    run.step("launch claims: the same T3 launch with a changed brief replaces the unused prepared launch, so exactly one record of the unit remains and it matches the new message",
+             edited[0] == 0 and len(stored) == 1 and stored[0]["prompt_sha256"] == hashlib.sha256(message.encode()).hexdigest() and len(runs("lost-edit")) == 1
+             and "replaced" in json_of(edited)["notice"], edited[2])
+    t3_launch("lost-used")
+    for path in records(run, BOT):
+        record = json.loads(path.read_text())
+        if record.get("unit") == "lost-used":
+            path.write_text(json.dumps({**record, "used": True, "used_at": run.clock}))
+    spent = t3_launch("lost-used")
+    run.step("launch claims: a T3 launch whose call was already used is refused and prints no call", spent[0] != 0 and "already has a session" in spent[2] and not spent[1].strip()
+             and len(runs("lost-used")) == 1, spent[2])
+    remove_dispatch(run)
+
+    def pr(number: int, unit: str, merged: bool = False, draft: bool = False, branch: str | None = None, title: str | None = None) -> None:
+        extra = {"state": "closed", "merged_at": "2026-10-10T00:00:00Z", "merge_commit_sha": commit_of(number)} if merged else {}
+        run.update_gh(lambda state: state["pulls"].append({**run.pull(number, head_of(number)), "body": f"Unit: {unit}\n\nchange {number}", "draft": draft,
+                                                           "branch": branch or f"claude/{unit}", "title": title or f"Change {number}", **extra}))
+
+    def open_unit(unit: str) -> None:
+        assert project("loop", "unit", unit, "--title", f"Visitors see {unit}")[0] == 0
+
+    def listings() -> int:
+        return sum(1 for line in run.gh_log.read_text().splitlines() if "state=closed" in line)
+
+    pr(801, "shipped-copy", merged=True, title="Ship the copy")
+    open_unit("shipped-copy")
+    board.leave_claim(key("shipped-copy"), url="u", head=head_of(801), commit=commit_of(801))
+    mutations = board.mutations()
+    dry = project("loop", "close", "shipped-copy", "--reason", "replaced by shipped-copy-2", "--as", "superseded", "--dry-run")
+    run.step("launch claims: loop close --dry-run of a unit with a merged pull request answers that it is already merged and writes nothing",
+             dry[0] == 0 and "already merged as #801" in json_of(dry)["answer"] and json_of(dry)["closed"] is False and board.mutations() == mutations, dry[2] or dry[1][:200])
+    closed = project("loop", "close", "shipped-copy", "--reason", "replaced by shipped-copy-2", "--as", "superseded")
+    run.step("launch claims: loop close of a unit with a merged pull request settles the card as merged and answers that it must not be relaunched, instead of closing it as abandoned",
+             closed[0] == 0 and json_of(closed)["answer"] == "shipped-copy is already merged as #801; the card is settled, do not relaunch it" and json_of(closed)["settled"] is True
+             and card("shipped-copy")["status"] == "done" and "State: abandoned" not in card("shipped-copy")["body"], closed[2] or closed[1][:300])
+    open_unit("blind-close")
+    run.update_gh(lambda state: state.__setitem__("fail_reads", ["pull_list"]))
+    blind = project("loop", "close", "blind-close", "--reason", "gave up")
+    run.update_gh(lambda state: state.__setitem__("fail_reads", []))
+    run.step("launch claims: loop close with GitHub unreadable closes as before and says in its answer that no merged pull request was looked for",
+             blind[0] == 0 and json_of(blind)["closed"] is True and "no merged pull request of blind-close was looked for" in json_of(blind)["notice"], blind[2] or blind[1][:300])
+
+    pr(811, "ship-it", merged=True, title="Ship it")
+    open_unit("ship-it-2")
+    sessions = claude_calls(run)
+    refused_copy = project("launch", "--brief-file", str(brief("ship-it-2")))
+    checked = json_of(project("launch", "--check", "--brief-file", str(brief("ship-it-2"))))
+    run.step("launch claims: launching <unit>-2 whose <unit> has a merged pull request is refused with the number and title, names the new-brief way out and the FOLLOW-UP-TO line, and starts "
+             "nothing; "
+             "--check reports the same problem",
+             refused_copy[0] != 0 and "ship-it is already merged as #811 (Ship it); nothing to redo. If something is still missing, write a new brief under a new id that names only the missing part"
+             in refused_copy[2] and "FOLLOW-UP-TO: #N" in refused_copy[2] and claude_calls(run) == sessions and card("ship-it-2")["status"] == "ready"
+             and any("already merged as #811" in p for p in checked.get("problems", [])), refused_copy[2])
+    follow = project("launch", "--brief-file", str(brief("ship-it-2", "FOLLOW-UP-TO: #811\n")))
+    run.step("launch claims: a brief with a FOLLOW-UP-TO line naming the merged pull request launches, and the output lists the merged pull request under previous",
+             follow[0] == 0 and claude_calls(run) == sessions + 1 and json_of(follow)["previous"][0]["merged"][0]["pr"] == 811, follow[2])
+
+    open_unit("ts-7")
+    plain = project("launch", "--brief-file", str(brief("ts-7")))
+    run.step("launch claims: a unit id that only ends in digits, with no earlier unit card or pull request of its base, launches with no previous attempt", plain[0] == 0
+    and "previous" not in json_of(plain), plain[2])
+
+    open_unit("half-done")
+    section = ("Session summary (a claim, not proof):\nRead at 2026-10-01T00:00:00Z at head " + "a" * 40
+               + "\nDone: header. Blockers: needs the staging key, which the session cannot read.\nEnd of session summary.")
+    board.edit_card(key("half-done"), body=unit_body("half-done", "Branch: claude/half-done-x1@abc1234").replace(f"Unit half-done\n\n{FOOTER}", f"Unit half-done\n\n{section}\n\n{FOOTER}"))
+    pr(812, "half-done", draft=True, branch="claude/half-done-x1")
+    open_unit("half-done-2")
+    extra = "Unit id half-done; the pull request body begins `Unit: half-done`.\n"
+    shown = json_of(project("launch", "--check", "--show-prompt", "--brief-file", str(brief("half-done-2", extra))))
+    before_listings, sessions = listings(), claude_calls(run)
+    started = project("launch", "--brief-file", str(brief("half-done-2", extra)))
+    sent = json.loads(run.claude_log.read_text().splitlines()[-1])["argv"][1]
+    paragraph = shown.get("prompt", "")
+    run.step("launch claims: launching <unit>-2 after an unfinished <unit> adds a Previous attempt paragraph with the open pull request, its branch, the pushed branch and the stored blockers, "
+             "tells the session to continue there or stop on a blocker, shows the same in --show-prompt and previous, and reads the pull request listing once",
+             started[0] == 0 and sent == paragraph and "Previous attempt" in sent and "open pull request #812 (draft) on branch `claude/half-done-x1`" in sent
+             and "pushed branch `claude/half-done-x1@abc1234`" in sent
+             and "needs the staging key" in sent and "stop and report that blocker" in sent and json_of(started)["previous"][0]["open"][0]["pr"] == 812
+             and shown["previous"] == json_of(started)["previous"]
+             and listings() == before_listings + 1 and claude_calls(run) == sessions + 1, started[2])
+    run.step("launch claims: the prompt names the real unit id for the pull request body whatever the brief says, and a notice names the other id the brief mentions",
+             "whatever the brief says".lower() in sent.lower() and "first line is `Unit: half-done-2`" in sent
+             and "names unit id half-done, but this session's unit id is half-done-2" in json_of(started)["notice"],
+             json_of(started).get("notice", ""))
+
+    open_unit("blind-2")
+    run.update_gh(lambda state: state.__setitem__("fail_reads", ["pull_list"]))
+    unread = project("launch", "--brief-file", str(brief("blind-2")))
+    run.update_gh(lambda state: state.__setitem__("fail_reads", []))
+    run.step("launch claims: a launch whose earlier-attempt lookup failed still starts and says so in notice", unread[0] == 0
+    and "earlier attempts of blind-2 were not looked for" in json_of(unread).get("notice", ""), unread[2])
+
+    one_writer_steps(run, board, unit_body)
+    attach_refs_steps(run, board)

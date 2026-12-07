@@ -27,11 +27,13 @@ OWNER DECISIONS: the button is an icon in the toolbar like print and share, not 
 
 CHANGES: repository: a CSV export button on the orders page
 
+NEEDS-MAC-TEST: no web orders page, proven in the browser and by tests
+
 VERIFY: Run `npm test -- orders` and `npm run lint`. Then start the app with `npm run dev`, open the orders page with the seeded shop, filter to one status, click the button and open the downloaded file: the rows equal what the page lists. Show the commands and what they printed.
 
 TIMEBOX: 60 minutes. Push after each verifiable step.
 
-FORBIDDEN: Merging, rebasing, or force-pushing any shared branch. Editing `.github/`, `package-lock.json` beyond what a dependency you add needs, or the files `forbidden_paths` in `.agents/dispatch.json` lists. Changing the orders API.
+FORBIDDEN: Merging, rebasing, or force-pushing any shared branch. Editing `package-lock.json` beyond what a dependency you add needs, or the files `forbidden_paths` in `.agents/dispatch.json` lists. Changing the orders API.
 
 REPORT: The pull request URL and its head SHA. Its body begins with the line `Unit: orders-csv-export`, then the before and after evidence, then any choice you made that the brief did not settle.
 

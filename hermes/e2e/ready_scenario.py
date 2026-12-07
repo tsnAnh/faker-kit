@@ -113,6 +113,15 @@ def ready_scenario(run: Run, check_run: Callable[..., dict], workflow_run: Calla
     run.step("ready: a second run changes nothing and prints unchanged", twice.get("result") == "unchanged" and twice["marked"] == [] and twice["lines"] == [] and graphql() == calls
              and drafts() == after, again[1].strip()[:200])
 
+    unit_pull(34, "unit-wip")
+    unit_pull(35, "unit-slow")
+    gate = {**check_run("WIP", 3400, "", "in_progress"), "app": {"slug": "wip"}}
+    run.update_gh(lambda gh: (gh["check_runs"][head_of(34)].append(gate), gh["check_runs"][head_of(35)].append(check_run("e2e", 3500, "", "in_progress"))))
+    wip = json_of(project("loop", "ready", "--dry-run"))
+    run.step("ready: a draft whose only unfinished check is the WIP app's draft gate is marked ready, and a draft with a real check still running is not",
+             [r["pr"] for r in wip["would_mark"]] == [34] and "checks have not all passed (0 failed, 1 pending)" in reasons(wip).get(35, ""), json.dumps(wip)[:400])
+    run.update_gh(lambda gh: gh.update(pulls=[p for p in gh["pulls"] if p["number"] not in (34, 35)]))
+
     unit_pull(28, "unit-h", card="ready")
     run.update_gh(lambda gh: next(p for p in gh["pulls"] if p["number"] == 28).update(race_after_list=head_of(98)))
     moved = json_of(project("loop", "ready"))
@@ -155,8 +164,11 @@ def ready_scenario(run: Run, check_run: Callable[..., dict], workflow_run: Calla
     unit_pull(30, "unit-k", draft=False)
     listing = project("merge", "--open", "--owner-approved")
     first_line = json.loads(listing[1].splitlines()[0]) if listing[1].strip() else {}
-    run.step("merge: --open still lists every draft under skipped_drafts, marks none of them ready, and merges only the pull requests that were not drafts",
-             listing[0] == 0 and sorted(row["number"] for row in first_line.get("skipped_drafts", [])) == [22, 23, 24, 25, 28, 32, 33] and {21, 30} <= {row["number"] for row in first_line["resolved"]}
+    outcome = json.loads(listing[1].splitlines()[-1]) if listing[1].strip() else {}
+    by_status = {row["pr"]: row["status"] for row in outcome.get("results", [])}
+    run.step("merge: --open still lists every draft under skipped_drafts, marks none of them ready, and merges only the pull requests that were not drafts and pass every gate",
+             listing[0] == 1 and by_status.get(21) == "merged" and by_status.get(30) == "merged" and by_status.get(1) == "refused"
+             and sorted(row["number"] for row in first_line.get("skipped_drafts", [])) == [22, 23, 24, 25, 28, 32, 33] and {21, 30} <= {row["number"] for row in first_line["resolved"]}
              and not {22, 23, 24, 25, 28, 32, 33} & {row["number"] for row in first_line["resolved"]} and graphql() == calls + 1 and drafts()[22] is True,
              listing[1].splitlines()[0][:300] if listing[1].strip() else listing[2].strip())
 

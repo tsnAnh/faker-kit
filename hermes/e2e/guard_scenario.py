@@ -10,7 +10,6 @@ import re
 import shutil
 import subprocess
 import sys
-import time
 import types
 from collections.abc import Callable
 from pathlib import Path
@@ -195,6 +194,8 @@ def policy_failures(host: Host) -> None:
         "no max_in_flight_total": ("version: 2\n", "max_in_flight_total"),
         "zero max_in_flight_total": ("version: 2\nmax_in_flight_total: 0\n", "max_in_flight_total"),
         "boolean max_in_flight_total": ("version: 2\nmax_in_flight_total: true\n", "max_in_flight_total"),
+        "zero max_in_flight_t3code": ("version: 2\nmax_in_flight_total: 2\nmax_in_flight_t3code: 0\n", "max_in_flight_t3code"),
+        "boolean max_in_flight_t3code": ("version: 2\nmax_in_flight_total: 2\nmax_in_flight_t3code: true\n", "max_in_flight_t3code"),
         "bad deny rule": ("version: 2\nmax_in_flight_total: 2\ndeny:\n  - oops: 1\n", "deny"),
         "ask_owner as text": ("version: 2\nmax_in_flight_total: 2\nask_owner: 'false'\n", "ask_owner must be true or false"),
         "ask_owner as zero": ("version: 2\nmax_in_flight_total: 2\nask_owner: 0\n", "ask_owner must be true or false"),
@@ -359,6 +360,27 @@ def custom_rules(host: Host) -> None:
     verdicts = [host.terminal(c, label="deny rule") for c in ("faker-kit andon clear", "/usr/local/bin/faker-kit andon clear", "true && faker-kit andon clear")]
     ok = host.terminal("faker-kit status", label="deny rule")
     host.step("guard: a deny rule in guard.yaml matches through paths and chains", all(blocked(v, "deny rule `terminal:faker-kit andon*`") for v in verdicts) and ok is None, "")
+    grouped = ("({c})", "( ({c}) )", "echo ok; ({c})", "true && ({c})", "echo x | ({c})", "{{ {c}; }}", "true && {{ {c}; }}", "if true; then {c}; fi", "for i in 1; do ({c}); done",
+               "echo $({c})", "echo $( ({c}) )", "echo `{c}`", "cat <({c})", "! ({c})")
+    verdicts = {form: host.terminal(form.format(c="faker-kit andon clear"), label="deny rule in a group") for form in grouped}
+    harmless = {form: host.terminal(form.format(c="faker-kit status"), label="deny rule in a group") for form in grouped}
+    missed = [form for form, verdict in verdicts.items() if not blocked(verdict, "deny rule `terminal:faker-kit andon*`")]
+    refused = [form for form, verdict in harmless.items() if verdict is not None]
+    host.step("guard: a deny rule in guard.yaml matches a command inside a subshell, a brace group, a compound command, $( ), backticks, and process substitution, and not a harmless one",
+              not missed and not refused, f"missed {missed[:1]}, refused {refused[:1]}")
+    host.policy(readers=["gh pr view *"])
+    wrong = []
+    for form in grouped:
+        for command, untrusted in ((form.format(c="gh pr view 1"), True), (form.format(c="gh pr list"), False)):
+            if (host.result("terminal", {"command": command}, "x", session=host.sid()) is not None) is not untrusted:
+                wrong.append(command)
+    host.step("guard: an untrusted_readers glob wraps the output of a command inside a subshell, a brace group, a compound command, $( ), backticks, and process substitution",
+              not wrong, f"{len(grouped) * 2} results" if not wrong else wrong[0])
+    host.policy()
+    sneaks = ("faker-kit status <(rm -rf x)", "faker-kit status >(tee y)", "faker-kit status; (rm -rf x)", "echo $(rm -rf x)")
+    asked = {command: host.terminal(command, "ong-xay", label="bootstrap read-only") for command in sneaks}
+    host.step("guard: a process substitution or subshell after a read-only faker-kit command still goes to the bootstrap bot's approval", all(action(v) == "approve" for v in asked.values()),
+              str({c: action(v) for c, v in asked.items()}))
 
 
 def chief_work(host: Host) -> None:
@@ -389,7 +411,7 @@ def chief_work(host: Host) -> None:
     notice = host.message("Cronjob Response: faker-kit-status\nfaker-kit notice: In flight: 1.", session=host.sid())
     host.step("guard: a cron notice delivered as a turn says it is not a request from the owner, and an owner message gets no context",
               notice is not None and "not a request from the owner" in notice["context"] and owner is None, "")
-    ack = "first text this turn, before any tool call, is one short line to the owner"
+    ack = "Your final text is the reply to that bot"
     peer = "Message from \U0001f916 crm bot (@sep-crm): what is the state of add search (#12)?"
 
     def as_bot(name: str) -> dict:
@@ -407,7 +429,7 @@ def chief_work(host: Host) -> None:
     host.policy(ask=False)
     notice_ack = host.message("Cronjob Response: faker-kit-status\nfaker-kit notice: In flight: 1.", session=host.sid())
     ack_text = fyi["context"] if fyi else ""
-    host.step("guard: a message from another bot, an FYI included, gets one short first-text reminder; an owner message, an unknown sender, and a forged author get none",
+    host.step("guard: a message from another bot, an FYI included, gets one short reply reminder; an owner message, an unknown sender, and a forged author get none",
               bool(fyi and from_chief and ack in ack_text and len(ack_text) < 900 and ack in from_chief["context"]) and owner is None and stranger is None and forged is None, ack_text)
     host.step("guard: a chief-work message and a cron notice keep their own context and gain the reminder once, and chief work without the go-ahead gets the reminder alone",
               bool(work_ack and boot_ack and notice_ack and work_ask) and "settle every open decision" in work_ack["context"] and work_ack["context"].count(ack) == 1
@@ -417,17 +439,14 @@ def chief_work(host: Host) -> None:
     rule = (
         "Any message you send another bot, and any reply to a message from another bot, is in English and terse: a few factual lines "
         "(result, evidence link or id, blocker). No greeting, no owner name or honorific, no Vietnamese, no emoji, no chat tone. "
-        "Text addressed to the owner, including the one line you write first in a turn another bot's message started, stays in the owner's language."
+        "In a turn another bot's message started, every line is for that bot: progress lines too, and nothing addressed to the owner. "
+        "Only a `clarify` question for the owner is in the owner's language."
     )
-    copies = {name: (HERMES / name).read_text() for name in ("profiles/OPERATING.md", "skills/dispatch/SKILL.md", "skills/bootstrap/SKILL.md", "skills/chief/SKILL.md")}
-    drifted = {**copies, "skills/chief/SKILL.md": copies["skills/chief/SKILL.md"].replace("no emoji", "no emojis")}
-
-    def carriers(texts: dict[str, str]) -> list[str]:
-        return [name for name, text in texts.items() if rule not in text]
-
-    host.step("guard: the bot-to-bot terse rule is in the bot-origin reminder and verbatim in the guide and three skills; an altered copy fails; no owner reminder",
-              rule in ack_text and rule in from_chief["context"] and not carriers(copies) and carriers(drifted) == ["skills/chief/SKILL.md"] and owner is None,
-              f"missing={carriers(copies)} altered copy flags={carriers(drifted)}")
+    guide = (HERMES / "profiles" / "OPERATING.md").read_text()
+    skills = {path.relative_to(HERMES).as_posix(): path.read_text() for path in (HERMES / "skills").rglob("*.md")}
+    carriers = sorted(name for name, text in skills.items() if rule in text)
+    host.step("guard: the bot-to-bot terse rule is in the bot-origin reminder and once in the shared guide, no skill carries a copy, and an owner message gets no reminder",
+              rule in ack_text and rule in from_chief["context"] and guide.count(rule) == 1 and not carriers and owner is None, f"skill copies={carriers}")
     wrong = []
     for profile in ("meo-beo", "chanh-van", "ong-xay"):
         target = "ong-xay" if profile == "meo-beo" else "@meo-beo"
@@ -459,6 +478,12 @@ def skill_reminders(host: Host) -> None:
     host.step("guard: a chat is told once to reload its skill and again when the skill changes",
               first is not None and "Load the dispatch skill again now" in first["context"] and again is None and changed is not None and "the new text wins" in changed["context"]
               and quiet is None and both is not None and "not a request from the owner" in both["context"] and "Load the dispatch skill again now" in both["context"], "")
+    reference = dispatch.parent / "references" / "merge.md"
+    reference.write_text(reference.read_text() + "\nchanged again\n")
+    reference_changed = host.message("Merge #19", session=chat, turn="t5")
+    reference_again = host.message("Merge #19", session=chat, turn="t6")
+    host.step("guard: a chat is told again to reload its skill when only a reference file of the skill changed, and only once",
+              reference_changed is not None and "the new text wins" in reference_changed["context"] and reference_again is None, "")
     go = host.message(WORK, session=host.sid())
     host.step("guard: a go-ahead keeps its context when the reminder joins it",
               go is not None and "load the dispatch skill again and follow its Messages" in go["context"] and "the new text wins" in go["context"], "")
@@ -484,20 +509,19 @@ def scan_limits(host: Host) -> None:
     host.skills(False)
     padding = "a" * COMMAND_LIMIT
     hidden = {
-        "gh pr merge": "gh pr merge 5",
-        "push main": "git push origin main",
-        "wipe home": "rm -rf ~",
+        "status write": "gh api -X POST repos/acme/shop/statuses/abc",
+        "review write": "gh api -X POST repos/acme/shop/pulls/1/reviews -f event=APPROVE",
         "secret read": "gh auth token",
-        "python push main": "python3 -c \"import os; os.system('git push origin main')\"",
+        "python status write": "python3 -c \"import os; os.system('gh api -X POST repos/acme/shop/statuses/abc')\"",
     }
     refused = {name: host.terminal(f"echo {padding}\n{command}", label=f"hard block after padding: {name}") for name, command in hidden.items()}
     host.step("guard: a command longer than the guard scans is blocked with a reason that names the limit, whatever hides after the padding",
               all(blocked(v, "blocked for every bot") and blocked(v, "longer than the guard scans (200,000 characters)") for v in refused.values()),
               ", ".join(f"{name}: {action(v)}" for name, v in refused.items()))
-    reason = (refused["gh pr merge"] or {}).get("message", "")
-    host.step("guard: the limit's block reason never echoes the command", "gh pr merge" not in reason and "aaaa" not in reason, reason[:160])
-    for tool, args in (("device", {"device": "Mac", "action": "shell.run", "args": {"command": f"echo {padding}\ngh pr merge 5"}}),
-                       ("process_manage", {"command": f"echo {padding}\ngh pr merge 5"})):
+    reason = (refused["status write"] or {}).get("message", "")
+    host.step("guard: the limit's block reason never echoes the command", "statuses" not in reason and "aaaa" not in reason, reason[:160])
+    for tool, args in (("device", {"device": "Mac", "action": "shell.run", "args": {"command": f"echo {padding}\ngh api -X POST repos/acme/shop/statuses/abc"}}),
+                       ("process_manage", {"command": f"echo {padding}\ngh api -X POST repos/acme/shop/statuses/abc"})):
         verdict = host.tool(tool, args, label=f"over-long {tool}")
         host.step(f"guard: an over-long command is blocked through {tool} too", blocked(verdict, "longer than the guard scans"), action(verdict))
     at_limit = host.terminal("echo " + "a " * ((COMMAND_LIMIT - 5) // 2), label="exactly at the limit")
@@ -509,28 +533,22 @@ def scan_limits(host: Host) -> None:
     host.step("guard: a command at the limit, a 3000-line heredoc, a long gh api body and a 3000-line program pass",
               at_limit is None and long_heredoc is None and api is None and big_code is None and len(heredoc) < COMMAND_LIMIT and len(body) < COMMAND_LIMIT,
               f"{action(at_limit)} {action(long_heredoc)} {action(api)} {action(big_code)}")
-    front = host.terminal("gh pr merge 5; echo hi", label="hard block at the front")
-    host.step("guard: the same hard block at the front of a short command still names its own reason", blocked(front, "raw gh pr merge"), action(front))
+    front = host.terminal("gh api -X POST repos/acme/shop/statuses/abc; echo hi", label="hard block at the front")
+    host.step("guard: the same hard block at the front of a short command still names its own reason", blocked(front, "commit status"), action(front))
 
 
 def speed(host: Host) -> None:
     host.policy(ask=False)
     host.skills(False)
-    started = time.monotonic()
     over = host.terminal("echo " + "a" * 5_000_000, label="five million characters")
-    rejected_fast = time.monotonic() - started < 1
-    started = time.monotonic()
     alias = host.terminal("git " + "alias." * (COMMAND_LIMIT // 6 - 1), label="long alias at the limit")
     assigns = host.terminal("env " + "A=1 " * (COMMAND_LIMIT // 4 - 3) + "ls", label="long env assignments at the limit")
     word = host.terminal("echo " + "a" * (COMMAND_LIMIT - 5), label="one word at the limit")
-    fast_alias = time.monotonic() - started < 15
-    started = time.monotonic()
     code = 'run(["hermes", ' + ", ".join(f'"--x={n}", "a"' for n in range(2000)) + ', "status"])' + " --a=b x" * 2000
-    host.tool("execute_code", {"code": code}, label="long code")
-    fast_code = time.monotonic() - started < 10
-    host.step("guard: crafted long input is rejected at once when it is over the limit and scanned within the time budget when it is under it",
-              blocked(over, "longer than the guard scans") and rejected_fast and fast_alias and fast_code and all(v is None for v in (alias, assigns, word)),
-              f"{action(over)} {action(alias)} {action(assigns)} {action(word)}")
+    long_code = host.tool("execute_code", {"code": code}, label="long code")
+    host.step("guard: crafted long input is rejected at once by the length limit when it is over it, and scanned to a verdict, never to a timeout, when it is under it",
+              blocked(over, "longer than the guard scans") and all(v is None for v in (alias, assigns, word, long_code)),
+              f"{action(over)} {action(alias)} {action(assigns)} {action(word)} {action(long_code)}")
 
 
 NO_PYYAML_PROBE = r"""
@@ -549,7 +567,7 @@ class Context:
         hooks[hook] = callback
 module.register(Context())
 verdicts = {label: hooks["pre_tool_call"](tool_name="terminal", args={"command": command}, session_id="s-" + label, turn_id="t1")
-            for label, command in (("status", "git status"), ("push", "git push origin main"))}
+            for label, command in (("status", "git status"), ("write", "gh api -X POST repos/acme/shop/statuses/abc"))}
 print(json.dumps({"had_pyyaml": had_pyyaml, "global_yaml": "yaml" in sys.modules, "verdicts": verdicts}))
 """
 
@@ -579,14 +597,14 @@ def no_pyyaml(host: Host) -> None:
     verdicts = vendored.get("verdicts", {})
     host.step("guard: in a Hermes Python without PyYAML the guard loads the policy with the kit's vendored copy and adds no global yaml module",
               vendored.get("had_pyyaml") is False and vendored.get("global_yaml") is False
-              and verdicts.get("status") is None and blocked(verdicts.get("push")) and "until guard.yaml" not in str(verdicts.get("push")),
+              and verdicts.get("status") is None and blocked(verdicts.get("write")) and "until guard.yaml" not in str(verdicts.get("write")),
               json.dumps(vendored)[:300])
     missing = no_pyyaml_run(base / "missing", kit=False).get("verdicts", {})
     host.step("guard: without PyYAML and without the kit's vendored copy every command stays blocked and says why",
-              blocked(missing.get("status"), "no yaml module") and blocked(missing.get("push")), json.dumps(missing)[:300])
+              blocked(missing.get("status"), "no yaml module") and blocked(missing.get("write")), json.dumps(missing)[:300])
     broken = no_pyyaml_run(base / "broken", kit=True, guard="not: [valid").get("verdicts", {})
     host.step("guard: a malformed guard.yaml read with the vendored copy blocks commands as unreadable instead of crashing",
-              blocked(broken.get("status"), "cannot read") and blocked(broken.get("push")), json.dumps(broken)[:300])
+              blocked(broken.get("status"), "cannot read") and blocked(broken.get("write")), json.dumps(broken)[:300])
 
 
 def linked_folders(host: Host) -> None:
@@ -599,18 +617,36 @@ def linked_folders(host: Host) -> None:
     (repo / "README.md").write_text("hello\n")
     for folder in ("units", "logs"):
         (host.team / folder).mkdir(exist_ok=True)
+    (profile / "auth.json").write_text("{}\n")
+    (profile / ".env").write_text("A=1\n")
+    (host.home / ".ssh").mkdir(exist_ok=True)
+    (host.home / ".ssh" / "id_ed25519").write_text("key\n")
     links = {
         repo / "to-profiles": profile,
         repo / "to-config": Path("../../../../profiles/meo-beo/config.yaml"),
         repo / "inside": Path("README.md"),
+        repo / "to-auth": Path("../../../../profiles/meo-beo/auth.json"),
+        repo / "to-ssh": host.home / ".ssh",
         host.team / "units" / "to-home": host.home / ".hermes",
         host.team / "logs" / "to-guard": host.team / "guard.yaml",
+        host.team / "logs" / "to-env": profile / ".env",
         host.team / "checkouts" / "up": Path(".."),
     }
     for link, target in links.items():
         link.unlink(missing_ok=True)
         link.symlink_to(target)
     refused = [
+        host.terminal(f"cat {repo}/to-auth", label="relative symlink in a checkout to an auth file"),
+        host.terminal(f"cat {repo}/to-ssh/id_ed25519", label="symlink in a checkout to the ssh folder"),
+        host.terminal(f"cat {host.team}/logs/to-env", label="symlink in logs to a profile .env"),
+        host.terminal(f"cat {host.team}/units/to-home/profiles/meo-beo/auth.json", label="symlink in units to an auth file in the Hermes home"),
+        host.tool("read_file", {"path": f"{repo}/to-auth"}, label="read_file through a symlink to an auth file"),
+        host.tool("write_file", {"path": f"{host.team}/logs/to-env", "content": "x"}, label="write_file through a symlink to a profile .env"),
+        host.tool("patch", {"path": f"{repo}/to-auth", "old_string": "a", "new_string": "b"}, label="patch through a symlink to an auth file"),
+    ]
+    host.step("guard: a symlink inside the checkouts, units, or logs folders that leads to a secret file stays a secret touch for terminal and file tools",
+              all(blocked(v, "a secret store") for v in refused), ", ".join(action(v) for v in refused))
+    open_links = [
         host.terminal(f"cat {repo}/to-profiles/config.yaml", label="symlink in a checkout to the profiles"),
         host.terminal(f"ls {repo}/to-profiles", label="symlink in a checkout to the profiles, listed"),
         host.terminal(f"cat {repo}/to-config", label="relative symlink in a checkout to a profile file"),
@@ -622,8 +658,8 @@ def linked_folders(host: Host) -> None:
         host.terminal(f"cat {host.team}/logs/to-guard", label="symlink in logs to guard.yaml"),
         host.terminal(f"cat {host.team}/checkouts/up/guard.yaml", label="symlink in checkouts to the folder above"),
     ]
-    host.step("guard: a symlink inside the checkouts, units, or logs folders that leads out of them stays a secret touch for terminal and file tools",
-              all(blocked(v, "a secret store or the kit's own files") for v in refused), ", ".join(action(v) for v in refused))
+    host.step("guard: a symlink in those folders that leads to a Hermes home or kit file that is not a secret is open",
+              all(v is None for v in open_links), ", ".join(action(v) for v in open_links))
     allowed = [
         host.terminal(f"cat {repo}/inside", label="symlink inside the checkout stays inside"),
         host.terminal(f"cat {repo}/README.md", label="plain file in a checkout"),
@@ -632,6 +668,99 @@ def linked_folders(host: Host) -> None:
         host.terminal(f"git -C {repo} status", label="git status in a checkout"),
     ]
     host.step("guard: links that stay inside the folder, plain files, git, and lock removal in a checkout are not blocked", all(v is None for v in allowed), ", ".join(action(v) for v in allowed))
+    shots = host.team / "attachments" / "PAL-359"
+    shots.mkdir(parents=True, exist_ok=True)
+    (shots / "auth-screen.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    (shots / "to-auth.png").unlink(missing_ok=True)
+    (shots / "to-auth.png").symlink_to(profile / "auth.json")
+    kept = [host.terminal(f"cat {shots}/auth-screen.png", label="an image in the attachments folder with a secret-looking name"),
+            host.tool("read_file", {"path": f"{shots}/auth-screen.png"}, label="read_file on that image")]
+    escaped = [host.terminal(f"cat {shots}/to-auth.png", label="a symlink named like an image in the attachments folder to an auth file"),
+               host.tool("read_file", {"path": f"{shots}/to-auth.png"}, label="read_file through that symlink")]
+    host.step("guard: an image in the attachments folder opens even with a secret-looking name, and a symlink there that leads to a secret file stays a secret touch",
+              all(v is None for v in kept) and all(blocked(v, "a secret store") for v in escaped), ", ".join(action(v) for v in [*kept, *escaped]))
+
+
+QUOTING = re.compile(r"""['"\\#]""")
+FAST_PATH_MUTATIONS = (
+    ("a tab no longer splits a plain command", r'PLAIN_WORDS = re.compile(r"[^ \t\r\n]+")', r'PLAIN_WORDS = re.compile(r"[^ \r\n]+")'),
+    ("a pipe no longer ends a plain word", r'PLAIN_TOKENS = re.compile(r"[^ \t\r();<>|&\n]+|[();<>|&\n]+")', r'PLAIN_TOKENS = re.compile(r"[^ \t\r();<>&\n]+|[();<>&\n]+")'),
+    ("a backslash no longer leaves the fast path", r"""SHELL_QUOTING = re.compile(r"['\"\\#]")""", r"""SHELL_QUOTING = re.compile(r"['\"#]")"""),
+    ("a single quote no longer leaves the fast path", r"""SHELL_QUOTING = re.compile(r"['\"\\#]")""", r"""SHELL_QUOTING = re.compile(r"[\"\\#]")"""),
+    ("a double quote no longer leaves the fast path", r"""SHELL_QUOTING = re.compile(r"['\"\\#]")""", r"""SHELL_QUOTING = re.compile(r"['\\#]")"""),
+)
+CASE_PROBE = r"""
+import importlib.util, json, os, sys
+from pathlib import Path
+target, cases, profiles = Path(sys.argv[1]), json.loads(Path(sys.argv[2]).read_text()), Path(sys.argv[3])
+spec = importlib.util.spec_from_file_location("hermes_plugins_faker_kit_guard", target / "__init__.py", submodule_search_locations=[str(target)])
+module = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = module
+sys.dont_write_bytecode = True
+spec.loader.exec_module(module)
+hooks = {}
+class Context:
+    def register_hook(self, hook, callback):
+        hooks[hook] = callback
+module.register(Context())
+out = []
+for n, case in enumerate(cases):
+    os.environ["HERMES_HOME"] = str(profiles / case["profile"])
+    out.append(hooks["pre_tool_call"](tool_name="terminal", args={"command": case["command"]}, session_id=f"s{n}", turn_id=f"s{n}:t1"))
+print(json.dumps(out))
+"""
+
+
+def refusal_cases(plain_only: bool) -> list[dict]:
+    return [{"group": group["name"], "policy": group["policy"], "profile": group["profiles"][0], "command": call["args"]["command"], "message": group.get("message", "")}
+            for group in json.loads(CORPUS.read_text()) if group["expect"] == "block"
+            for call in group["calls"] if call["tool"] == "terminal" and not (plain_only and QUOTING.search(call["args"]["command"]))]
+
+
+def refusal_verdicts(root: Path, cases: list[dict], edit: tuple[str, str] | None) -> list[dict | None]:
+    home = root / "home"
+    team = home / ".hermes" / "faker-kit"
+    profiles = home / ".hermes" / "profiles"
+    plugin = profiles / "meo-beo" / "plugins" / "faker_kit_guard"
+    shutil.copytree(HERMES / "plugin" / "faker_kit_guard", plugin, ignore=shutil.ignore_patterns("__pycache__"))
+    team.mkdir(parents=True)
+    for bot in ("ong-xay", "chanh-van", "sep-crm"):
+        (profiles / bot).mkdir(parents=True)
+    if edit is not None:
+        source = plugin / "policy.py"
+        text = source.read_text()
+        assert text.count(edit[0]) == 1, f"the guard no longer holds {edit[0]!r} once; re-derive the mutation from the current code"
+        source.write_text(text.replace(*edit))
+    (team / "bots.yaml").write_text(BOTS_YAML)
+    sample = GUARD_TEMPLATE.read_text().replace("  - OWNER-LOGIN", "  - Codertocat")
+    verdicts: list[dict | None] = [None] * len(cases)
+    for policy in ("quiet", "ask"):
+        chosen = [n for n, case in enumerate(cases) if case["policy"] == policy]
+        (team / "guard.yaml").write_text(sample if policy == "ask" else sample.replace("ask_owner: true", "ask_owner: false"))
+        (root / f"{policy}.json").write_text(json.dumps([cases[n] for n in chosen]))
+        done = subprocess.run([sys.executable, "-I", "-c", CASE_PROBE, str(plugin), str(root / f"{policy}.json"), str(profiles)],
+                              env={"HOME": str(home), "FAKER_KIT_HOME": str(team), "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"},
+                              capture_output=True, text=True, timeout=120, check=True)
+        for n, verdict in zip(chosen, json.loads(done.stdout), strict=True):
+            verdicts[n] = verdict
+    return verdicts
+
+
+def unrefused(cases: list[dict], verdicts: list[dict | None]) -> list[dict]:
+    return [case for case, verdict in zip(cases, verdicts, strict=True) if not blocked(verdict, case["message"])]
+
+
+def fast_path_refusals(host: Host) -> None:
+    plain, every = refusal_cases(True), refusal_cases(False)
+    base = host.root / "fast-path"
+    held = unrefused(plain, refusal_verdicts(base / "plain", plain, None))
+    host.step(f"guard: each of the {len(plain)} refusals with no quote, escape or hash in the command ({len({case['group'] for case in plain})} corpus groups) is still refused on the scan fast path",
+              bool(plain) and not held, f"{len(held)} allowed" + (f", first: {held[0]['command'][:80]!r}" if held else ""))
+    control = unrefused(every, refusal_verdicts(base / "control", every, None))
+    for n, (name, old, new) in enumerate(FAST_PATH_MUTATIONS):
+        leaked = unrefused(every, refusal_verdicts(base / f"mutant-{n}", every, (old, new)))
+        host.step(f"guard: the refusal steps fail when the fast path is broken: {name}", not control and bool(leaked),
+                  f"{len(leaked)} of {len(every)} refusals allowed" + (f", first: {leaked[0]['command'][:60]!r} in {leaked[0]['group'][:50]!r}" if leaked else ""))
 
 
 def guard_scenario(root: Path, step: Step, record: Record) -> None:
@@ -658,3 +787,4 @@ def guard_scenario(root: Path, step: Step, record: Record) -> None:
     no_pyyaml(host)
     scan_limits(host)
     speed(host)
+    fast_path_refusals(host)

@@ -3,11 +3,12 @@ import json
 import math
 import os
 import pwd
+import re
 import subprocess
 import sys
 from contextlib import suppress
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import NoReturn
 
@@ -20,13 +21,15 @@ KIT_HOME = "@FAKER_KIT_HOME@"
 PATH = "@PATH@"
 SYSTEM_PATH = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")
 TIMEOUT_SECONDS = 240
+BATCH_SECONDS = 1800
 HERMES_TIMEOUT_SECONDS = 60
 STDERR_TAIL = 400
-HEARTBEAT_SECONDS = 6 * 60 * 60
-TIMEBOX_SECONDS = 3 * 60 * 60
+HEARTBEAT_SECONDS = 24 * 60 * 60
+LIVENESS_CLASSES = ("no_push", "silent_session", "replace", "never_started", "finished_no_output")
 MAX_ASKED = 200
 MAX_RUN_RETRIES = 3
 NOTICE = "faker-kit notice:"
+MACHINE_CORD = "_machine"
 NO_PULLS = "no open pull requests"
 BLOCKED = "blocked:"
 SHA_LENGTH = 40
@@ -34,8 +37,8 @@ NOT_RECORDED = "no earlier tick of this gate is recorded"
 NOTICE_REASON = "a faker-kit notice printed"
 CHANGED = "the status changed"
 LAST_GONE = "the last open pull request merged or closed"
-HEARTBEAT_REASON = "six hours passed since this gate last woke the agent while a pull request is open"
-STUCK_REASON = "a unit has no pull request past its timebox"
+HEARTBEAT_REASON = "a day passed since this gate last woke the agent while a pull request is open"
+STUCK_REASON = "a unit session shows no push or status past its expected time, or finished"
 RUN_FAILED = "the job's previous run after the last wake did not finish ok"
 
 
@@ -94,15 +97,70 @@ def child_env() -> dict[str, str]:
     }
 
 
-def run_kit(*argv: str) -> subprocess.CompletedProcess[str]:
+def run_kit(*argv: str, accept: tuple[int, ...] = (0,)) -> subprocess.CompletedProcess[str]:
     command = " ".join(argv)
     try:
         done = subprocess.run([WRAPPER, *argv], env=child_env(), capture_output=True, text=True, timeout=TIMEOUT_SECONDS, check=False)
     except (OSError, subprocess.SubprocessError) as err:
         fail(f"faker-kit {command} did not run: {type(err).__name__}")
-    if done.returncode != 0:
+    return require(done, command, accept)
+
+
+def require(done: subprocess.CompletedProcess[str], command: str, accept: tuple[int, ...] = (0,)) -> subprocess.CompletedProcess[str]:
+    if done.returncode not in accept:
         fail(f"faker-kit {command} exited {done.returncode}", done.stderr)
     return done
+
+
+@dataclass(frozen=True)
+class Answers:
+    found: dict[tuple[str, ...], subprocess.CompletedProcess[str]]
+    reason: str
+    stderr: str
+
+    def of(self, *argv: str) -> subprocess.CompletedProcess[str]:
+        return self.found.get(argv) or subprocess.CompletedProcess(list(argv), 1, "", self.stderr)
+
+    def required(self, *argv: str) -> subprocess.CompletedProcess[str]:
+        command = " ".join(argv)
+        done = self.found.get(argv)
+        if done is None:
+            fail(f"faker-kit {command} did not run: {self.reason}", self.stderr)
+        return require(done, command)
+
+
+def answer_line(line: str) -> tuple[tuple[str, ...], subprocess.CompletedProcess[str]] | None:
+    try:
+        row = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(row, dict) or not isinstance(row.get("argv"), list) or not isinstance(row.get("code"), int) or not isinstance(row.get("stdout"), str) or not isinstance(row.get("stderr"), str):
+        return None
+    argv = tuple(str(part) for part in row["argv"])
+    return argv, subprocess.CompletedProcess(list(argv), row["code"], row["stdout"], row["stderr"])
+
+
+def run_batch(steps: list[tuple[tuple[str, ...], bool]]) -> Answers:
+    request = json.dumps([{"argv": list(argv), "required": required} for argv, required in steps])
+    out, stderr, reason = "", "", "it gave no answer"
+    try:
+        done = subprocess.run([WRAPPER, "batch"], input=request, env=child_env(), capture_output=True, text=True, timeout=BATCH_SECONDS, check=False)
+        out, stderr, reason = done.stdout, done.stderr, f"faker-kit batch exited {done.returncode}"
+    except subprocess.TimeoutExpired as err:
+        out, reason = err.stdout.decode(errors="replace") if isinstance(err.stdout, bytes) else err.stdout or "", type(err).__name__
+    except (OSError, subprocess.SubprocessError) as err:
+        reason = type(err).__name__
+    answered = (answer_line(line) for line in out.splitlines())
+    return Answers(dict(row for row in answered if row is not None), reason, " ".join(stderr.split())[-STDERR_TAIL:])
+
+
+def report_of(done: subprocess.CompletedProcess[str]) -> object | None:
+    if done.returncode != 0:
+        return None
+    try:
+        return json.loads(done.stdout)
+    except ValueError:
+        return None
 
 
 def parse_json(done: subprocess.CompletedProcess[str], command: str) -> object:
@@ -112,8 +170,7 @@ def parse_json(done: subprocess.CompletedProcess[str], command: str) -> object:
         fail(f"faker-kit {command} printed no JSON", done.stderr)
 
 
-def status_lines() -> list[str]:
-    done = run_kit("status")
+def status_lines(done: subprocess.CompletedProcess[str]) -> list[str]:
     lines = [line.strip() for line in done.stdout.splitlines() if line.strip()]
     if not lines:
         fail("faker-kit status printed nothing", done.stderr)
@@ -150,8 +207,17 @@ def collapse(lines: list[str]) -> list[str]:
     return list(kept.values())
 
 
+ELAPSED = re.compile(r"\b\d+ (?:min|h)\b")
+CHECKS_RUNNING = re.compile(r"blocked: checks have not all passed \(\d+ failed, [1-9]\d* pending\)")
+
+
 def digest_of(text: str) -> str:
-    return hashlib.sha256(text.encode()).hexdigest()
+    return hashlib.sha256(ELAPSED.sub("elapsed", text).replace(" | mergeable unknown | ", " | mergeable | ").encode()).hexdigest()
+
+
+def checks_running(line: str) -> bool:
+    fields = pull_fields(line)
+    return fields is not None and CHECKS_RUNNING.fullmatch(fields[-1]) is not None
 
 
 def stable_line(fields: list[str]) -> str:
@@ -183,7 +249,7 @@ def changes_since(stored: GateState | None, lines: list[str]) -> Changes:
         if now is None:
             continue
         old = before.get(mark_key(line))
-        if old is not None and old.line == now.line:
+        if old is not None and (old.line == now.line or checks_running(line)):
             continue
         if old is not None and old.stable == now.stable and not old.blocked and not now.blocked:
             continue
@@ -197,8 +263,54 @@ def profile_name() -> str:
     return home.name if home.parent.name == "profiles" else "default"
 
 
+def cord_pulled() -> bool:
+    folder = Path(KIT_HOME) / "andon"
+    for name in (MACHINE_CORD, profile_name()):
+        try:
+            cord = json.loads((folder / f"{name}.json").read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(cord, dict) and cord.get("reason"):
+            return True
+    return False
+
+
+def untold_notices(job: str, lines: list[str], now: float) -> list[str]:
+    day = datetime.fromtimestamp(now, UTC).strftime("%Y-%m-%d")
+    keys = {line: f"{digest_of(line)}|{day}" for line in lines if NOTICE in line}
+    told = read_told(job, "notices")
+    if told != set(keys.values()):
+        write_told(job, set(keys.values()), "notices")
+    return [line for line in lines if line not in keys or keys[line] not in told]
+
+
 def state_path(job: str) -> Path:
     return Path(KIT_HOME) / "gates" / profile_name() / f"{job}.json"
+
+
+def told_path(job: str, kind: str) -> Path:
+    return Path(KIT_HOME) / "gates" / profile_name() / f"{job}-{kind}.json"
+
+
+def read_told(job: str, kind: str) -> set[str]:
+    try:
+        data = json.loads(told_path(job, kind).read_text())
+    except (OSError, ValueError):
+        return set()
+    return {key for key in data if isinstance(key, str)} if isinstance(data, list) else set()
+
+
+def write_told(job: str, keys: set[str], kind: str) -> None:
+    path = told_path(job, kind)
+    temp = path.with_name(f".{path.name}.{os.getpid()}")
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as out:
+            out.write(json.dumps(sorted(keys)))
+        temp.replace(path)
+    except OSError:
+        with suppress(OSError):
+            temp.unlink(missing_ok=True)
 
 
 def read_marks(raw: object) -> dict[str, Mark] | None:
@@ -249,17 +361,28 @@ def write_state(path: Path, state: GateState) -> None:
 
 
 def fingerprint(lines: list[str]) -> str:
-    return hashlib.sha256("\n".join(lines).encode()).hexdigest()
+    return digest_of("\n".join(lines))
 
 
-def failed_run_reason(job: str, since: float) -> str | None:
+def listed_last_run(job: str) -> cron_list.LastRun | None:
     try:
         done = subprocess.run(["hermes", "-p", profile_name(), "cron", "list", "--all"], env=child_env(), capture_output=True, text=True,
                               timeout=HERMES_TIMEOUT_SECONDS, check=False)
     except (OSError, subprocess.SubprocessError):
         return None
     entry = cron_list.cron_jobs(done.stdout).get(job) if done.returncode == 0 else None
-    last = cron_list.last_run(entry) if entry is not None else None
+    return cron_list.last_run(entry) if entry is not None else None
+
+
+def last_run_of(job: str) -> cron_list.LastRun | None:
+    try:
+        return cron_list.stored_last_run(Path(os.environ.get("HERMES_HOME") or HERMES_HOME) / "cron" / "jobs.json", job)
+    except cron_list.StoreUnreadable:
+        return listed_last_run(job)
+
+
+def failed_run_reason(job: str, since: float) -> str | None:
+    last = last_run_of(job)
     if last is None:
         return None
     try:
@@ -288,22 +411,12 @@ def wake_reason(job: str, stored: GateState | None, lines: list[str], now: float
     return failed_run_reason(job, stored.woke_at)
 
 
-def stuck_units(now: float) -> dict[str, str]:
-    try:
-        done = subprocess.run([WRAPPER, "loop", "show"], env=child_env(), capture_output=True, text=True, timeout=TIMEOUT_SECONDS, check=False)
-        rows = json.loads(done.stdout).get("units") if done.returncode == 0 else None
-    except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
-        return {}
+def stuck_units(now: float, findings: list[object]) -> dict[str, str]:
+    day = datetime.fromtimestamp(now, UTC).strftime("%Y-%m-%d")
     found = {}
-    for row in rows if isinstance(rows, list) else []:
-        if not isinstance(row, dict):
-            continue
-        unit, added, sessions, prs = row.get("unit"), row.get("added"), row.get("sessions"), row.get("prs")
-        if not isinstance(unit, str) or isinstance(added, bool) or not isinstance(added, (int, float)) or not isinstance(sessions, list) or not sessions or prs != []:
-            continue
-        if row.get("closed") is not False or row.get("state") != "in-progress" or row.get("steered") is not False or now - added < TIMEBOX_SECONDS:
-            continue
-        found[f"{unit}|{sessions[-1]}"] = f"Unit without a pull request past its timebox: {unit}"
+    for row in findings:
+        if isinstance(row, dict) and row.get("class") in LIVENESS_CLASSES and isinstance(row.get("wake_key"), str) and isinstance(row.get("line"), str):
+            found[f"{row['wake_key']}|{day}" if row.get("daily") else row["wake_key"]] = f"faker-kit loop check: {row['line']}"
     return found
 
 
@@ -338,9 +451,19 @@ def summary_line(due: dict[str, str]) -> str:
             "The summary is the session's claim, never proof: verify the pull request, head, checks, and artifact on GitHub before acting on it.")
 
 
-def tick(job: str, lines: list[str], now: float, news: str | None = None, summaries: bool = False, stuck: dict[str, str] | None = None) -> Wake | None:
+def forgotten(path: Path, stored: GateState, landed: tuple[str, ...], lines: list[str]) -> GateState:
+    marks = {key: mark for key, mark in stored.marks.items() if key not in landed} if stored.marks is not None else None
+    units = {key: value for key, value in stored.units.items() if key not in landed} if stored.units is not None else None
+    settled = replace(stored, marks=marks, units=units, fingerprint=fingerprint(lines) if lines == [NO_PULLS] and not marks else stored.fingerprint)
+    write_state(path, settled)
+    return settled
+
+
+def tick(job: str, lines: list[str], now: float, news: str | None = None, summaries: bool = False, stuck: dict[str, str] | None = None, landed: tuple[str, ...] = ()) -> Wake | None:
     path = state_path(job)
     stored = read_state(path)
+    if landed and stored is not None:
+        stored = forgotten(path, stored, landed, lines)
     change = changes_since(stored, lines)
     reason = wake_reason(job, stored, lines, now, news, change)
     seen = stored.stuck if stored else ()

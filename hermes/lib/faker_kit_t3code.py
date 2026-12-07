@@ -1,28 +1,34 @@
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from faker_kit_attachments import Attachment
 from faker_kit_gh import Refused
-from faker_kit_guard.t3code import LAUNCH_TOOL, RECORD_KEEP_SECONDS, RECORD_VERSION, launches_dir, locked, message_digest, record_path, write_private
+from faker_kit_guard.t3code import LAUNCH_TOOL, LAUNCH_TTL_SECONDS, RECORD_KEEP_SECONDS, RECORD_VERSION, launches_dir, locked, message_digest, read_record, record_path, write_private
 from faker_kit_launch import DISPATCH_FILE, Dispatch, LaunchResult
 
 SECTION = ".agents/dispatch.json t3code"
-SETTINGS = ("project", "base_ref", "provider", "model", "max_in_flight")
+SETTINGS = ("project", "base_ref", "provider", "model")
+IGNORED_SETTINGS = ("max_in_flight",)
 PROJECT_ID = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._:-]{0,199}\Z")
 PROJECT_PATH = re.compile(r"\A/[^\x00-\x1f\x7f]{1,4095}\Z")
 REF = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._/-]{0,199}\Z")
 SLUG = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}\Z")
 UNIT_CHARS = re.compile(r"[^a-z0-9-]+")
 UNIT_MAX_CHARS = 64
-DEFAULT_MAX_IN_FLIGHT = 2
-MAX_IN_FLIGHT_LIMIT = 20
 ORIGIN_PREFIX = "origin/"
 DEFAULT_PROVIDER = "claudeAgent"
 DEFAULT_MODEL = "claude-sonnet-5-5"
-BACKEND = "t3code"
+MODEL_ALIASES = {DEFAULT_PROVIDER: {"sonnet": DEFAULT_MODEL, "opus": "claude-opus-5-5"}}
+READ_TOOL = "mcp__t3code__t3_thread_read"
+ATTACH_TOOL = "mcp__t3code__t3_thread_send_attachments"
+READ_BACK_BYTES = 1_000_000
+REPRINTED_NOTE = "this unit's T3 call was printed before and has not been made yet: this is the same call again, not a second launch; make it once"
+REPLACED_NOTE = "this unit had an earlier T3 call that was not made; it is replaced by this one, so make only this call"
 SEEDED_PROJECTS = {
     "titoniumlab/titox-mobile-sdk": "03f86665-683a-41b2-9982-f56069044a53",
 }
@@ -34,7 +40,6 @@ class T3Settings:
     base_ref: str
     provider: str | None
     model: str | None
-    max_in_flight: int
 
     @property
     def project_is_path(self) -> bool:
@@ -43,6 +48,21 @@ class T3Settings:
     @property
     def selection(self) -> tuple[str, str]:
         return (self.provider, self.model) if self.provider and self.model else (DEFAULT_PROVIDER, DEFAULT_MODEL)
+
+
+def requested_selection(settings: T3Settings, model: str | None, effort: str | None) -> tuple[tuple[str, str], list[str]]:
+    notes: list[str] = []
+    if effort is not None:
+        notes.append(f"--effort {effort} is not passed to T3 Code, whose effort option key is not verified; the thread uses its own default effort")
+    if model is None:
+        return settings.selection, notes
+    if model.startswith("claude-"):
+        return (DEFAULT_PROVIDER, model), notes
+    slug = MODEL_ALIASES[DEFAULT_PROVIDER].get(model)
+    if slug is None:
+        notes.append(f"--model {model} has no verified T3 slug, so the thread uses {'/'.join(settings.selection)}; pass the full model name from T3's model list to choose another")
+        return settings.selection, notes
+    return (DEFAULT_PROVIDER, slug), notes
 
 
 def text_setting(section: dict[str, object], key: str, shape: re.Pattern[str]) -> str | None:
@@ -56,8 +76,8 @@ def text_setting(section: dict[str, object], key: str, shape: re.Pattern[str]) -
 
 def parse_settings(section: object, default_branch: str) -> T3Settings:
     if not isinstance(section, dict):
-        raise Refused(f'{SECTION} is missing: set {{"project": "<T3 project id or absolute path on the Mac>"}} in .agents/dispatch.json to dispatch to T3 Code')
-    unknown = sorted(str(key) for key in section if key not in SETTINGS)
+        raise Refused("no T3 project settings: add the repository under t3code_projects in machine.yaml")
+    unknown = sorted(str(key) for key in section if key not in SETTINGS and key not in IGNORED_SETTINGS)
     if unknown:
         raise Refused(f"{SECTION} may hold only {', '.join(SETTINGS)}, not {', '.join(unknown)}")
     project = section.get("project")
@@ -67,20 +87,18 @@ def parse_settings(section: object, default_branch: str) -> T3Settings:
     model = text_setting(section, "model", SLUG)
     if (provider is None) != (model is None):
         raise Refused(f"{SECTION}.provider and {SECTION}.model go together")
-    limit = section.get("max_in_flight", DEFAULT_MAX_IN_FLIGHT)
-    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_IN_FLIGHT_LIMIT:
-        raise Refused(f"{SECTION}.max_in_flight must be a whole number from 1 to {MAX_IN_FLIGHT_LIMIT}")
     base = text_setting(section, "base_ref", REF) or f"{ORIGIN_PREFIX}{default_branch}"
-    return T3Settings(project, base, provider, model, limit)
+    return T3Settings(project, base, provider, model)
 
 
-def with_mapped_project(section: object, repo: str, machine_projects: Mapping[str, str]) -> object:
+def held_t3code(section: object, repo: str, machine_projects: Mapping[str, str]) -> tuple[object, str | None]:
+    held = {**SEEDED_PROJECTS, **machine_projects}.get(repo.lower())
+    if held is not None:
+        return {"project": held}, None
     if isinstance(section, dict) and "project" in section:
-        return section
-    project = {**SEEDED_PROJECTS, **machine_projects}.get(repo.lower())
-    if project is None:
-        raise Refused(f"no T3 project for {repo}: add it under t3code_projects in machine.yaml")
-    return {**section, "project": project} if isinstance(section, dict) else {"project": project}
+        return section, (f"no kit-held T3 project for {repo}, so launch reads the t3code object of {DISPATCH_FILE}; "
+                         "add the repository under t3code_projects in machine.yaml to stop reading the file")
+    raise Refused(f"no T3 project for {repo}: add it under t3code_projects in machine.yaml")
 
 
 def check_t3code_backend(dispatch: Dispatch, brief_name: str) -> None:
@@ -88,7 +106,7 @@ def check_t3code_backend(dispatch: Dispatch, brief_name: str) -> None:
         parse_settings(dispatch.t3code, dispatch.default_branch)
         unit_id(brief_name)
     except Refused as err:
-        raise Refused(f"launch is blocked: the t3code project does not resolve ({err}); fix the t3code settings in {DISPATCH_FILE}") from None
+        raise Refused(f"launch is blocked: the t3code project does not resolve ({err}); fix the T3 project of this repository") from None
 
 
 def unit_id(brief_name: str) -> str:
@@ -99,11 +117,63 @@ def unit_id(brief_name: str) -> str:
     return unit
 
 
+def shown(value: object) -> str:
+    return value if isinstance(value, str) and SLUG.match(value) else "not a model name"
+
+
+def unused_launch(home: Path, bot: str, unit: str, now: float) -> bool:
+    for path in launches_dir(home, bot).glob("*.json"):
+        record = read_record(path)
+        created = record.get("created") if record else None
+        if (record and record.get("unit") == unit and record.get("used") is False and isinstance(created, (int, float)) and not isinstance(created, bool)
+                and 0 <= now - created < LAUNCH_TTL_SECONDS):
+            return True
+    return False
+
+
+def prepared_selection(home: Path, bot: str, unit: str) -> dict[str, object]:
+    newest: tuple[float, dict[str, object]] | None = None
+    for path in launches_dir(home, bot).glob("*.json"):
+        record = read_record(path)
+        created = record.get("created") if record else None
+        if record and record.get("unit") == unit and isinstance(created, (int, float)) and not isinstance(created, bool) and (newest is None or created > newest[0]):
+            newest = (float(created), record)
+    call = newest[1].get("call") if newest else None
+    selection = call.get("modelSelection") if isinstance(call, dict) else None
+    if not isinstance(selection, dict) or not isinstance(selection.get("model"), str):
+        raise Refused(f"no prepared T3 launch of unit {unit} for this bot: nothing to compare the thread with; run faker-kit launch --brief-file for this unit first")
+    return selection
+
+
+def verify_thread(home: Path, bot: str, unit: str, raw: bytes) -> dict[str, object]:
+    selection = prepared_selection(home, bot, unit)
+    try:
+        thread = json.loads(raw[:READ_BACK_BYTES])
+    except ValueError:
+        raise Refused(f"the input is not the JSON that {READ_TOOL} returned: pipe that result to faker-kit session verify {unit}") from None
+    if isinstance(thread, dict) and isinstance(thread.get("thread"), dict):
+        thread = thread["thread"]
+    if not isinstance(thread, dict) or not isinstance(thread.get("model"), str):
+        raise Refused(f"the thread read shows no model, so nothing proves which model runs it: treat unit {unit} as failed and tell the owner")
+    wanted = f"{selection.get('instanceId')}/{selection['model']}"
+    executed = thread.get("executedModel")
+    reported = (("model", thread["model"], selection["model"]), ("providerInstanceId", thread.get("providerInstanceId"), selection.get("instanceId")),
+                ("executedModel", executed, selection["model"]))
+    differs = [name for name, found, expected in reported if found is not None and found != expected]
+    report: dict[str, object] = {"unit": unit, "requested": wanted, "model": shown(thread["model"]), "executedModel": shown(executed) if executed is not None else None}
+    if differs:
+        raise Refused(f"unit {unit} FAILED: the thread does not run the requested {wanted} ({', '.join(differs)} differ; model {report['model']}, executedModel {report['executedModel']}); "
+                      "tell the owner now and interrupt the thread with t3_thread_interrupt, never leave it running as if it were right")
+    if executed is None:
+        return {**report, "status": "pending", "note": "executedModel is not reported yet: read the thread again after its first turn"}
+    return {**report, "status": "verified"}
+
+
 class T3CodeLauncher:
     def __init__(self, settings: T3Settings, home: Path, bot: str, unit: str, now: Callable[[], float]) -> None:
         self.settings, self.home, self.bot, self.unit, self.now = settings, home, bot, unit, now
 
-    def prepared_args(self) -> dict[str, object]:
+    def prepared_args(self, selection: tuple[str, str]) -> dict[str, object]:
         base = self.settings.base_ref
         strategy: dict[str, object] = {"type": "worktree", "baseRef": base}
         if base.startswith(ORIGIN_PREFIX):
@@ -111,11 +181,11 @@ class T3CodeLauncher:
         args: dict[str, object] = {"title": f"Unit: {self.unit}", "workspaceStrategy": strategy}
         if not self.settings.project_is_path:
             args["projectId"] = self.settings.project
-        provider, model = self.settings.selection
+        provider, model = selection
         args["modelSelection"] = {"instanceId": provider, "model": model}
         return args
 
-    def record(self, repo: str, digest: str, prepared: dict[str, object]) -> None:
+    def record(self, repo: str, digest: str, prepared: dict[str, object]) -> str | None:
         now = self.now()
         directory = launches_dir(self.home, self.bot)
         try:
@@ -124,12 +194,33 @@ class T3CodeLauncher:
             directory.chmod(0o700)
             with locked(directory):
                 self.prune(directory, now)
+                kept, dropped = self.drop_unused(directory, now, record_path(self.home, self.bot, digest), prepared)
+                if kept:
+                    return REPRINTED_NOTE
                 write_private(record_path(self.home, self.bot, digest), {
                     "version": RECORD_VERSION, "prompt_sha256": digest, "bot": self.bot, "repo": repo, "unit": self.unit, "created": now,
                     "used": False, "project_is_path": self.settings.project_is_path, "call": prepared,
                 })
+                return REPLACED_NOTE if dropped else None
         except OSError as err:
             raise Refused(f"could not record the prepared launch ({err.__class__.__name__}); nothing starts") from None
+
+    def drop_unused(self, directory: Path, now: float, keep: Path, prepared: dict[str, object]) -> tuple[bool, int]:
+        kept, dropped = False, 0
+        for entry in directory.glob("*.json"):
+            record = read_record(entry)
+            created = record.get("created") if record else None
+            if not record or record.get("unit") != self.unit or not isinstance(created, (int, float)) or isinstance(created, bool) or not 0 <= now - created < LAUNCH_TTL_SECONDS:
+                continue
+            if record.get("used") is not False:
+                raise Refused(f"unit {self.unit} already used its prepared T3 launch {int(now - created)}s ago, so no second call was printed; "
+                              f"read the thread with faker-kit session summary {self.unit}, or run the launch again once {LAUNCH_TTL_SECONDS // 60} minutes have passed")
+            if entry == keep and record.get("call") == prepared:
+                kept = True
+            else:
+                entry.unlink()
+                dropped += 1
+        return kept, dropped
 
     @staticmethod
     def prune(directory: Path, now: float) -> None:
@@ -140,18 +231,34 @@ class T3CodeLauncher:
             except OSError:
                 continue
 
-    def start(self, repo: str, prompt: str, _workdir: Path, model: str | None, effort: str | None, /) -> LaunchResult:
-        prepared = self.prepared_args()
-        self.record(repo, message_digest(prompt), prepared)
-        fields: dict[str, object] = {"unit": self.unit, "call": {"tool": LAUNCH_TOOL, "args": {**prepared, "message": prompt}}, "max_in_flight": self.settings.max_in_flight}
+    def start(self, repo: str, prompt: str, _workdir: Path, model: str | None, effort: str | None, /, attachments: tuple[Attachment, ...] = ()) -> LaunchResult:
+        selection, notes = requested_selection(self.settings, model, effort)
+        prepared = self.prepared_args(selection)
+        again = self.record(repo, message_digest(prompt), prepared)
+        notes = [*notes, *([again] if again else [])]
+        fields: dict[str, object] = {"unit": self.unit, "call": {"tool": LAUNCH_TOOL, "args": {**prepared, "message": prompt}}}
         if self.settings.project_is_path:
             fields["resolve_project"] = {
                 "tool": "mcp__t3code__t3_project_list", "workspaceRoot": self.settings.project,
                 "then": "add the id of the project with that workspaceRoot to call.args as projectId",
             }
-        chosen = "/".join(self.settings.selection)
-        fields["model" if self.settings.provider else "model_defaulted"] = chosen
-        given = {name: value for name, value in (("model", model), ("effort", effort)) if value is not None}
-        if given:
-            fields["flags_not_applied"] = given
+        if attachments:
+            fields["attach_images"] = {
+                "after": "the launch call returns its threadId", "tool": ATTACH_TOOL, "args": {"threadId": "<threadId from the launch reply>", "paths": [str(item.path) for item in attachments]},
+                "then": "make this call right after the thread launch call, before anything else, so the thread has the owner's reference images",
+            }
+        chosen = "/".join(selection)
+        if notes:
+            fields["notice"] = "; ".join(notes)
+        if model is not None and (model.startswith("claude-") or model in MODEL_ALIASES[DEFAULT_PROVIDER]):
+            fields["model"] = chosen
+            if self.settings.provider and self.settings.selection != selection:
+                fields["model_overrides_dispatch"] = "/".join(self.settings.selection)
+        else:
+            fields["model" if self.settings.provider else "model_defaulted"] = chosen
+        fields["read_back"] = {
+            "after": "the thread starts", "read": READ_TOOL, "then": f"pipe the result to: faker-kit session verify {self.unit}",
+            "expect": chosen, "on_difference": "report the unit failed to the owner and interrupt the thread",
+        }
+        fields["record_thread"] = f"after the call, record the reply's threadId: faker-kit loop thread {self.unit} --state running --thread <threadId>"
         return LaunchResult(fields)

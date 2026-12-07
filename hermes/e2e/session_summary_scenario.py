@@ -88,19 +88,19 @@ def session_scenario(run: Run) -> None:
              and "[redacted]" in shown and len(shown) < 2400,
              shown[-260:].replace("\n", " "))
     body = card("csv-export")
-    run.step("session summary: the first run edits the unit's card text once, in a section that says it is a claim and holds the head and the time read",
-             first["card"]["action"] == "edited" and board.mutations() == mutations + 1 and TITLE in body and f"at head {head('1')}" in body and "Read at " in body
+    run.step("session summary: the first run edits the unit's card text once, in a section that says it is a claim and holds the head and the time read, and makes the two item cards",
+             first["card"]["action"] == "edited" and board.mutations() == mutations + 3 and TITLE in body and f"at head {head('1')}" in body and "Read at " in body
              and "Done: added the csv export button." in body
              and TOKEN not in body and "Key: faker-kit:shop:csv-export" in body and body.count(TITLE) == 1, body[-300:].replace("\n", " "))
     again = json_of(project("session", "summary", "csv-export"))
-    run.step("session summary: the same summary at the same head a second time edits nothing", again["card"]["action"] == "unchanged" and board.mutations() == mutations + 1
+    run.step("session summary: the same summary at the same head a second time edits nothing", again["card"]["action"] == "unchanged" and board.mutations() == mutations + 3
     and card("csv-export") == body, json.dumps(again["card"]))
     run.update_gh(lambda state: next(p for p in state["pulls"] if p["number"] == 12).update(head=head("5")))
     comments(12, (author, COMMENT), (author, "Closing summary:\nDone: the pdf export too.\nSkipped: none.\nOpen questions: none.\nBlockers: none."))
     moved = json_of(project("session", "summary", "12"))
     newer = card("csv-export")
     run.step("session summary: a new head with a new comment edits the card once and replaces the section, so one section holds the new head",
-             moved["card"]["action"] == "edited" and moved["head"] == head("5") and board.mutations() == mutations + 2 and newer.count(TITLE) == 1 and f"at head {head('5')}" in newer
+             moved["card"]["action"] == "edited" and moved["head"] == head("5") and board.mutations() == mutations + 4 and newer.count(TITLE) == 1 and f"at head {head('5')}" in newer
              and f"at head {head('1')}" not in newer and "the pdf export too" in newer, newer[-260:].replace("\n", " "))
 
     refreshed = project("loop", "unit", "csv-export", "--title", "Visitors see the fixture change")
@@ -150,6 +150,21 @@ def session_scenario(run: Run) -> None:
     run.step("session summary: no run above changed GitHub or ran claude, other than the one steer",
              len(writes(run)) == written and claude_calls(run) == steered_before + 1, "\n".join(writes(run))[:200])
 
+    for unit in ("archived-unit", "text-unit", "broken-unit"):
+        assert project("loop", "unit", unit, "--title", "Visitors see the fixture change")[0] == 0
+    format_before = claude_calls(run)
+    text_steer = json_of(project("session", "steer", "text-unit", "--session", "session_01E2Etext"))
+    archived = project("session", "steer", "archived-unit", "--session", "session_01E2Earchived")
+    broken = project("session", "steer", "broken-unit", "--session", "session_01E2Efail")
+    sent_now = [json.loads(line) for line in run.claude_log.read_text().splitlines()[format_before:]]
+    run.step("session steer: claude is asked for JSON (--output-format json), so a refusal names its reason and the card is only marked when the message was delivered",
+             sent_now and all(call["format"] == "json" for call in sent_now) and text_steer["steered"] is True and "session_01E2Etext" in card("text-unit"),
+             json.dumps(sent_now)[:300])
+    run.step("session steer: a claude that answers `Sent to cloud session.` as text with exit 0 counts as delivered once, and a session that never answers is refused with the card unchanged",
+             "Session steer:" in card("text-unit") and broken[0] == 1 and "exit 1" in broken[2] and "Session steer:" not in card("broken-unit"), broken[2].strip())
+    run.step("session steer: an archived session is refused with the reason claude gave (archived) and the card is unchanged",
+             archived[0] == 1 and "archived and cannot accept new messages" in archived[2] and "Session steer:" not in card("archived-unit"), archived[2].strip())
+
     def sessions(unit: str) -> list[str]:
         return next(row for row in json_of(project("loop", "show"))["units"] if row["unit"] == unit)["sessions"]
 
@@ -165,7 +180,7 @@ def session_scenario(run: Run) -> None:
     mutated = board.mutations()
     again = project("launch", "--brief-file", str(run.brief("lonely-unit.md", brief_text)))
     run.step("launch: a second launch of a unit whose card is running refuses, starts no session, and adds no Session line",
-             again[0] != 0 and "already running" in again[2] and sessions("lonely-unit") == [seen] and board.mutations() == mutated and claude_calls(run) == started + 1,
+             again[0] != 0 and "already has a session" in again[2] and seen in again[2] and sessions("lonely-unit") == [seen] and board.mutations() == mutated and claude_calls(run) == started + 1,
              again[2].strip() or json.dumps(sessions("lonely-unit")))
     cards = len(board.by_key())
     nameless = project("launch", "--brief-file", str(run.brief("no-card-unit.md", brief_text)))

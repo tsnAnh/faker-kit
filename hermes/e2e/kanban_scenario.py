@@ -10,9 +10,40 @@ if TYPE_CHECKING:
     from run_dispatch_e2e import Run
 
 FAKE_KANBAN = r'''
+def kanban_batch():
+    import io, contextlib
+    global args
+    if os.environ.get("E2E_HERMES_NO_BATCH"):
+        print("hermes kanban: error: argument kanban_action: invalid choice: 'batch'", file=sys.stderr)
+        sys.exit(2)
+    requests, replies = sys.stdin, sys.stdout
+    board = args[args.index("--board") + 1] if "--board" in args else "default"
+    for line in requests:
+        request = json.loads(line)
+        args = ["kanban", "--board", board, *request["args"]]
+        with (root / "hermes-calls.log").open("a") as log:
+            log.write(json.dumps((["-p", profile] if profile != "default" else []) + args) + "\n")
+        out, err, code = io.StringIO(), io.StringIO(), 0
+        sys.stdin = io.StringIO(request["stdin"] or "")
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                kanban_main()
+        except SystemExit as stop:
+            code = stop.code or 0
+        finally:
+            sys.stdin = requests
+        if os.environ.get("E2E_BATCH_DROP_WRITE") and request["args"][0] in ("create", "link", "edit", "claim", "heartbeat", "reclaim", "evidence", "complete", "archive",
+                                                                            "block", "schedule", "unblock"):
+            os._exit(0)
+        replies.write(json.dumps({"code": code, "stdout": out.getvalue(), "stderr": err.getvalue()}) + "\n")
+        replies.flush()
+
+
 def kanban_main():
-    import os, re, sys
+    import fcntl, os, re, sys
     state_path = root / "kanban-state.json"
+    exclusive = open(root / "kanban-state.lock", "w")
+    fcntl.flock(exclusive, fcntl.LOCK_EX)
     st = json.loads(state_path.read_text())
     rest = args[1:]
     if rest[:1] == ["--board"]:
@@ -61,7 +92,9 @@ def kanban_main():
     clock = float(os.environ.get("E2E_CLOCK", "1"))
     for run in st["runs"]:
         expires = run.get("claim_expires")
-        if run["ended_at"] is None and isinstance(expires, (int, float)) and expires < clock:
+        silent = st.get("no_heartbeat_after")
+        quiet = bool(silent) and clock - max(run.get("last_heartbeat_at") or 0, run["started_at"]) >= silent
+        if run["ended_at"] is None and ((isinstance(expires, (int, float)) and expires < clock) or quiet):
             stale = next((t for t in st["tasks"] if t["id"] == run["task_id"]), None)
             run["ended_at"], run["status"] = clock, "reclaimed"
             if stale is not None and stale["status"] == "running":
@@ -88,6 +121,8 @@ def kanban_main():
         found = task(rest[0])
         if found is None:
             die("no such task")
+        if found["id"] in st.get("show_fail", []):
+            die("database is locked")
         print(json.dumps({"task": view(found), "parents": parents_of(found["id"]), "children": [c for p, c in st["links"] if p == found["id"]], "comments": [],
                           "events": [e for e in st.get("events", []) if e["task_id"] == found["id"]],
                           "runs": [r for r in st["runs"] if r["task_id"] == found["id"]], "latest_summary": None}))
@@ -156,9 +191,8 @@ def kanban_main():
         live = next((r for r in st["runs"] if r["id"] == int(found["--run-id"]) and r["task_id"] == positional[0] and r["ended_at"] is None), None)
         if live is None:
             die("cannot heartbeat: no live run")
-        if "--ttl" in found:
-            die("heartbeat: unknown option --ttl", 2)
-        live["last_heartbeat_at"], live["claim_expires"] = clock, clock + int(os.environ.get("HERMES_KANBAN_CLAIM_TTL_SECONDS", "900"))
+        window = int(found.get("--ttl") or os.environ.get("HERMES_KANBAN_CLAIM_TTL_SECONDS", "900"))
+        live["last_heartbeat_at"], live["claim_expires"] = clock, clock + window
         st.setdefault("heartbeats", []).append({"task": positional[0], "run_id": live["id"], "at": clock, "note": found.get("--note")})
     elif verb == "reclaim":
         found = task(rest[0])
@@ -205,6 +239,10 @@ def kanban_main():
         if found["--kind"] not in accepted[contract]:
             die(f"evidence refused (mismatch): {found['--kind']} evidence does not belong to a {contract} contract; use one of {', '.join(accepted[contract])}")
         sent = json.loads(found["--json"])
+        pull_url = str(sent.get("pr_url") or "")
+        wanted = json.loads(task(positional[0])["outcome_contract"]).get("repo")
+        if st.get("repo_strict") and pull_url and wanted and not pull_url.lower().startswith(f"https://github.com/{wanted}/pull/".lower()):
+            die(f"evidence refused (mismatch): the pull request {pull_url} is not in {wanted}, the repository the contract requires")
         exact = {"artifact_built": ("name", "sha256"), "app_installed": ("app_id", "artifact_sha256", "host", "readback_sha256")}.get(found["--kind"])
         if exact is not None:
             absent, extra = [f for f in exact if f not in sent], sorted(set(sent) - set(exact))
@@ -228,7 +266,7 @@ def kanban_main():
         if json.loads(card["outcome_contract"])["kind"] == "merged_pr" and not {"pr_published", "pr_merged"} <= set(kinds):
             die("cannot complete: the outcome contract needs verified pull request evidence")
         refuse = st.get("complete_refuse")
-        published = json.loads(found["--metadata"])["published_pr"]
+        published = json.loads(found["--metadata"]).get("published_pr", "")
         if not refuse or not (refuse.startswith("text-") or refuse == "bare"):
             st.setdefault("events", []).append({"task_id": card["id"], "kind": "pr_acceptance", "run_id": run_id, "created_at": 1,
                                                 "payload": {"ok": not refuse, "classification": refuse or "success",
@@ -336,6 +374,10 @@ class Board:
     def body(self, key: str) -> str:
         return str(self.by_key()[key]["body"])
 
+    def batch_starts(self) -> int:
+        log = self.run.hermes / "hermes-batch-starts.log"
+        return len(log.read_text().splitlines()) if log.exists() else 0
+
     def mutating(self) -> list[str]:
         return [verb[0] for verb in self.verbs() if verb[0] in ("create", "link", "edit", "claim", "reclaim", "evidence", "complete", "archive", "block", "schedule", "unblock")]
 
@@ -435,7 +477,9 @@ def kanban_scenario(run: Run, loop_store: type, loop_error: type[Exception]) -> 
              json.dumps({k: shown.get(k) for k in ("parts_open", "cards_to_create", "unmapped")}))
     both = chief("loop", "migrate")
     neither = chief("loop", "migrate", "--dry-run", "--apply")
-    run.step("kanban: migrate needs exactly one of --dry-run or --apply", both[0] == 1 and neither[0] == 1 and "exactly one" in both[2] and "exactly one" in neither[2], both[2].strip())
+    run.step("kanban: migrate with neither flag runs --dry-run and says so, and with both flags still refuses",
+             both[0] == 0 and "ran --dry-run, which changes nothing" in str(json_of(both).get("notice")) and board.mutations() == 0 and not marker.exists()
+             and neither[0] == 1 and "exactly one" in neither[2], both[2].strip() or str(json_of(both).get("notice")))
     pdry = json_of(project("loop", "migrate", "--dry-run"))
     run.step("kanban: a project bot's dry run counts open and closed units, the unit that serves a part, and unmapped rows, and writes nothing",
              pdry.get("units_open") == 2 and pdry["units_closed"] == 2 and pdry["cards_to_create"] == 2 and pdry["links_to_make"] == 1
@@ -593,6 +637,12 @@ def kanban_scenario(run: Run, loop_store: type, loop_error: type[Exception]) -> 
              flat <= ALLOWED_VERBS and not tokens & forbidden and ("boards", "create") not in verbs, ",".join(sorted(flat)))
     claims = [profile for profile, rest in board.calls() if "claim" in rest[:3]]
     run.step("kanban: a claim is made only by the card's own assignee, to record evidence", claims and set(claims) == {CHIEF}, json.dumps(claims))
+    heir = json_of(project("loop", "unit", "parser-fix-2", "--title", "Visitors see the fixture again"))
+    late = json_of(project("loop", "unit", "late-part", "--title", "Visitors see it late"))
+    joined = json_of(project("loop", "unit", "late-part", "--part", "3"))
+    parts = {row["unit"]: row["part"] for row in json_of(project("loop", "show"))["units"]}
+    run.step("kanban: a replacement unit serves the part of the unit it replaces with no --part, and --part on a unit that has none is kept on its card",
+             heir["part"] == 3 and heir["linked"] is True and late["part"] is None and joined["linked"] is True and (parts["parser-fix-2"], parts["late-part"]) == (3, 3), json.dumps(parts))
 
 
 def head_of(n: int) -> str:
@@ -1031,14 +1081,15 @@ def stage_deadlock_scenario(run: Run, board: Board, chief: Callable[..., tuple[i
     folded = project("loop", "close", "bump-lint", "--as", "folded", "--reason", "merged, but its check run never finishes; the change shipped")
     after = board.by_key()[card_key("bump-lint")]
     state = board.state()
-    run.step("folded close: a unit whose pull request merged and whose check can never finish closes with loop close --as folded: the live claim is released, the card is archived, "
-             "its header says abandoned with the reason, and nothing is completed",
-             before["status"] == "running" and live_before and folded[0] == 0 and json_of(folded)["closed"] is True and after["status"] == "archived" and board.open_claims(card_key("bump-lint")) == []
-             and "State: abandoned" in lines(after) and "History: closed folded: merged, but its check run never finishes; the change shipped" in lines(after)
-             and all(c["task"] != after["id"] for c in state["completions"]), folded[1][:300] or folded[2].strip())
+    run.step("folded close: loop close of a unit whose pull request merged, in any kind, settles the card as merged and answers that it is already merged and must not be relaunched: the live "
+             "claim is released, the card is done and never archived as abandoned",
+             before["status"] == "running" and live_before and folded[0] == 0 and json_of(folded)["closed"] is False and json_of(folded)["settled"] is True
+             and json_of(folded)["answer"] == "bump-lint is already merged as #71; the card is settled, do not relaunch it" and after["status"] == "done"
+             and board.open_claims(card_key("bump-lint")) == [] and "State: abandoned" not in lines(after) and "State: merged" in lines(after)
+             and any(c["task"] == after["id"] for c in state["completions"]), folded[1][:300] or folded[2].strip())
     again = json_of(project("loop", "reconcile"))
-    run.step("folded close: a later reconcile leaves the folded card alone",
-             after["id"] not in json.dumps(again["entries"]) and board.by_key()[card_key("bump-lint")]["status"] == "archived", json.dumps(again["entries"])[:200])
+    run.step("folded close: a later reconcile leaves the settled card alone",
+             after["id"] not in json.dumps(again["entries"]) and board.by_key()[card_key("bump-lint")]["status"] == "done", json.dumps(again["entries"])[:200])
 
 
 def events_scenario(run: Run, board: Board, project: Callable[..., tuple[int, str, str]], add_pr: Callable[..., None], card_key: Callable[[str], str]) -> None:

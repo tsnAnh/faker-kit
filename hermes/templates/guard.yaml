@@ -11,34 +11,52 @@ version: 2
 # Keep it at or above max_in_flight_per_project times the number of projects, or it is the number that binds.
 max_in_flight_total: 500
 
-# Unit cards each project bot may run at once. This machine value replaces every repository's
-# max_in_flight in .agents/dispatch.json, higher or lower. Leave the line out and each repository's
-# own max_in_flight applies, then 50 for a repository that sets none.
+# Unit cards each project bot may run at once. Only the kit's numbers count: a max_in_flight in a
+# repository's .agents/dispatch.json is ignored (launch prints a notice when a file still carries one).
+# Leave the line out and the default of 50 applies.
 max_in_flight_per_project: 50
+
+# T3 Code threads the Mac may run at once, across every project, counted apart from the cloud units
+# above. Leave the line out and the default of 4 applies.
+max_in_flight_t3code: 4
 
 # T3 Code project ids for `faker-kit launch --backend t3code`, by repository (OWNER/REPO). The kit ships
 # a few; a line here wins. `faker-kit install --config` writes this from the machine file's guard section.
 # t3code_projects:
 #   OWNER/REPO: <T3 project id>
 
+# Incident settings for `faker-kit incidents`, by repository (OWNER/REPO): main_checks, health, sources,
+# andon_on_red. They live here, never in the repository, and win over an `incidents` section in the
+# repository's own .agents/dispatch.json, which is read only when this names no entry for the repository.
+# `faker-kit install --config` writes this from the machine file's guard section.
+# incident_settings:
+#   OWNER/REPO: {main_checks: true, health: [{name: api, url: "https://api.example.com/health"}], andon_on_red: false}
+
+# Platform checks for `faker-kit merge`, by repository (OWNER/REPO): a pull request that changes a path
+# matching `paths` merges only when the GitHub Actions check run named `context` is green on its head (a check
+# run of another app or a commit status of that name does not count), and is blocked, naming
+# the check, when no Actions job reports it. `faker-kit install --config` writes this from the machine file's guard section.
+# platform_checks:
+#   OWNER/REPO: [{paths: ["apps/ios/**"], context: "ios-test"}]
+
 # GitHub logins that count as the owner: the account the coding agent posts as (for Claude Code
-# on the web, usually the owner). A repository's setup brief writes them into its trusted_dispatchers.
+# on the web, usually the owner).
 trusted_authors:
   - OWNER-LOGIN
 
 # Whether the guard and Hermes ask the owner in Desktop before the bootstrap bot changes this
 # machine or GitHub.
 # false stops every question. Deny rules and the wrapping of untrusted output still apply, and the
-# hard blocks never lift (secret reads, repository deletion, pushes to main, force-pushes, raw
-# gh pr merge, wiping / or home, edits to ~/.hermes/bin and the guard's own files; a command over
-# 200,000 characters, more than 16 wrapper programs, or shell scripts nested more than 3 deep are
-# blocked, and code pushes only a literal feature branch), but a prompt
+# hard blocks never lift (reading secret stores: .env files, auth and key or token files in the
+# Hermes home, ~/.ssh, the gh token, the keychain; writing commit statuses, check runs, and reviews
+# through the GitHub API; a command over 200,000 characters, more than 16 wrapper programs, or shell
+# scripts nested more than 3 deep are blocked), but a prompt
 # injection in a web page can then make a bot act without you seeing it first.
 # Hermes has no approvals key for it: current Hermes never prompts for a command, so this only
 # changes the guard's own questions.
 ask_owner: true
 
-# Hosts an incident alert source in a repository's .agents/dispatch.json may send its token to, besides
+# Hosts an incident alert source in incident_settings (or a repository's .agents/dispatch.json) may send its token to, besides
 # the defaults (sentry.io, api.pagerduty.com, and Datadog's own API hosts). Grafana and self-hosted
 # Sentry need their host listed here. Only the owner edits this file; a merged dispatch.json change
 # cannot add a host. Bare host names, no scheme or path.
@@ -70,9 +88,9 @@ untrusted_readers:
   - tool: terminal
     command: "gh issue view*"
 
-# More tool calls to block for every bot, beyond the guard's own: secrets, raw gh pr merge, repository
-# deletion, pushes to main, force-pushes, and wiping / or home. A plain string is a glob over each simple
-# command in a terminal call. {tool, command} matches other tools.
+# More tool calls to block for every bot, beyond the guard's own (secret stores and the merge gate's
+# evidence writes). A plain string is a glob over each simple command in a terminal call. {tool, command}
+# matches other tools.
 deny: []
 
 # Tools that never change anything. The bootstrap bot asks the owner to approve every tool not

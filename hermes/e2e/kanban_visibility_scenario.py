@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
@@ -29,6 +30,8 @@ def unit_body(unit: str, part: int | None = None) -> str:
              *([f"Part: {part}"] if part else []), "Added: 1.0", "Updated: 1.0"]
     return "\n".join([f"Unit {unit}", "", FOOTER, *lines])
 
+LIVENESS = ("no_push", "silent_session", "replace", "finished_no_output")
+
 
 def visibility_scenario(run: Run) -> None:
     bots = run.team / "bots.yaml"
@@ -54,7 +57,10 @@ def visibility_scenario(run: Run) -> None:
         return [f for f in found if kind is None or f["class"] == kind]
 
     def lines_for(result: tuple[int, str, str], ident: str) -> list[str]:
-        return [f["line"] for f in findings(result) if ident in f["line"]]
+        return [f["line"] for f in findings(result) if ident in f["line"] and f["class"] not in LIVENESS]
+
+    def code_of(result: tuple[int, str, str]) -> int:
+        return 4 if any(f["needs_action"] and f["class"] not in LIVENESS for f in findings(result)) else 0
 
     def change(edit: Callable[[dict], object]) -> None:
         data = board.state()
@@ -72,6 +78,7 @@ def visibility_scenario(run: Run) -> None:
     mockup_key = f"faker-kit:{PROJECT}:kanban-visual-mockup"
     mockup = board.add_card(mockup_key, "kanban-visual-mockup", unit_body("kanban-visual-mockup"))
     run.update_gh(lambda st: st["pulls"].append({**run.pull(153, head_of(153)), "draft": True, "body": "Unit: kanban-visual-mockup\n\nmockup"}))
+    run.update_gh(lambda st: st.setdefault("commit_dates", {}).update({head_of(153): time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(run.clock))}))
     case1 = project("loop", "check")
     named = lines_for(case1, mockup)
     run.step("visibility case 1: a ready unit card with no run while its draft PR #153 is open is named by loop check (card, unit, what it saw, fix) and the check exits 4",
@@ -93,22 +100,23 @@ def visibility_scenario(run: Run) -> None:
     out = json_of(launched)
     shown = out.get("card", {})
     session = str(out.get("session"))
-    run.step("visibility case 1 and 4: after loop unit the launch claims the card itself: running, one run with ttl 28800 and the session id as --session, and the run id on the card",
+    run.step("visibility case 1 and 4: after loop unit the launch claims the card before the session starts: running, ttl 28800, the launch label as --session, and the run id and session on the card",
              launched[0] == 0 and shown.get("claim") == "claimed" and card(key)["status"] == "running" and len(live_runs(key)) == 1
-             and live_runs(key)[0]["ttl"] == TTL and live_runs(key)[0]["session"] == session and f"Run: {shown.get('run_id')} session {session}" in board.body(key), json.dumps(shown))
+             and live_runs(key)[0]["ttl"] == TTL and live_runs(key)[0]["session"].startswith("claude launch ")
+             and f"Run: {shown.get('run_id')} session {session}" in board.body(key), json.dumps(shown))
     twice = project("launch", "--brief-file", str(late))
     run.step("visibility case 1: a second launch of a running unit refuses and starts no second session",
-             twice[0] != 0 and "already running" in twice[2] and len(live_runs(key)) == 1, twice[2].strip())
+             twice[0] != 0 and "already has a session" in twice[2] and session in twice[2] and len(live_runs(key)) == 1, twice[2].strip())
 
     run.clock += 7 * HOUR
     swept = project("loop", "check")
     run.step("visibility lifecycle: with an hour left the sweep in loop check heartbeats the live unit's claim back to 8 hours (heartbeat has no --ttl; the kit sets the TTL env), quietly",
-             swept[0] == 0 and lines_for(swept, card(key)["id"]) == [] and live_runs(key)[0]["claim_expires"] == run.clock + TTL
+             code_of(swept) == 0 and lines_for(swept, card(key)["id"]) == [] and live_runs(key)[0]["claim_expires"] == run.clock + TTL
              and [r["id"] for r in live_runs(key)] == [shown.get("run_id")], json.dumps(live_runs(key)))
     run.clock += TTL - 15 * 60
     late_sweep = project("loop", "check")
     run.step("visibility lifecycle: a claim within 30 minutes of expiry is listed with the extension the sweep made, and does not count as needing action",
-             late_sweep[0] == 0 and any("was 15m from expiry; extended to 480m" in line for line in lines_for(late_sweep, card(key)["id"])), json.dumps(lines_for(late_sweep, card(key)["id"])))
+             code_of(late_sweep) == 0 and any("was 15m from expiry; extended to 480m" in line for line in lines_for(late_sweep, card(key)["id"])), json.dumps(lines_for(late_sweep, card(key)["id"])))
     run.clock += TTL + 60
     stale = project("loop", "check")
     run.step("visibility lifecycle: a claim no pass kept alive goes stale in Kanban; loop check names the card as live with no run and exits 4, never silently",
@@ -121,7 +129,7 @@ def visibility_scenario(run: Run) -> None:
     run.step("visibility lifecycle: closing a unit releases its live claim with reclaim --reason before the card is archived",
              closed[0] == 0 and live_runs(key) == [] and card(key)["status"] == "archived", closed[1].strip())
 
-    pending = board.add_card(f"faker-kit:{PROJECT}:merged-pending", "merged-pending", unit_body("merged-pending"))
+    pending = board.add_card(f"faker-kit:{PROJECT}:merged-pending", "merged-pending", unit_body("merged-pending") + "\nPRs: 7")
 
     def stuck(data: dict) -> None:
         for ident in STALE_BLOCKED:
@@ -162,17 +170,20 @@ def visibility_scenario(run: Run) -> None:
     plan = json_of(chief("loop", "align", "--dry-run"))
     run.step("visibility case 2: the align dry run lists the Work text each part card would show and writes nothing",
              plan.get("dry_run") is True and plan.get("count", 0) >= 30 and board.mutations() == mutations
-             and {"card": ready_parts[0], "part": "faker-kit:chief:100", "work": f"in progress: unit work-0 running (card {running_units[0]})"} in plan["changes"], f"{plan.get('count')} planned")
+             and {"card": ready_parts[0], "part": "faker-kit:chief:100", "work": "In progress: work-0"} in plan["changes"], f"{plan.get('count')} planned")
+    bare = chief("loop", "align")
+    run.step("visibility case 2: align with neither flag runs --dry-run, says so and writes nothing",
+             bare[0] == 0 and "ran --dry-run, which changes nothing" in str(json_of(bare).get("notice")) and board.mutations() == mutations, bare[2].strip() or str(json_of(bare).get("notice")))
     applied = json_of(chief("loop", "align", "--apply"))
     again = json_of(chief("loop", "align", "--apply"))
     run.step("visibility case 2: align --apply writes the Status text on each part card, and a second apply changes nothing",
-             applied.get("count") == plan.get("count") and again.get("count") == 0 and f"in progress: unit work-0 running (card {running_units[0]})" in board.body("faker-kit:chief:100")
-             and "Work: every unit done" in board.body("faker-kit:chief:300"), json.dumps(again))
+             applied.get("count") == plan.get("count") and again.get("count") == 0 and "Work: In progress: work-0" in board.body("faker-kit:chief:100")
+             and "Work: Done: shipped" in board.body("faker-kit:chief:300"), json.dumps(again))
     added = json_of(chief("handoff", "--project", PROJECT, "--part", "Ship the new flow", "--title", "Ship the new flow", "--decisions", "owner said so"))
     part_key = f"faker-kit:chief:{added.get('id')}"
     moved = chief("loop", "set", str(added.get("id")), "--state", "in-progress")
     run.step("visibility case 2: loop set --state in-progress on a new part writes its Status text in the same call and leaves the Kanban status to Pal",
-             moved[0] == 0 and "State: in-progress" in board.body(part_key) and "Work: no unit card yet" in board.body(part_key) and card(part_key)["status"] == "ready", moved[1].strip())
+             moved[0] == 0 and "State: in-progress" in board.body(part_key) and "Work:" not in board.body(part_key) and card(part_key)["status"] == "ready", moved[1].strip())
 
     board.add_card("faker-kit:chief:163", "part 163", part_body(163, "in-progress", outcome="installed", prs="88"), assignee=CHIEF)
     run.update_gh(lambda st: st["pulls"].append(run.pull(88, head_of(88))))

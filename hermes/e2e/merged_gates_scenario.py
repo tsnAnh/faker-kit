@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
@@ -117,7 +116,7 @@ def merged_gates_scenario(run: Run, open_gates: Callable[[Run, int, str], None])
     unit_card("finished", 111)
     board.set(done_before_claim=[card("finished")["id"]], merged_bound=[card("finished")["id"]])
     settled, mark = reconcile()
-    after_done, calls_done = board.mutations(), len(board.calls())
+    after_done, calls_done = board.mutations() - len(board.state().get("heartbeats", [])), len(board.calls())
     reconcile()
     run.step("merged gates 1: Kanban answering the claim of a done card with a bound merged pull request with exit 0 and already_done true and a null run id is a success: the card ends State "
              "merged with the pull request number, it is listed as merged, not as completion_pending or refused, no run is opened, no evidence is written, "
@@ -127,7 +126,7 @@ def merged_gates_scenario(run: Run, open_gates: Callable[[Run, int, str], None])
              "finished" in settled.get("entries", {}).get("merged", []) and "State: merged" in lines(card("finished")) and "PRs: 111" in lines(card("finished"))
              and card("finished")["status"] == "done" and board.open_claims(key("finished")) == [] and "finished" not in pending_rows(settled)
              and settled.get("completion_pending", 0) == 0 and not [r for r in settled.get("entries", {}).get("refused", []) if r["id"] == "finished"]
-             and card("finished")["id"] not in project_refusals() and board.mutations() == after_done
+             and card("finished")["id"] not in project_refusals() and board.mutations() - len(board.state().get("heartbeats", [])) == after_done
              and card_runs("finished") == [] and card_evidence("finished") == [] and completed("finished") == []
              and ("claim",) in board.verbs()[len(board.verbs()) - (len(board.calls()) - mark):]
              and not [v for v in board.verbs()[calls_done:] if v[0] in WRITES and v != ("evidence", "list")], json.dumps(settled.get("entries"))[:240])
@@ -166,8 +165,7 @@ def merged_gates_scenario(run: Run, open_gates: Callable[[Run, int, str], None])
 
     owner("pickup", "on")
     guard = run.team / "guard.yaml"
-    guard.write_text(re.sub(r"^max_in_flight_per_project:.*\n", "", guard.read_text().replace("max_in_flight_total: 500", "max_in_flight_total: 10"), flags=re.M))
-    run.update_gh(lambda state: state["files"].__setitem__(".agents/dispatch.json", json.dumps({"max_in_flight": 1})))
+    guard.write_text(guard.read_text().replace("max_in_flight_total: 500", "max_in_flight_total: 10").replace("max_in_flight_per_project: 50", "max_in_flight_per_project: 1"))
     board.set(tasks=[{**t, "status": "done" if t["status"] == "running" else t["status"]} for t in board.state()["tasks"]])
     slot = [f"slot-{i}" for i in range(10)]
     for index, unit in enumerate(slot):
@@ -265,18 +263,20 @@ def merged_gates_scenario(run: Run, open_gates: Callable[[Run, int, str], None])
     owner("pickup", "on")
     running_with_pr("check-busy", 330, False)
     marks, calls, mutations = sessions(), len(board.calls()), board.mutations()
-    bad = project("launch", "--brief-file", str(run.brief("check-bad.md", "/faker-mode\nbuild it\n", decided=False)), "--check")
+    bad = project("launch", "--brief-file", str(run.brief("check-bad.md", "/faker-mode\nNEEDS-MAC-TEST: no e2e fixture\nbuild it\n", decided=False)), "--check")
     report = json_of(bad)
     problems = " | ".join(report.get("problems", []))
-    run.step("merged gates 4: launch --check on a brief with no OWNER DECISIONS and no CHANGES line, with every slot taken, prints all three refusals at once, exits 0 and writes nothing",
-             bad[0] == 0 and report.get("ok") is False and report.get("started") is False and "OWNER DECISIONS" in problems and "CHANGES" in problems and "pickup limits" in problems
-             and len(report.get("problems", [])) == 3 and sessions() == marks and board.mutations() == mutations and card("check-bad")["status"] == "ready"
+    run.step("merged gates 4: launch --check on a brief with no OWNER DECISIONS or CHANGES line and every slot taken prints both refusals and the CHANGES notice, writes nothing",
+             bad[0] == 0 and report.get("ok") is False and report.get("started") is False and "OWNER DECISIONS" in problems and "pickup limits" in problems
+             and "no CHANGES: line; launched as a repository change" in str(report.get("notice")) and len(report.get("problems", [])) == 2 and sessions() == marks and
+             board.mutations() == mutations and card("check-bad")["status"] == "ready"
              and not [v for v in board.verbs()[calls:] if v[0] in ("claim", "edit", "create", "complete")], bad[1].strip()[:240])
     board.edit_card(key("check-busy"), status="done")
     good = project("launch", "--brief-file", str(run.brief("check-good.md", "/faker-mode\nbuild it\n")), "--check")
     good_report = json_of(good)
     run.step("merged gates 4: launch --check on a good brief prints ok with no problems, and nothing started or claimed",
-             good[0] == 0 and good_report == {"check": True, "ok": True, "problems": [], "started": False} and sessions() == marks and card("check-good")["status"] == "ready"
+             good[0] == 0 and good_report == {"check": True, "ok": True, "problems": [], "started": False, "backend": "claude",
+                            "routing": "backend: claude (NEEDS-MAC-TEST: no, e2e fixture)"} and sessions() == marks and card("check-good")["status"] == "ready"
              and board.mutations() == mutations, good[1].strip()[:240])
     real = project("launch", "--brief-file", str(run.brief("check-good.md", "/faker-mode\nbuild it\n")))
     run.step("merged gates 4: the same brief then launches for real through the same code and claims its card, so the check consumed nothing",
