@@ -5205,6 +5205,7 @@ def scenario_owner_merge(c: Ctx) -> None:
     run = c.run()
     owner_merge_scenario(run)
     merge_flexible_scenario.merge_flexible_scenario(run, OwnerBed, check_run, workflow_run, CI_PATH)
+    merge_flexible_scenario.install_owner_scenario(run, OwnerBed, MACHINE_YAML, HERMES)
     owner_landing_scenario(run)
     owner_reviews_scenario(run)
     merge_open_scenario(run)

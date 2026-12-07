@@ -1209,6 +1209,21 @@ class Kit:
         except Refused as err:
             raise Refused(f"--owner-approved is the owner's own request, and only a turn that carries the owner's own message may make it: {err}") from err
 
+    def owner_install_gate(self, who: str, args: argparse.Namespace) -> None:
+        if who == "default":
+            raise Refused("--owner-approved is for a bot's turn; the owner's own shell runs install with the owner's credential")
+        bot = self.policy().bot(who)
+        if bot.role not in ("project", "chief"):
+            raise Refused(f"{bot.name} is a {bot.role} bot; only a project bot or the chief of staff runs install --owner-approved")
+        if args.config is None or args.bootstrap_bot or args.model or args.provider or args.claude_subscription:
+            raise Refused("install --owner-approved takes only --config <machine.yaml>")
+        self.owner_message(bot)
+        try:
+            load_machine(args.config)
+        except yaml.YAMLError as err:
+            mark = getattr(err, "problem_mark", None)
+            raise Refused(f"the machine config is not valid YAML{f' (line {mark.line + 1})' if mark is not None else ''}; nothing was installed") from None
+
     def acting_login(self, bot: Bot) -> str:
         try:
             login = str(Gh(self.home, bot.name, str(bot.repo), self.run).json("user").get("login") or "")
@@ -4444,6 +4459,7 @@ def parser() -> argparse.ArgumentParser:
     cmd.add_argument("--model")
     cmd.add_argument("--provider")
     cmd.add_argument("--claude-subscription", action="store_true")
+    cmd.add_argument("--owner-approved", action="store_true")
     secret_flag(cmd)
     cmd = sub.add_parser("refresh")
     cmd = sub.add_parser("webhooks", description="Check every project bot's GitHub webhooks and repair what can be repaired: the hook on GitHub, the gateway's stored route, lost deliveries, "
@@ -4620,7 +4636,10 @@ def metrics_command(args: argparse.Namespace, kit: Kit) -> object:
 
 
 def run_command(args: argparse.Namespace, kit: Kit, who: str, stdin: IO[bytes]) -> object:
-    if args.command == "host" and who != "default" and kit.policy().bot(who).role in HOST_BOT_ROLES:
+    owner_install = args.command == "install" and args.owner_approved
+    if owner_install:
+        kit.owner_install_gate(who, args)
+    elif args.command == "host" and who != "default" and kit.policy().bot(who).role in HOST_BOT_ROLES:
         pass
     elif args.command in SECRET_COMMANDS or (args.command == "runner" and args.step != "slot"):
         if kit.authorize_owner(who, args.secret_stdin, stdin):
@@ -4628,7 +4647,7 @@ def run_command(args: argparse.Namespace, kit: Kit, who: str, stdin: IO[bytes]) 
     elif args.command in OWNER_SHELL_ONLY and who != "default":
         raise Refused(f"{args.command} runs only from the owner's own shell, never from a bot")
     caller = None if who == "default" else kit.policy().bot(who)
-    if caller is not None and args.command not in ROLE_COMMANDS[caller.role]:
+    if caller is not None and not owner_install and args.command not in ROLE_COMMANDS[caller.role]:
         raise Refused(f"{caller.name} is a {caller.role} bot; faker-kit {args.command} is not one of its commands")
     if args.command == "add-project" and caller is not None and caller.role == "chief" and not args.check:
         raise Refused(f"{caller.name} is a chief bot; it may run faker-kit add-project only with --check, and the bootstrap bot sets the project up")

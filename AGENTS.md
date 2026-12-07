@@ -1,6 +1,6 @@
 # AGENTS.md
 
-faker-kit is a kit of agent skills for Claude Code plus the Hermes bot module in `hermes/`. Vendored plugins under `plugins/` mirror upstream through the rules in `upstream/`; never hand edit them. `.github/workflows/ci.yml` lists the checks. The kit has no unit tests: prove behavior with an e2e step that drives the real entry point (`hermes/e2e/run_dispatch_e2e.py`, `scripts/e2e/kit-e2e.mjs`). Pull requests merge only through `faker-kit merge`.
+faker-kit is a kit of agent skills for Claude Code plus the Hermes bot module in `hermes/`. Vendored plugins under `plugins/` mirror upstream through the rules in `upstream/`; never hand edit them. `.github/workflows/ci.yml` lists the checks. The kit has no unit tests: prove behavior with an e2e step that drives the real entry point (`hermes/e2e/run_dispatch_e2e.py`, `scripts/e2e/kit-e2e.mjs`). Pull requests merge only through `faker-kit merge`. A bot applies a machine config only with `faker-kit install --config <file> --owner-approved`, which takes the owner's own message or clarify answer and nothing else.
 
 ## Review guidelines
 
