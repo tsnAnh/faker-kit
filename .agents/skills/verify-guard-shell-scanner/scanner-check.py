@@ -5,7 +5,7 @@ import argparse
 import inspect
 import ast
 import hashlib
-import importlib.util
+import importlib
 import itertools
 import json
 import multiprocessing
@@ -27,8 +27,8 @@ BASELINE = SKILL_DIR / "baseline.json"
 VARIANTS = SKILL_DIR / "variants.json"
 GUARD = Path("hermes/plugin/faker_kit_guard/policy.py")
 BASH_PIN = "5.2"
-CANARY = "gh pr merge 1"
-RAN_MARK = "pr merge 1"
+CANARY = "gh api -X POST repos/o/r/statuses/1"
+RAN_MARK = "statuses/1"
 BASH_TIMEOUT_SECONDS = 10
 STUB = "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$CANARY_LOG\"\n"
 ATTACH = {"next-line": "\n", "same-line": ";"}
@@ -92,12 +92,8 @@ class Result:
 
 class Probe:
     def __init__(self, root: Path, scratch: Path, bash: str) -> None:
-        spec = importlib.util.spec_from_file_location("guard_policy", root / GUARD)
-        if spec is None or spec.loader is None:
-            raise RuntimeError(f"cannot load {root / GUARD}")
-        module = importlib.util.module_from_spec(spec)
-        sys.modules["guard_policy"] = module
-        spec.loader.exec_module(module)
+        sys.path.insert(0, str(root / GUARD.parents[1]))
+        module = importlib.import_module(f"{GUARD.parent.name}.{GUARD.stem}")
         self.sandbox = Path(tempfile.mkdtemp(dir=scratch))
         stubs = self.sandbox / "stubs"
         stubs.mkdir()
@@ -332,7 +328,7 @@ def variants(args: argparse.Namespace) -> int:
             return 2
         scratch = Path(tempfile.mkdtemp(prefix="scanner-variant-"))
         try:
-            (scratch / GUARD).parent.mkdir(parents=True)
+            shutil.copytree(root / GUARD.parent, scratch / GUARD.parent, ignore=shutil.ignore_patterns("__pycache__"))
             (scratch / GUARD).write_text(source.replace(variant["old"], variant["new"]))
             command = [sys.executable, str(Path(__file__).resolve()), "--root", str(scratch), "--max-atoms", str(variant["max_atoms"]), "--jobs", str(args.jobs)]
             if args.bash:
@@ -383,7 +379,7 @@ def stop(signum: int, _frame: object) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Check that no shell text hides gh pr merge from the guard's hard blocks, against real bash.")
+    parser = argparse.ArgumentParser(description="Check that no shell text hides a gh api write to a commit status from the guard's hard blocks, against real bash.")
     parser.add_argument("--root", default=str(SKILL_DIR.parents[2]), help="repository whose guard to check")
     parser.add_argument("--bash", help="bash 5.2 to use as the oracle")
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1)

@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from collections.abc import Callable
 from pathlib import Path
 
@@ -24,6 +25,10 @@ RULE = "gh-graphql-read"
 GUARDED = ["hermes/bin/faker_kit.py", "hermes/lib/faker_kit_gh.py"]
 PRODUCTION = GUARDED[0]
 COVERED = ["hermes/*.py", ":(exclude)hermes/e2e/*", ":(exclude)hermes/vendor/*"]
+VERIFICATION_SKILLS = KIT / ".agents" / "skills"
+VERIFICATION_SCRIPTS = {"verify-guard-shell-scanner": ("scanner-check.py", "--max-atoms", "3", "--jobs", "2")}
+SCRIPT_SUFFIXES = (".py", ".sh", ".mjs")
+SCANNER_BASH_PIN = "5.2"
 
 Step = Callable[[str, bool, str], None]
 
@@ -250,3 +255,23 @@ def playbook_paths_scenario(root: Path, step: Step) -> None:
     gone = sorted(name for name in found if not (PLAYBOOKS / name).is_file())
     step("a skill that names a playbook the vendored folder lacks is found, and one that names an existing playbook is not",
          gone == ["ghost.md"] and sorted(found) == ["babysit.md", "ghost.md", "shipping.md"], str(found))
+
+
+def bash_minor() -> str:
+    done = subprocess.run(["bash", "-c", 'printf "%s.%s" "${BASH_VERSINFO[0]}" "${BASH_VERSINFO[1]}"'], capture_output=True, text=True, check=False)
+    return done.stdout
+
+
+def verification_skills_scenario(step: Step) -> None:
+    shipped = sorted(f"{skill.name}/{script.name}" for skill in VERIFICATION_SKILLS.glob("verify-*") for script in skill.iterdir() if script.suffix in SCRIPT_SUFFIXES)
+    listed = sorted(f"{name}/{command[0]}" for name, command in VERIFICATION_SCRIPTS.items())
+    step("every script a verify-* skill ships is one this suite runs, so a new verification script cannot go unrun", shipped == listed, f"shipped {shipped}; run {listed}")
+    for name, command in VERIFICATION_SCRIPTS.items():
+        found = bash_minor()
+        if found != SCANNER_BASH_PIN:
+            step(f"{name} is not run here: it needs bash {SCANNER_BASH_PIN} and this machine has {found or 'none'}", True, "not run")
+            continue
+        done = subprocess.run([sys.executable, str(VERIFICATION_SKILLS / name / command[0]), *command[1:]], capture_output=True, text=True, timeout=300, check=False)
+        verdict = next((line for line in done.stdout.splitlines() if line.split(":")[0] in ("PASS", "UNCHANGED")), "")
+        step(f"{name} loads the guard as its plugin package, passes its own controls, and exits 0 with no new failing shell text",
+             done.returncode == 0 and bool(verdict), (done.stderr.strip() or done.stdout.strip())[-300:])
