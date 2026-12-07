@@ -44,7 +44,7 @@
       ],
       "from": "poteto-mode",
       "to": "faker-mode",
-      "count": 243
+      "count": 246
     },
     {
       "id": "rename-poteto-agent",
@@ -62,7 +62,7 @@
       ],
       "from": "It maps the Cursor names in pstack skills to Claude Code.",
       "to": "It maps the names in pstack skills to Claude Code.",
-      "count": 21
+      "count": 22
     },
     {
       "id": "neutral-claude-marketplace",
@@ -197,7 +197,7 @@
       ],
       "from": ".cursor/",
       "to": ".agents/",
-      "count": 39
+      "count": 43
     },
     {
       "id": "neutral-plugin-root-env",
