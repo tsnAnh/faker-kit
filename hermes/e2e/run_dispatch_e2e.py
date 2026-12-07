@@ -5072,11 +5072,14 @@ def host_secret_scenario(run: Run, work: Path) -> None:
              all(r[0] == 1 and fixed in r[1] + r[2] for r in refused.values()), json.dumps({k: v[0] for k, v in refused.items()}))
 
     shown = secret_file.read_bytes().rstrip(b"\n").decode()
-    for _ in range(64):
-        if not shown.startswith("-"):
-            break
-        gateway("rotate")
-        shown = secret_file.read_bytes().rstrip(b"\n").decode()
+    drawn = iter(["-h" + "a" * 41, "-" + "b" * 42, "c" * 43])
+    real_draw = faker_kit.secrets.token_urlsafe
+    faker_kit.secrets.token_urlsafe = lambda nbytes=32: next(drawn)
+    try:
+        generated = faker_kit.host_secret_value()
+    finally:
+        faker_kit.secrets.token_urlsafe = real_draw
+    run.step("the generator never emits a secret that starts with -, so an argv value cannot be read as an option or as --help", generated == "c" * 43 and not shown.startswith("-"), generated[:4])
     cases: dict[str, tuple[int, str, str, dict]] = {}
     cases[f"{BOOTSTRAP} with profile"] = call("host", "status", "--json", bot=BOOTSTRAP)
     cases[f"{BOOTSTRAP} with profile and wrong secret"] = gateway("status", b"w" * 43, bot=BOOTSTRAP)
