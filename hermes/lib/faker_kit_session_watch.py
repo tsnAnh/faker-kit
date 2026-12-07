@@ -26,7 +26,7 @@ from faker_kit_liveness import (
     stamp_time,
 )
 from faker_kit_passes import Checkpoint
-from faker_kit_reports import BLOCKED, DONE, FAILED, IDLE, IDLE_SECONDS, NONCE_FIELD, NOTE_FIELD, STATE_FIELD, SessionReports
+from faker_kit_reports import BLOCKED, DONE, FAILED, IDLE, IDLE_SECONDS, NONCE_FIELD, NOTE_FIELD, OPS_FIELD, STATE_FIELD, SessionReports
 from faker_kit_reviews import instant
 from faker_kit_session_card import steered, steered_at
 from faker_kit_session_summary import closing_comments
@@ -217,7 +217,7 @@ def watch_card(p: Pass, card: Card, cards: list[Card], branches: tuple[dict, set
     row["wrote"] = write(p, card, changes)
     row.update({"pr": pr, "pushed": changes.get("Pushed"), "head": changes.get("Head"), })
     if (not how and report_state == IDLE and report_at is not None and pr is None and not moved_branch and p.now - report_at >= IDLE_SECONDS and p.steer is not None
-            and fields.get("Backend") != "t3code" and fields.get("Outcome") != "verified" and not steered(card.header) and not p.spent()):
+            and fields.get("Backend") != "t3code" and not fields.get(OPS_FIELD) and not steered(card.header) and not p.spent()):
         session = session_id(card.header)
         if session is not None:
             row["steered"] = p.steer(card, session)

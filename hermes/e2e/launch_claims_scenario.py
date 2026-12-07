@@ -341,3 +341,30 @@ def ops_launch_steps(run: Run, board: Board) -> None:
              "is not approval; nothing starts and the card stays ready",
              all(r[0] == 1 and "recorded by the chief of staff on its part" in r[2] for r in refused.values()) and claude_calls(run) == before + 1
              and all(status(n) == "ready" for n in refused), " | ".join(f"{k}: {v[2].strip()[:80]}" for k, v in refused.items()))
+
+    def code_launch(name: str) -> tuple[int, str, str]:
+        text = "/faker-mode\n\nGOAL: a visible change.\nOWNER DECISIONS: none: a visible change\nCHANGES: repository: a visible change\nNEEDS-MAC-TEST: no x\n"
+        return run.kit("launch", "--brief-file", str(run.brief(f"{name}.md", text, decided=False, routed=False)), bot=BOT)
+
+    for name in ("code-in-ops-part", "code-thread"):
+        unit(name, owned)
+        launched = code_launch(name)
+        assert launched[0] == 0, launched[2]
+
+    def field(name: str, label: str) -> str:
+        return next((ln.partition(": ")[2] for ln in board.by_key()[f"faker-kit:{PROJECT}:{name}"]["body"].splitlines() if ln.startswith(f"{label}: ")), "")
+
+    run.step("ops launch: the launch records Ops: yes on the card of an ops unit only, and a code unit of the same verified part has none",
+             field("ops-on-t3", "Ops") == "yes" and field("ops-on-cloud", "Ops") == "yes" and field("code-in-ops-part", "Ops") == "" and field("code-in-ops-part", "Outcome") == "verified",
+             json.dumps([field("ops-on-cloud", "Ops"), field("code-in-ops-part", "Ops"), field("code-in-ops-part", "Outcome")]))
+    run.clock += 4 * 3600
+    assert project("loop", "reconcile")[0] == 0
+    checked = project("loop", "check")
+    seen = json.loads(checked[1])["findings"]
+    classes = {name: [f["class"] for f in seen if f.get("unit") == name] for name in ("ops-on-cloud", "ops-on-t3", "code-in-ops-part")}
+    run.step("ops launch: four hours in with no pull request, loop check flags a code unit of a verified part as no_push and does not flag the launched ops units for lacking one",
+             classes["code-in-ops-part"] == ["no_push"] and classes["ops-on-cloud"] == [] and classes["ops-on-t3"] == [], json.dumps(classes))
+    ended = {name: json_of(project("loop", "thread", name, "--state", "completed")) for name in ("ops-on-t3", "code-thread")}
+    run.step("ops launch: a completed thread of the launched ops unit is told to close with --as verified and its report, and a code unit of the same verified part still gets the folded verdict",
+             "--as verified" in ended["ops-on-t3"]["reason"] and "--as verified" in ended["ops-on-t3"]["tell"] and "--as folded" in ended["code-thread"]["reason"]
+             and "--as verified" not in ended["code-thread"]["tell"], json.dumps([ended["ops-on-t3"]["reason"][:80], ended["code-thread"]["reason"][:80]]))

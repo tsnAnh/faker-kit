@@ -5,6 +5,7 @@ import re
 from faker_kit_card_watch import ENDED_THREADS
 from faker_kit_gh import scrub
 from faker_kit_kanban import Card, Kanban, KanbanError
+from faker_kit_reports import OPS_FIELD
 from faker_kit_text import refresh
 
 THREAD_STATES = ("running", *ENDED_THREADS)
@@ -19,7 +20,7 @@ NEEDS_DECISION = ("thread {state}: needs a decision; replace it once yourself wi
 
 
 def verdict_for(card: Card) -> str:
-    return NEEDS_REPORT if card.header is not None and card.header.fields.get("Outcome") == "verified" else NEEDS_VERDICT
+    return NEEDS_REPORT if card.header is not None and card.header.fields.get(OPS_FIELD) else NEEDS_VERDICT
 
 
 def record(kanban: Kanban, card: Card, state: str, thread: str | None, repo: str) -> Card:

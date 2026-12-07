@@ -192,19 +192,6 @@ def ops_close_cases(run: Run, board: Board, chief: Cmd, project: Cmd, key: Calla
     dry = json_of(project("loop", "close", "ops-fren-env", "--as", "verified", "--evidence", report, "--dry-run"))
     run.step("ops close: --dry-run names the report it would record and writes nothing",
              dry["closed"] is False and dry["dry_run"] is True and dry["would_record"] == {"verified": report} and state() == before, json.dumps(dry)[:200])
-    checked = json_of(project("loop", "check"))
-    reconciled = json_of(project("loop", "reconcile"))
-    no_pr_classes = ("no_push", "silent_session", "replace", "finished_no_output")
-    pr_flags = [f for f in checked["findings"] if "ops-fren-env" in json.dumps(f) and (f["class"] in no_pr_classes or "pull request" in str(f.get("saw")))]
-    run.step("ops close: loop check and loop reconcile do not flag the open ops unit for lacking a pull request",
-             pr_flags == [] and "ops-fren-env" not in json.dumps(reconciled["entries"]), json.dumps(pr_flags)[:200])
-    assert project("loop", "unit", "ops-two", "--title", "Fren prod env checks", "--part", str(made["id"]))[0] == 0
-    assert project("loop", "unit", "code-two", "--title", "Visitors see another change")[0] == 0
-    ended = {unit: json_of(project("loop", "thread", unit, "--state", "completed")) for unit in ("ops-two", "code-two")}
-    run.step("ops close: a completed thread of an ops unit is told to close with --as verified and its report, and one of a code unit still gets the folded verdict",
-             "--as verified" in ended["ops-two"]["reason"] and "--as verified" in ended["ops-two"]["tell"]
-             and "--as folded" in ended["code-two"]["reason"] and "--as verified" not in ended["code-two"]["tell"],
-             json.dumps([ended["ops-two"]["reason"][:90], ended["code-two"]["reason"][:90]]))
     closed = json_of(project("loop", "close", "ops-fren-env", "--as", "verified", "--evidence", report))
     card = board.by_key()[ops]
     found = [e for e in rows(ops) if e["kind"] == "other_result"]
@@ -212,6 +199,4 @@ def ops_close_cases(run: Run, board: Board, chief: Cmd, project: Cmd, key: Calla
              closed["closed"] is True and closed["kind"] == "verified" and card["status"] == "done" and len(found) == 1 and report in json.dumps(found[0]["payload"])
              and "PRs:" not in card["body"], json.dumps([card["status"], len(found)]))
     again = project("loop", "close", "ops-fren-env", "--as", "verified", "--evidence", report)
-    after_check = json_of(project("loop", "check"))
-    run.step("ops close: closing it again is refused as already closed, and a closed ops unit is never flagged for lacking a pull request",
-             again[0] != 0 and "already closed" in again[2] and "ops-fren-env" not in json.dumps(after_check["findings"]), again[2].strip()[:120])
+    run.step("ops close: closing it again is refused as already closed", again[0] != 0 and "already closed" in again[2], again[2].strip()[:120])

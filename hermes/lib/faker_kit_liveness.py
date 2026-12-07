@@ -4,7 +4,7 @@ import calendar
 import time
 from dataclasses import dataclass
 
-from faker_kit_reports import BLOCKED, IDLE, IDLE_SECONDS, NEVER_STARTED_SECONDS, NONCE_FIELD, STATE_FIELD
+from faker_kit_reports import BLOCKED, IDLE, IDLE_SECONDS, NEVER_STARTED_SECONDS, NONCE_FIELD, OPS_FIELD, STATE_FIELD
 
 KIT_OWNED = True
 
@@ -75,7 +75,7 @@ def flag_of(fields: dict[str, str], steer_at: float | None, now: float, open_pr:
     launched = launched_at(fields)
     if launched is None:
         return None
-    ops = fields.get("Outcome") == "verified" and not fields.get("PRs")
+    ops = bool(fields.get(OPS_FIELD)) and not fields.get("PRs")
     pushed = number(fields, "Pushed")
     if steer_at is not None and steer_at < launched:
         steer_at = None
