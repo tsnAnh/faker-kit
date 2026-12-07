@@ -59,13 +59,13 @@ def settle_parts() -> None:
 
 def notice_pulls(row: dict) -> list[dict]:
     pulls = row.get("pulls")
-    found = [pull for pull in pulls if isinstance(pull, dict) and isinstance(pull.get("repo"), str) and isinstance(pull.get("number"), int) and isinstance(pull.get("title"), str)
+    found = [pull for pull in pulls if isinstance(pull, dict) and isinstance(pull.get("repo"), str) and isinstance(pull.get("number"), int)
              and isinstance(pull.get("url"), str)] if isinstance(pulls, list) else []
     return sorted(found, key=lambda pull: (pull["repo"], pull["number"]))
 
 
 def notice_line(row: dict, pulls: list[dict], key: str) -> str:
-    held_up = "; ".join(f'{pull["repo"]}#{pull["number"]} "{pull["title"]}" {pull["url"]}' for pull in pulls[:MAX_NOTICE_PULLS])
+    held_up = "; ".join(f'{pull["repo"]}#{pull["number"]} {pull["url"]}' for pull in pulls[:MAX_NOTICE_PULLS])
     more = f"; and {len(pulls) - MAX_NOTICE_PULLS} more" if len(pulls) > MAX_NOTICE_PULLS else ""
     return (f"{gate.NOTICE} CI is {str(row['kind']).replace('_', ' ')} on {len(row['repos'])} repositories of {row['org']} ({', '.join(row['repos'])}): {row['cause']}. "
             f"Pull requests that wait on it: {held_up or 'none open'}{more}. Bots plan no fix for it; the owner fixes the account or the runner. Told key: {key}")

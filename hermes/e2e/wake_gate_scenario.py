@@ -1418,9 +1418,9 @@ class Gates:
         first = self.tick(LOOP)
         again = self.tick(LOOP)
         shown_lines = notice_lines(first)
-        step("a cause blocking CI on two repositories of one org prints one notice naming both repositories and each waiting pull request with its number, title and link",
+        step("a cause blocking CI on two repositories of one org prints one notice naming both repositories and each waiting pull request with its number and link, never its author-written title",
              self.woke(first, LOOP_REASON) and len(shown_lines) == 1 and "acme/shop, acme/crm" in shown_lines[0] and "payments have failed" in shown_lines[0]
-             and 'acme/shop#23 "fix(ads): G-rated ads only before SDK initializes" https://github.com/acme/shop/pull/23' in shown_lines[0]
+             and 'acme/shop#23 https://github.com/acme/shop/pull/23' in shown_lines[0] and "G-rated" not in shown_lines[0]
              and 'acme/crm#9 "feat(crm): export contacts" https://github.com/acme/crm/pull/9' in shown_lines[0], first.stdout)
         step("the loop gate does not mark a notice told when it prints it: the next tick prints the same notice again, and no told record exists until the chief marks one",
              notice_lines(again) == shown_lines and self.woke(again, LOOP_REASON) and not list(self.gates.glob("**/faker-kit-loop-ci-causes.json")), again.stdout)
@@ -1446,7 +1446,7 @@ class Gates:
         outsider = subprocess.run([str(self.real_wrapper), "loop", "told", "--key", notice_key(shown_lines[0])], env={**self.env, "HERMES_HOME": str(self.profile)},
                                   capture_output=True, text=True, timeout=120, check=False)
         mixed = self.mark_told(notice_key(shown_lines[0]), "ask|shop|question|faker-kit:shop:item-summary-9", "not a key")
-        step("faker-kit loop told refuses a key the gate never printed, records nothing from a call that holds one, and is not a project bot's action",
+        step("faker-kit loop told refuses a key not shaped like one the loop gate prints, records nothing from a call that holds one, and is not a project bot's action",
              refused.returncode == 1 and "not a key the loop gate printed" in refused.stderr and mixed.returncode == 1 and "nothing was recorded" in mixed.stderr
              and outsider.returncode == 1 and "not one of" in outsider.stderr and not list(self.gates.glob("**/faker-kit-loop-asks.json")), refused.stderr + mixed.stderr + outsider.stderr)
         self.program("loop-ci", None)

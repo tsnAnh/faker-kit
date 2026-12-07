@@ -1096,7 +1096,7 @@ class Kit:
         for key in keys:
             bucket = told_store.bucket_of(key)
             if bucket is None:
-                raise Refused(f"loop told: {key[:80]!r} is not a key the loop gate printed (an owner_asks row's key, an owner_story row's keys, or a notice's told key); nothing was recorded")
+                raise Refused(f"loop told: {key[:80]!r} is not shaped like a key the loop gate prints (owner_asks key, owner_story keys, notice told key); nothing was recorded")
             buckets.setdefault(bucket, set()).add(key)
         recorded: list[str] = []
         try:
