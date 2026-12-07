@@ -272,7 +272,8 @@ def summary_scenario(run: Run) -> None:
              actions(mixed) == [("bot_decision", "created"), ("owner_question", "created")] and sorted(r["class"] for r in cards("sum-owner")) == ["bot_decision", "owner_question"]
              and list(owner_rows) == ["sum-owner"] and owner_rows["sum-owner"]["kind"] == "owner_question" and owner_rows["sum-owner"]["url"].endswith("/pull/42"),
              json.dumps([actions(mixed), owner_rows]))
-    run.step("summary items: an Owner decisions heading in the pull request body, copied from the brief, makes no item, and an owner step or a must-confirm line outside that heading is a bot_decision",
+    run.step("summary items: an Owner decisions heading in the pull request body, copied from the brief, makes no item, "
+             "and an owner step or a must-confirm line outside that heading is a bot_decision",
              echoed["items"] == [] and cards("sum-echo") == [] and actions(legacy) == [("bot_decision", "created")] * 2 and "sum-echo" not in owner_rows and "sum-legacy" not in owner_rows,
              json.dumps([echoed["items"], actions(legacy)]))
     decision_card = next(r["card"] for r in cards("sum-default"))

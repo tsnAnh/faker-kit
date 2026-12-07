@@ -4,7 +4,7 @@ import contextlib
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from faker_kit_items import NOTE, OWNER_QUESTION, Item, new_item_card, summary_key
+from faker_kit_items import BOT_DECISION, NOTE, OWNER_QUESTION, Item, new_item_card, summary_key
 from faker_kit_kanban import Card, Kanban
 from faker_kit_session_card import with_notes
 from faker_kit_summary_items import extract
@@ -92,6 +92,11 @@ def summary_lines(units: list[dict]) -> list[dict]:
                         "owner question, read the quoted question with faker-kit item list. "
                         f"Options: the owner answers (chief runs faker-kit item close {item['card']} --resolution TEXT) or waives (faker-kit item waive {item['card']} --reason TEXT). "
                         "Recommended: answer it. The unit stays in progress until it is handled")
+            elif item["class"] == BOT_DECISION:
+                text = (f"{where}: the closing summary left a technical question open (read it with faker-kit item list). "
+                        "It is yours to decide, never the owner's: take the recommended or safest default, "
+                        f"then run faker-kit item close {item['card']} --resolution \"<the decision and why>\"; the kit posts it on the pull request as Decided: <decision> (default). "
+                        "The unit stays in progress until then")
             else:
                 claim = " The session claims it is already resolved: check the work yourself." if item.get("claimed_resolved") else ""
                 text = (f"{where}: the closing summary left {item['class'].replace('_', ' ')} open (read it with faker-kit item list).{claim} Handle it under your own rules, then run "

@@ -536,10 +536,10 @@ def summary_rule_cases(run: Run, bot: str, printed: dict) -> None:
     again_code, again_printed, again_err = prepare(run, "csv-export-summary.md", "/faker-mode\n\nGOAL: add a CSV export.\n" + rule_text.removeprefix("Closing summary rule: ") + "\n", bot)
     again_message = again_printed.get("call", {}).get("args", {}).get("message", "")
     run.step("t3code: the message carries the closing summary rule once, and a brief that already holds the rule is not given it twice",
-             message.count("Closing summary rule:") == 1 and "starting `Closing summary:`" in message and "Done, Skipped, Open questions, Blockers" in message
+             message.count("Closing summary rule:") == 1 and "starting `Closing summary:`" in message and "Done, Skipped, Defaults taken, Owner decisions, Blockers" in message
              and "or a draft with that summary if you cannot finish" in message and "Whatever the brief says, the pull request body's first line is `Unit: csv-export`" in message
              and again_code == 0 and again_message.count("Closing summary rule:") == 0
-             and again_message.count("Done, Skipped, Open questions, Blockers") == 1, again_err or message[-900:].replace("\n", " "))
+             and again_message.count("Done, Skipped, Defaults taken, Owner decisions, Blockers") == 1, again_err or message[-900:].replace("\n", " "))
 
 
 def t3code_scenario(run: Run, bot: str) -> None:
