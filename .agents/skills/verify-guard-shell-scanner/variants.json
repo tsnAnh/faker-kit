@@ -13,7 +13,7 @@
   "old": "        elif char in \";|&`)\":\n",
   "new": "        elif char in \"|&`)\":\n",
   "max_atoms": 2,
-  "expect": ";gh pr merge 1"
+  "expect": ";gh api -X POST repos/o/r/statuses/1"
  },
  {
   "name": "comment-may-start-inside-a-word",
@@ -21,7 +21,7 @@
   "old": "        elif char == \"#\" and boundary and not closers:\n",
   "new": "        elif char == \"#\":\n",
   "max_atoms": 3,
-  "expect": "#;gh pr merge 1"
+  "expect": "#;gh api -X POST repos/o/r/statuses/1"
  },
  {
   "name": "double-quote-never-closes",
@@ -29,7 +29,7 @@
   "old": "            if char == quote[-1]:\n",
   "new": "            if char == quote[-1] and quote == \"$'\":\n",
   "max_atoms": 3,
-  "expect": "\"\\ngh pr merge 1"
+  "expect": "\"\\ngh api -X POST repos/o/r/statuses/1"
  },
  {
   "name": "heredoc-checked-before-here-string",
