@@ -28,7 +28,7 @@ COVERED = ["hermes/*.py", ":(exclude)hermes/e2e/*", ":(exclude)hermes/vendor/*"]
 VERIFICATION_SKILLS = KIT / ".agents" / "skills"
 VERIFICATION_SCRIPTS = {"verify-guard-shell-scanner": ("scanner-check.py", "--max-atoms", "3", "--jobs", "2")}
 SCRIPT_SUFFIXES = (".py", ".sh", ".mjs")
-SCANNER_BASH_PIN = "5.2"
+VERIFICATION_BASH_MINORS = ("5.2", "5.3")
 
 Step = Callable[[str, bool, str], None]
 
@@ -269,11 +269,11 @@ def verification_skills_scenario(step: Step) -> None:
     shipped = sorted(f"{skill.name}/{script.name}" for skill in VERIFICATION_SKILLS.glob("verify-*") for script in skill.iterdir() if script.suffix in SCRIPT_SUFFIXES)
     listed = sorted(f"{name}/{command[0]}" for name, command in VERIFICATION_SCRIPTS.items())
     step("every script a verify-* skill ships is one this suite runs, so a new verification script cannot go unrun", shipped == listed, f"shipped {shipped}; run {listed}")
+    found = bash_minor()
     for name, command in VERIFICATION_SCRIPTS.items():
-        found = bash_minor()
-        if found != SCANNER_BASH_PIN:
+        if found not in VERIFICATION_BASH_MINORS:
             on_ci = bool(os.environ.get("CI"))
-            step(f"{name} {'cannot run on CI' if on_ci else 'is not run here'}: it needs bash {SCANNER_BASH_PIN} and this machine has {found or 'none'}", not on_ci,
+            step(f"{name} {'cannot run on CI' if on_ci else 'is not run here'}: it needs bash {' or '.join(VERIFICATION_BASH_MINORS)} and this machine has {found or 'none'}", not on_ci,
                  "CI is set, so a skipped check fails" if on_ci else "not run")
             continue
         done = subprocess.run([sys.executable, str(VERIFICATION_SKILLS / name / command[0]), *command[1:]], capture_output=True, text=True, timeout=300, check=False)

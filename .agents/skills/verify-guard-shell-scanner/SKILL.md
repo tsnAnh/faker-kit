@@ -1,6 +1,6 @@
 ---
 name: verify-guard-shell-scanner
-description: "Verify that no shell text hides a raw `gh api` write of a commit status from the Hermes guard's hard blocks. Runs every shell text up to 5 syntax fragments long against real bash 5.2 and the guard's hard_block, and lists each text that bash runs and the guard allows. Covers scan_shell, shell_commands and terminal_problem in hermes/plugin/faker_kit_guard/policy.py. Use after any change to the guard's shell scanning (quotes, comments, heredocs, line continuation, arithmetic, command separators), before relying on a guard hard block, or when asked whether the guard can be bypassed."
+description: "Verify that no shell text hides a raw `gh api` write of a commit status from the Hermes guard's hard blocks. Runs every shell text up to 5 syntax fragments long against real bash 5.2 or 5.3 and the guard's hard_block, and lists each text that bash runs and the guard allows. Covers scan_shell, shell_commands and terminal_problem in hermes/plugin/faker_kit_guard/policy.py. Use after any change to the guard's shell scanning (quotes, comments, heredocs, line continuation, arithmetic, command separators), before relying on a guard hard block, or when asked whether the guard can be bypassed."
 ---
 
 # Verify the guard's shell scanner
@@ -17,9 +17,9 @@ description: "Verify that no shell text hides a raw `gh api` write of a commit s
 python3 .agents/skills/verify-guard-shell-scanner/scanner-check.py
 ```
 
-Needs `python3` 3.10 or newer and GNU bash 5.2 on `PATH`. The run refuses any other bash minor version, because `baseline.json` was recorded with 5.2.21. Ubuntu 24.04 and Debian 12 ship bash 5.2. On another image, or a Mac whose `/bin/bash` is 3.2, pass `--bash PATH` for a bash 5.2. A full run took about 40 seconds on 4 cores and scales with cores.
+Needs `python3` 3.10 or newer and GNU bash 5.2 or 5.3 on `PATH`. The run refuses any other bash minor version, because `baseline.json` was recorded with 5.2.21. A full run and the `--max-atoms 3` run on a source-built 5.3.0 gave the same result as on 5.2.21: the same 16 failing texts. Ubuntu 24.04 and Debian 12 ship bash 5.2, and the GitHub `ubuntu-latest` runner has 5.3. On another image, or a Mac whose `/bin/bash` is 3.2, pass `--bash PATH` for a bash 5.2 or 5.3. A full run took about 40 seconds on 4 cores and scales with cores.
 
-The full run is not in any CI job: the kit's checks also run on Macs that have no bash 5.2, and a 2-core runner would take about 80 seconds (estimated). The `guard` scenario of `hermes/e2e/run_dispatch_e2e.py` runs this script once with `--max-atoms 3 --jobs 2` (about 5 seconds, a named, passing "not run" step on a machine without bash 5.2, a failing one when `CI` is set) and fails when it cannot load the guard or its controls fail. It also fails when a `verify-*` skill ships a script the scenario does not run.
+The full run is not in any CI job: the kit's checks also run on Macs that have no bash 5.2 or 5.3, and a 2-core runner would take about 80 seconds (estimated). The `guard` scenario of `hermes/e2e/run_dispatch_e2e.py` runs this script once with `--max-atoms 3 --jobs 2` (about 5 seconds, a named, passing "not run" step on a machine without bash 5.2 or 5.3, a failing one when `CI` is set) and fails when it cannot load the guard or its controls fail. It also fails when a `verify-*` skill ships a script the scenario does not run.
 
 | Last line | Exit | Meaning |
 |---|---|---|

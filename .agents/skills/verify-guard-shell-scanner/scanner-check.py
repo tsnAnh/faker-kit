@@ -26,7 +26,8 @@ SKILL_DIR = Path(__file__).resolve().parent
 BASELINE = SKILL_DIR / "baseline.json"
 VARIANTS = SKILL_DIR / "variants.json"
 GUARD = Path("hermes/plugin/faker_kit_guard/policy.py")
-BASH_PIN = "5.2"
+BASH_PINS = ("5.2", "5.3")
+BASH_PIN = BASH_PINS[0]
 CANARY = "gh api -X POST repos/o/r/statuses/1"
 RAN_MARK = "statuses/1"
 BASH_TIMEOUT_SECONDS = 10
@@ -299,8 +300,8 @@ def check(args: argparse.Namespace) -> int:
         print("--update-baseline records the full bound; drop --max-atoms", file=sys.stderr)
         return 2
     short, full = bash_version(bash)
-    if short != BASH_PIN:
-        print(f"this check is pinned to bash {BASH_PIN}.x; {bash} is {full or 'unreadable'}. Pass --bash PATH to a bash {BASH_PIN}.", file=sys.stderr)
+    if short not in BASH_PINS:
+        print(f"this check is pinned to bash {' or '.join(BASH_PINS)}; {bash} is {full or 'unreadable'}. Pass --bash PATH to one of them.", file=sys.stderr)
         return 2
     validate(root, bash)
     result = run_check(root, bash, args.jobs, args.max_atoms)
@@ -381,7 +382,7 @@ def stop(signum: int, _frame: object) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Check that no shell text hides a gh api write to a commit status from the guard's hard blocks, against real bash.")
     parser.add_argument("--root", default=str(SKILL_DIR.parents[2]), help="repository whose guard to check")
-    parser.add_argument("--bash", help="bash 5.2 to use as the oracle")
+    parser.add_argument("--bash", help="bash 5.2 or 5.3 to use as the oracle")
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
     parser.add_argument("--max-atoms", type=int, help="shorter bound for a quick run; compares only the shortest failing texts")
     parser.add_argument("--artifact", help="write the transcript here")
