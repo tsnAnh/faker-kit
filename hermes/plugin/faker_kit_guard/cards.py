@@ -12,7 +12,7 @@ BATCH_KEYS = ("questions", "items")
 MAX_QUESTIONS = 20
 REFERENCE = re.compile(
     r"#\d+|\b(?:pr|pull request|part|phần|unit)\b\W{0,3}\d+|/pull/\d+|\bunit\b\W{0,3}[a-z0-9][a-z0-9-]{2,}"
-    r"|\b(?!(?:yes/no|and/or)\b)[a-z0-9_.-]{2,}/[a-z0-9_.-]{2,}\b|\b[a-z0-9]+(?:-[a-z0-9]+){2,}\b",
+    r"|\b(?!(?:yes/no|and/or)\b)[a-z0-9_.-]{2,}/[a-z0-9_.-]{2,}\b",
     re.I,
 )
 FILLER = frozenset((

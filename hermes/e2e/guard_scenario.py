@@ -767,7 +767,7 @@ def card_cases(host: Host) -> None:
     host.policy()
     host.skills(False)
     chat = "Which project should the new bot join?"
-    empty = ("Go ahead with this?", "Proceed?", "OK to continue with the plan?", "Go ahead with PR #12?", "Confirm the change for acme/shop?", "Cho làm nhé?")
+    empty = ("Go ahead with this?", "Proceed?", "OK to continue with the plan?", "Go ahead with PR #12?", "Confirm the change for acme/shop?", "Cho làm nhé?", "Go ahead with this up-to-date plan?")
     clear = ("Merge PR #12 of acme/shop into main?", "Part 424: should the kit map the repo to its T3 project itself?", "Webhook of acme/shop is broken: reinstall it now?",
              "Phần 424 đã xong, merge PR #12 chứ?")
     host.message("run the loop", "chanh-van", turn="t1", platform="cron", synthetic_turn=True)
