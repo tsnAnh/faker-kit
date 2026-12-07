@@ -3374,6 +3374,23 @@ def provider_scenario(run: Run, work: Path) -> None:
         machine.write_text(PROVIDER_MACHINE.replace(total_line, total_line + "  platform_checks:\n" + block))
         bad_platforms.append((label, kit("install", "--config", str(machine)).returncode != 0 and guard_before.read_bytes() == kept_guard))
     run.step("install --config refuses a malformed platform_checks and leaves guard.yaml as it was", all(good for _, good in bad_platforms), json.dumps(bad_platforms))
+    grant = {"key": "~/.ssh/titox_production_server", "host": "194.163.148.161", "user": "root"}
+    guard_before.write_bytes(kept_guard)
+    machine.write_text(PROVIDER_MACHINE.replace(total_line, total_line + f"  ssh_allow: [{json.dumps(grant)}]\n"))
+    ssh_stored = kit("install", "--config", str(machine))
+    listed = yaml.safe_load(guard_before.read_text()).get("ssh_allow")
+    machine.write_text(PROVIDER_MACHINE.replace(total_line, total_line + "  ssh_allow: []\n"))
+    ssh_cleared = kit("install", "--config", str(machine))
+    run.step("install --config writes the machine's ssh_allow into guard.yaml, and an emptied list revokes it",
+             ssh_stored.returncode == 0 and listed == [grant] and ssh_cleared.returncode == 0 and yaml.safe_load(guard_before.read_text()).get("ssh_allow") == []
+             and len(re.findall(r"^ssh_allow:", guard_before.read_text(), re.M)) == 1, ssh_stored.stderr.strip()[-200:] or ssh_cleared.stderr.strip()[-200:])
+    bad_ssh = []
+    for label, entry in (("a key outside .ssh", {**grant, "key": "/srv/key"}), ("no user", {"key": grant["key"], "host": grant["host"]}), ("a host with a path", {**grant, "host": "a/b"}),
+                         ("an unknown field", {**grant, "port": 22})):
+        guard_before.write_bytes(kept_guard)
+        machine.write_text(PROVIDER_MACHINE.replace(total_line, total_line + f"  ssh_allow: [{json.dumps(entry)}]\n"))
+        bad_ssh.append((label, kit("install", "--config", str(machine)).returncode != 0 and guard_before.read_bytes() == kept_guard))
+    run.step("install --config refuses a malformed ssh_allow and leaves guard.yaml as it was", all(good for _, good in bad_ssh), json.dumps(bad_ssh))
     bounds = []
     for label, line, ok in (("a total of 1000", "  max_in_flight_total: 1000\n", True), ("a total of 1001", "  max_in_flight_total: 1001\n", False),
                             ("a per-project value of 0", total_line + "  max_in_flight_per_project: 0\n", False),

@@ -184,6 +184,13 @@ class Bot:
 
 
 @dataclass(frozen=True)
+class SshGrant:
+    key: str
+    host: str
+    user: str
+
+
+@dataclass(frozen=True)
 class Policy:
     deny: tuple[ToolRule, ...]
     untrusted_readers: tuple[ToolRule, ...]
@@ -197,6 +204,7 @@ class Policy:
     t3code_projects: dict[str, str] = field(default_factory=dict)
     incident_settings: dict[str, dict[str, object]] = field(default_factory=dict)
     platform_checks: dict[str, tuple[dict[str, object], ...]] = field(default_factory=dict)
+    ssh_allow: tuple[SshGrant, ...] = ()
     bots: dict[str, Bot] = field(default_factory=dict)
     home: Path = field(default_factory=faker_kit_home)
 
@@ -345,6 +353,32 @@ def parse_platform_checks(value: object) -> dict[str, tuple[dict[str, object], .
     return found
 
 
+SSH_HOST = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9.-]{0,252}\Z")
+SSH_USER = re.compile(r"\A[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}\Z")
+SSH_PROBLEM = "guard.yaml ssh_allow must be a list of {key: ~/.ssh/<file>, host: <host name or address>, user: <login>}"
+
+
+def ssh_key_path(word: str) -> str | None:
+    word = re.sub(r"\A(?:~|\$\{?HOME\}?)(?=/)", lambda _: str(Path.home()), word)
+    return posixpath.normpath(word) if word.startswith("/") else None
+
+
+def parse_ssh_allow(value: object) -> tuple[SshGrant, ...]:
+    if value is None:
+        return ()
+    if not isinstance(value, list):
+        raise PolicyError(SSH_PROBLEM)
+    found = []
+    for entry in value:
+        if not isinstance(entry, dict) or set(entry) != {"key", "host", "user"} or not all(isinstance(v, str) for v in entry.values()):
+            raise PolicyError(SSH_PROBLEM)
+        path = ssh_key_path(entry["key"])
+        if path is None or "/.ssh/" not in path or not SSH_HOST.match(entry["host"]) or not SSH_USER.match(entry["user"]):
+            raise PolicyError(SSH_PROBLEM)
+        found.append(SshGrant(entry["key"], entry["host"].lower(), entry["user"]))
+    return tuple(found)
+
+
 def parse_policy(data: object, bots: object = None, home: Path | None = None) -> Policy:
     if not isinstance(data, dict) or data.get("version") != GUARD_VERSION:
         raise PolicyError("guard.yaml must be a mapping with version: 2")
@@ -374,6 +408,7 @@ def parse_policy(data: object, bots: object = None, home: Path | None = None) ->
         t3code_projects=parse_t3code_projects(data.get("t3code_projects")),
         incident_settings=parse_incident_settings(data.get("incident_settings")),
         platform_checks=parse_platform_checks(data.get("platform_checks")),
+        ssh_allow=parse_ssh_allow(data.get("ssh_allow")),
         bots=parsed_bots,
         home=home or faker_kit_home(),
     )
@@ -1179,7 +1214,115 @@ def links_to_secret(text: str) -> str | None:
     return None
 
 
-def secret_reference(tool_name: str, args: dict) -> str | None:
+SSH_PROGRAMS = ("ssh", "scp", "rsync")
+SSH_VALUED_FLAGS = {"ssh": "BbcDEeFIiJLlmOopQRSWw", "scp": "cDFiJloPSXs", "rsync": "e"}
+SSH_REDIRECTING_FLAGS = "FIJS"
+SSH_PLAIN_OPTIONS = frozenset({
+    "batchmode", "compression", "connectionattempts", "connecttimeout", "identitiesonly", "kbdinteractiveauthentication", "loglevel",
+    "passwordauthentication", "port", "pubkeyauthentication", "requesttty", "serveralivecountmax", "serveraliveinterval",
+    "stricthostkeychecking", "userknownhostsfile",
+})
+SSH_OPTION_NAME = re.compile(r"\s*([A-Za-z]+)")
+SSH_OPERAND = re.compile(r"\A(?:([^@:/\s]+)@)?([A-Za-z0-9][A-Za-z0-9.-]*):(?!:)")
+
+
+def ssh_arguments(program: str, words: list[str]) -> tuple[list[str], str | None, list[str]] | None:
+    keys: list[str] = []
+    login: str | None = None
+    operands: list[str] = []
+    valued = SSH_VALUED_FLAGS[program]
+    i = 0
+    while i < len(words):
+        word = words[i]
+        i += 1
+        if word == "--":
+            operands += words[i:]
+            break
+        if word.startswith("--"):
+            name, eq, value = word.partition("=")
+            if program != "rsync" or name != "--rsh":
+                continue
+            if not eq and i >= len(words):
+                return None
+            word, i = (f"-e{value}", i) if eq else (f"-e{words[i]}", i + 1)
+        elif not word.startswith("-") or word == "-":
+            operands.append(word)
+            if program == "ssh" and len(operands) == 2:
+                break
+            continue
+        for k, flag in enumerate(word[1:], 1):
+            if flag not in valued:
+                continue
+            value = word[k + 1:]
+            if not value:
+                if i >= len(words):
+                    return None
+                value, i = words[i], i + 1
+            if flag in SSH_REDIRECTING_FLAGS:
+                return None
+            if flag == "i":
+                keys.append(value)
+            elif flag == "l" and program == "ssh":
+                login = value
+            elif flag == "o":
+                named = SSH_OPTION_NAME.match(value)
+                if not named or named.group(1).lower() not in SSH_PLAIN_OPTIONS:
+                    return None
+            elif flag == "e":
+                inner = split_words(value)
+                nested = ssh_arguments("ssh", inner[1:]) if inner[:1] == ["ssh"] else None
+                if nested is None or nested[2]:
+                    return None
+                keys += nested[0]
+                login = nested[1]
+            break
+    return keys, login, operands
+
+
+def ssh_targets(program: str, login: str | None, operands: list[str]) -> list[tuple[str | None, str]]:
+    if program == "ssh":
+        user, at, host = operands[0].rpartition("@") if operands else ("", "", "")
+        return [(user if at else login, host.lower())] if SSH_HOST.match(host) else []
+    return [(remote.group(1), remote.group(2).lower()) for operand in operands if (remote := SSH_OPERAND.match(operand))]
+
+
+def ssh_grant_hits(segment: str, grants: tuple[SshGrant, ...]) -> int | None:
+    words = shell_words(segment.strip(), keep_path=True)
+    parsed = ssh_arguments(words[0], words[1:]) if words and words[0] in SSH_PROGRAMS else None
+    if parsed is None or not parsed[0]:
+        return None
+    keys, login, operands = parsed
+    targets = ssh_targets(words[0], login, operands)
+    hits = 0
+    for key in keys:
+        path = ssh_key_path(key)
+        allowed = {(g.user, g.host) for g in grants if ssh_key_path(g.key) == path}
+        if path is None or not targets or not all(target in allowed for target in targets) or segment.count(key) != keys.count(key):
+            return None
+        hits += len(SECRET_TEXT.findall(without_attachments(key)))
+    return hits if len(SECRET_TEXT.findall(without_attachments(" ".join(words)))) == hits else None
+
+
+def ssh_grants_cover(text: str, total: int, grants: tuple[SshGrant, ...]) -> bool:
+    seen = covered = 0
+    for segment in scan_shell(text)[0]:
+        found = len(SECRET_TEXT.findall(without_attachments(segment)))
+        if found:
+            seen += found
+            covered += found if ssh_grant_hits(segment, grants) == found else 0
+    return total == seen == covered
+
+
+def secret_hit(text: str, grants: tuple[SshGrant, ...]) -> str | None:
+    plain = without_attachments(text)
+    if not grants:
+        found = SECRET_TEXT.search(plain)
+        return found.group(0) if found else None
+    hits = [hit.group(0) for hit in SECRET_TEXT.finditer(plain)]
+    return None if not hits or ssh_grants_cover(text, len(hits), grants) else hits[0]
+
+
+def secret_reference(tool_name: str, args: dict, grants: tuple[SshGrant, ...] = ()) -> str | None:
     if any(fnmatch.fnmatchcase(tool_name, pattern) for pattern in CHAT_TOOLS):
         return None
     for text in scanned_text(tool_name, args):
@@ -1187,9 +1330,9 @@ def secret_reference(tool_name: str, args: dict) -> str | None:
             for words in shell_commands(text):
                 if SECRET_SEGMENTS.match(" ".join(words)):
                     return " ".join(words)[:60]
-        found = SECRET_TEXT.search(without_attachments(text))
+        found = secret_hit(text, grants if tool_name == "terminal" else ())
         if found:
-            return found.group(0)
+            return found
         escaped = links_to_secret(text)
         if escaped:
             return escaped
@@ -1215,7 +1358,7 @@ def decide(policy: Policy, profile: str, tool_name: str, args: dict, now: Callab
         if rule.matches(tool_name, args):
             return block(f"{tool_name} matches deny rule `{rule.label()}`")
     try:
-        secret = secret_reference(tool_name, args)
+        secret = secret_reference(tool_name, args, policy.ssh_allow)
     except ScanLimit as limit:
         return block(f"{tool_name} is blocked for every bot: {limit.reason}")
     if secret:
