@@ -774,6 +774,7 @@ SSH_ALLOWED = (
     f'ssh -i "$HOME/.ssh/deploy_key" -l root {SSH_HOST} uptime',
     f"timeout 60 ssh -i {SSH_KEY} root@{SSH_HOST} 'df -h | tail -3'",
     f"ssh -i {SSH_KEY} -o UserKnownHostsFile=/dev/null -l root {SSH_HOST} uptime",
+    f"ssh -i {SSH_KEY} -L 8080:localhost:80 -N root@{SSH_HOST}", f"scp -s -i {SSH_KEY} root@{SSH_HOST}:/var/log/syslog ./syslog",
     f"scp -i {SSH_KEY} root@{SSH_HOST}:/var/log/syslog ./syslog",
     f"scp -i {SSH_KEY} -P 22 ./build.tgz root@{SSH_HOST}:/srv/",
     f"rsync -avz -e 'ssh -i {SSH_KEY}' ./site/ root@{SSH_HOST}:/srv/site/",
@@ -800,6 +801,8 @@ SSH_REFUSED = (
     f"echo -J jump@10.0.0.9 | xargs ssh -i {SSH_KEY} root@{SSH_HOST}", f"ssh -i {SSH_KEY} -l admin root@{SSH_HOST} uptime",
     f"ssh -i {SSH_KEY} -E ./ssh.log root@{SSH_HOST} uptime", f"scp -i {SSH_KEY} -D ./server root@{SSH_HOST}:/etc/hosts .",
     f"ssh -i {SSH_KEY} -o UserKnownHostsFile=/etc/cron.d/x root@{SSH_HOST} uptime",
+    f"ssh -i {SSH_KEY} -o PermitLocalCommand=yes -o 'LocalCommand=cat {SSH_KEY}' root@{SSH_HOST} uptime",
+    f"ssh -i {SSH_KEY} -o PermitLocalCommand=yes -o LocalCommand=./grab root@{SSH_HOST} uptime", f"ssh -i {SSH_KEY} -o SendEnv=* root@{SSH_HOST} uptime",
     f"K=~/.ssh/deploy_key ssh root@{SSH_HOST} uptime", f"bash -c 'ssh -i {SSH_KEY} root@{SSH_HOST} uptime; cat {SSH_KEY}'",
 )
 
