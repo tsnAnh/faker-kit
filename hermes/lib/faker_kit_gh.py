@@ -328,6 +328,9 @@ class Gh:
     def set_pull_body(self, number: int, body: str) -> None:
         self.run(["api", "-X", "PATCH", f"repos/{self.repo}/pulls/{int(number)}", "-f", f"body={body}"])
 
+    def comment(self, number: int, body: str) -> None:
+        self.run(["api", "-X", "POST", f"repos/{self.repo}/issues/{int(number)}/comments", "--input", "-"], input=json.dumps({"body": body}))
+
     def add_label(self, number: int, label: str) -> None:
         self.run(["api", "-X", "POST", f"repos/{self.repo}/issues/{int(number)}/labels", "-f", f"labels[]={label}"])
 

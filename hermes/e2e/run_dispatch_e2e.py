@@ -1347,9 +1347,10 @@ def launch_scenario(run: Run) -> None:
         + CHANGES_FIXTURE_LINE + "\n" + MAC_TEST_FIXTURE_LINE + "\n", decided=False)))
     run.step("launch starts a brief that lists the owner's decisions", answered[0] == 0 and len(run.claude_log.read_text().splitlines()) == sessions_decided + 1, answered[2].strip())
     seen_rule = json.loads(run.claude_log.read_text().splitlines()[-1])["argv"][1]
-    sentence = "Never guess an open requirement: copy the existing pattern or leave it out"
-    run.step("the launch footer tells the session not to decide an unspecified requirement, to follow the existing pattern or leave it out and list it under Open questions, once",
-             seen_rule.count(sentence) == 1 and seen_rule.count("list it under Open questions") == 1 and seen_rule.endswith(prompt_rule.FAKER_FOOTER + coding_rule.SESSION_CODING_FOOTER)
+    sentence = "Never ask on a technical or implementation question: copy the existing pattern or take the safest default"
+    run.step("the launch footer tells the session never to ask a technical question, to list its default under Defaults taken, and to keep Owner decisions to the owner-only classes, once",
+             seen_rule.count(sentence) == 1 and seen_rule.count("under Defaults taken") == 1 and seen_rule.count("Owner decisions is only for spending money") == 1
+             and "Open questions" not in seen_rule and seen_rule.endswith(prompt_rule.FAKER_FOOTER + coding_rule.SESSION_CODING_FOOTER)
              and sentence in prompt_rule.SUMMARY_RULE, seen_rule[-300:].replace("\n", " "))
     operating = (HERMES / "profiles" / "OPERATING.md").read_text()
     dispatch = dispatch_skill.reference("launch-a-unit.md")
@@ -1369,6 +1370,14 @@ def launch_scenario(run: Run) -> None:
              "Never decide an open requirement or UI choice yourself: put it to the owner with `clarify` (real options, recommended first) or return it to the chief." in dispatch
              and "ACCEPTANCE, OWNER DECISIONS, CHANGES, NEEDS-MAC-TEST, VERIFY," in dispatch
              and all(re.search(r"^OWNER DECISIONS: none: \S", t, re.M) for t in templates), "")
+    dispatch_all = dispatch_skill.all_text()
+    run.step("the guide, the chief skill and the dispatch skill give the owner only the owner-only classes: a technical question is decided with the safest default "
+             "and recorded as Decided on the pull request, "
+             "and the chief's one card names project, pull request and the concrete choice in Vietnamese",
+             "Never ask the owner a technical or implementation question" in operating and "Owner-only classes: spending money or changing billing or limits" in operating
+             and "Every technical or implementation question is decided by you or the project bot with the safest default" in chief
+             and "never a generic \"Go ahead with this?\"" in chief and "the concrete choice in Vietnamese" in chief
+             and "A technical question (`bot_decision`) is yours" in dispatch_all and "Only the guide's owner-only classes go to the chief" in dispatch_all, "")
     chief_handoff = "the line is `Owner decisions: none: <why>`"
     run.step("the brief's OWNER DECISIONS: none line (the shipped templates), the chief's handoff line, and launch's check stay as inputs",
              chief_handoff in chief and "then a line `Owner decisions: <the `owner_decisions` line `faker-kit handoff` printed>`, then a line `Requirements packet:" in chief, "")

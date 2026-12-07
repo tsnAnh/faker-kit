@@ -41,10 +41,12 @@ OPS_FOOTER = (
 )
 OPS_RULE = OPS_FOOTER.strip().removeprefix("Ops rule: ")
 SUMMARY_FOOTER = (
-    "\nClosing summary rule: before ending, post a pull request comment starting `Closing summary:` with Done, Skipped, Open questions, Blockers. "
+    "\nClosing summary rule: before ending, post a pull request comment starting `Closing summary:` with Done, Skipped, Defaults taken, Owner decisions, Blockers. "
     "Open the pull request ready, or a draft with that summary if you cannot finish. "
     "Whatever the brief says, the pull request body's first line is `Unit: <unit-id>`. "
-    "Never guess an open requirement: copy the existing pattern or leave it out, and list it under Open questions. "
+    "Never ask on a technical or implementation question: copy the existing pattern or take the safest default, and list it with why under Defaults taken. "
+    "Owner decisions is only for spending money or changing billing or limits, publishing or releasing to users or a store, an account or credential only the owner can give, "
+    "deleting user data, a legal call, or a product scope change the owner did not ask for; name the choice and your default, else write `none`. "
     "A check you could not run starts Blockers: `local checks not run: <check>, <why>`.\n"
 )
 SUMMARY_RULE = SUMMARY_FOOTER.strip().removeprefix("Closing summary rule: ")
@@ -52,7 +54,7 @@ STATUS_COMMAND = ("curl -sS -m 20 --retry 3 '{url}' -H 'X-Gitlab-Token: {token}'
                   '--data-urlencode "note=ONE LINE"')
 STATUS_FOOTER = (
     "\nStatus rule: run this to say where you are, and never print or commit its token: `{command}`. STATE: `working` when you start and before a long build, "
-    "`blocked` only for a missing credential or service (note: which), never a question: list it under Open questions, "
+    "`blocked` only for a missing credential or service (note: which), never a question: take the safest default, "
     "`{done}, `failed` when you cannot deliver (note: why). If it fails, go on.\n"
 )
 DONE_PULL = "done` once the pull request is open or updated, your summary is posted and each check ran or is named as not run"

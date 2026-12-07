@@ -144,7 +144,7 @@ def reports_scenario(run: Run, machine_yaml: str) -> None:
              started[0] == 0 and found is not None and prompt.endswith(rule + ".") is False and len(prompt) - prompt.index("\nStatus rule:") < 750 and prompt.count("Status rule:") == 1
              and found.group(1) == "https://hermes.example.com/p/meo-beo/webhooks/meo-beo-session" and found.group(2) == token and HOOK_KEY not in prompt
              and found.group(3) == "launched-a" and found.group(5) == session_report_key(HOOK_KEY, PROJECT, "launched-a", nonce)
-             and "`blocked` only for a missing credential or service" in prompt and "never a question: list it under Open questions" in prompt
+             and "`blocked` only for a missing credential or service" in prompt and "never a question: take the safest default" in prompt
              and "each check ran or is named as not run" in prompt, prompt[-420:])
     first_file = reports().path("launched-a")
     run.step("session reports: the nonce is on the unit card, the report file is written first at 0600 in a private folder as launched, and the launch output, kit logs and card hold no token or key",
