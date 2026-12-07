@@ -142,10 +142,16 @@ class Gates:
         self.hermes_bins = [Path(folder) / "hermes" for folder in env["PATH"].split(":") if (Path(folder) / "hermes").is_file()]
         self.fake = work / "wake-fake"
         self.fake.mkdir()
+        self.real_wrapper = self.fake / "real-faker-kit"
+        shutil.copy2(self.wrapper, self.real_wrapper)
 
     def tick(self, job: str, home: Path | None = None) -> subprocess.CompletedProcess[str]:
         env = {"PATH": "/usr/bin:/bin", "HERMES_HOME": str(home or self.scripts[job].parent.parent)}
         return subprocess.run([sys.executable, str(self.scripts[job])], env=env, cwd=self.hermes, capture_output=True, text=True, timeout=120, check=False)
+
+    def mark_told(self, *keys: str) -> subprocess.CompletedProcess[str]:
+        argv = [str(self.real_wrapper), "loop", "told", *(part for key in keys for part in ("--key", key))]
+        return subprocess.run(argv, env={**self.env, "HERMES_HOME": str(self.chief_profile)}, capture_output=True, text=True, timeout=120, check=False)
 
     def snapshot(self, job: str) -> tuple[bytes, int] | None:
         path = self.states[job]
@@ -1395,17 +1401,54 @@ class Gates:
             outcome[label] = self.failed(self.tick(LOOP), message)
         step("when faker-kit loop --all fails or prints an unexpected shape the loop gate exits non-zero with a short message and nothing on stdout, so the chief runs the pass itself",
              all(outcome.values()), json.dumps(outcome))
-        cause = {"org": "acme", "kind": "billing_blocked", "cause": '"The job was not started because recent account payments have failed"', "repos": ["acme/shop", "acme/crm"]}
+        shop_pull = {"repo": "acme/shop", "number": 23, "title": "fix(ads): G-rated ads only before SDK initializes", "url": "https://github.com/acme/shop/pull/23"}
+        crm_pull = {"repo": "acme/crm", "number": 9, "title": "feat(crm): export contacts", "url": "https://github.com/acme/crm/pull/9"}
+        cause = {"org": "acme", "kind": "billing_blocked", "cause": '"The job was not started because recent account payments have failed"', "repos": ["acme/shop", "acme/crm"],
+                 "pulls": [crm_pull, shop_pull]}
+        other = {**cause, "org": "other", "repos": ["other/a", "other/b"], "pulls": [{**shop_pull, "repo": "other/a", "number": 4, "url": "https://github.com/other/a/pull/4"}]}
+
+        def notice_lines(done: subprocess.CompletedProcess[str]) -> list[str]:
+            return [row for row in done.stdout.splitlines() if row.startswith(NOTICE_PREFIX)]
+
+        def notice_key(line: str) -> str:
+            return line.rpartition("Told key: ")[2]
+
         self.program("loop", loop_json([]))
         self.program("loop-ci", json.dumps({"causes": [cause], "unread": []}))
-        told = self.tick(LOOP)
-        notices = [row for row in told.stdout.splitlines() if row.startswith(NOTICE_PREFIX)]
+        first = self.tick(LOOP)
         again = self.tick(LOOP)
-        self.program("loop-ci", json.dumps({"causes": [cause, {**cause, "org": "other", "repos": ["other/a", "other/b"]}], "unread": []}))
+        shown_lines = notice_lines(first)
+        step("a cause blocking CI on two repositories of one org prints one notice naming both repositories and each waiting pull request with its number, title and link",
+             self.woke(first, LOOP_REASON) and len(shown_lines) == 1 and "acme/shop, acme/crm" in shown_lines[0] and "payments have failed" in shown_lines[0]
+             and 'acme/shop#23 "fix(ads): G-rated ads only before SDK initializes" https://github.com/acme/shop/pull/23' in shown_lines[0]
+             and 'acme/crm#9 "feat(crm): export contacts" https://github.com/acme/crm/pull/9' in shown_lines[0], first.stdout)
+        step("the loop gate does not mark a notice told when it prints it: the next tick prints the same notice again, and no told record exists until the chief marks one",
+             notice_lines(again) == shown_lines and self.woke(again, LOOP_REASON) and not list(self.gates.glob("**/faker-kit-loop-ci-causes.json")), again.stdout)
+        marked = self.mark_told(notice_key(shown_lines[0]))
+        silent = self.tick(LOOP)
+        repeat = self.mark_told(notice_key(shown_lines[0]))
+        step("faker-kit loop told records the notice's key in the loop job's told state: the next tick is quiet, and recording it again is harmless",
+             marked.returncode == 0 and json.loads(marked.stdout)["told"] == [notice_key(shown_lines[0])] and self.silent(silent)
+             and repeat.returncode == 0 and json.loads(repeat.stdout)["told"] == [] and json.loads(repeat.stdout)["already_told"] == [notice_key(shown_lines[0])],
+             marked.stdout + repeat.stdout + repeat.stderr)
+        self.program("loop-ci", json.dumps({"causes": [cause, other], "unread": []}))
         second = self.tick(LOOP)
-        step("a cause blocking CI on two repositories of one org prints one notice naming both, the next tick prints none, and a second org's cause prints its own once",
-             self.woke(told, LOOP_REASON) and len(notices) == 1 and "acme/shop, acme/crm" in notices[0] and "payments have failed" in notices[0] and self.silent(again)
-             and len([row for row in second.stdout.splitlines() if row.startswith(NOTICE_PREFIX)]) == 1 and "other/a" in second.stdout, told.stdout + second.stdout)
+        step("a second org's cause prints its own notice, once the first was told",
+             len(notice_lines(second)) == 1 and "other/a, other/b" in second.stdout and "acme/shop" not in second.stdout, second.stdout)
+        self.mark_told(notice_key(notice_lines(second)[0]))
+        third = {**shop_pull, "number": 24, "title": "chore: bump", "url": "https://github.com/acme/shop/pull/24"}
+        self.program("loop-ci", json.dumps({"causes": [{**cause, "pulls": [*cause["pulls"], third]}, other], "unread": []}))
+        grown = self.tick(LOOP)
+        step("a pull request that starts waiting on the same cause after the notice was told makes a new notice that names all three pull requests",
+             len(notice_lines(grown)) == 1 and all(f"#{number} " in notice_lines(grown)[0] for number in (9, 23, 24))
+             and notice_key(notice_lines(grown)[0]) != notice_key(shown_lines[0]), grown.stdout)
+        refused = self.mark_told("2026-12-07|acme|billing_blocked|nothing")
+        outsider = subprocess.run([str(self.real_wrapper), "loop", "told", "--key", notice_key(shown_lines[0])], env={**self.env, "HERMES_HOME": str(self.profile)},
+                                  capture_output=True, text=True, timeout=120, check=False)
+        mixed = self.mark_told(notice_key(shown_lines[0]), "ask|shop|question|faker-kit:shop:item-summary-9", "not a key")
+        step("faker-kit loop told refuses a key the gate never printed, records nothing from a call that holds one, and is not a project bot's action",
+             refused.returncode == 1 and "not a key the loop gate printed" in refused.stderr and mixed.returncode == 1 and "nothing was recorded" in mixed.stderr
+             and outsider.returncode == 1 and "not one of" in outsider.stderr and not list(self.gates.glob("**/faker-kit-loop-asks.json")), refused.stderr + mixed.stderr + outsider.stderr)
         self.program("loop-ci", None)
         shutil.rmtree(self.gates, ignore_errors=True)
         step("the loop gate keeps no state of its own", not self.gates.exists() or not any(self.gates.glob("**/faker-kit-loop*")), "no loop gate file under the gates folder")
@@ -1530,6 +1573,12 @@ class Gates:
             done = self.tick(LOOP)
             return json.loads(done.stdout.splitlines()[2]).get("owner_story", []) if wakes(done.stdout) else []
 
+        def heard() -> list[dict]:
+            rows = told()
+            if rows:
+                self.mark_told(*(key for found in rows for key in found["keys"]))
+            return rows
+
         original = {key: shown.get(key) for key in ("body", "merged_at", "state")}
         update(lambda state: state.setdefault("commit_dates", {}).__setitem__(head, pushed(10)))
         update(lambda state: state.setdefault("job_logs", {}).__setitem__("51", "FAILED tests/test_paywall.py::test_trial - boom\n= 17 failed, 477 passed in 4s =\n"))
@@ -1543,14 +1592,21 @@ class Gates:
              red.returncode == 0 and self.loop_runs() == 1 and keys <= set(file.get("sent", [])) and [r["ci"] for r in file.get("story", {}).get("rows", [])] == ["red"], self.say(red))
         again = self.tick(BABYSIT)
         first = told()
-        step("story: the chief's loop gate hands over the red once, with the failing check, the counts, the fixing fact and the link, and starts nothing on the next babysit tick",
+        step("story: the chief's loop gate hands over the red with the failing check, the counts, the fixing fact, the link and the keys to mark it told, and starts nothing on the next babysit tick",
              self.loop_runs() == 1 and len(first) == 1 and first[0]["events"] == ["red"] and first[0]["failed"] == ["build"] and first[0]["fixing"] == "nobody yet"
-             and "17 of 494 tests failed" in str(first[0]["log"]) and first[0]["url"].endswith(f"/pull/{number}") and "keys" not in first[0] and again.returncode == 0, json.dumps(first)[:300])
-        step("story: a second run of the chief's loop gate with the same snapshot is quiet", told() == [] and self.silent(self.tick(LOOP)), "")
+             and "17 of 494 tests failed" in str(first[0]["log"]) and first[0]["url"].endswith(f"/pull/{number}") and first[0]["keys"] == [f"shop#{number}|red|1", f"shop#{number}|msg|1"]
+             and again.returncode == 0, json.dumps(first)[:300])
+        repeated = told()
+        step("story: the loop gate marks nothing told when it shows a row, so a second run with the same snapshot shows the same row, with the same keys and no told record",
+             repeated == first and not list(self.gates.glob("**/faker-kit-loop-story.json")), json.dumps(repeated)[:200])
+        marked = self.mark_told(*first[0]["keys"])
+        step("story: faker-kit loop told with the row's keys makes the next run of the gate quiet", marked.returncode == 0 and told() == [] and self.silent(self.tick(LOOP)), marked.stderr)
         checks(True)
         green = self.tick(BABYSIT)
-        step("story: when the head turns green after a told red the babysit gate starts the loop job again, and the chief's gate hands over one green and then nothing",
-             green.returncode == 0 and self.loop_runs() == 2 and [r["events"] for r in told()] == [["green"]] and told() == [], self.say(green))
+        green_rows = told()
+        step("story: when the head turns green after a told red the babysit gate starts the loop job again, and the chief's gate shows one green until it is told, then nothing",
+             green.returncode == 0 and self.loop_runs() == 2 and [r["events"] for r in green_rows] == [["green"]] and told() == green_rows
+             and (self.mark_told(*green_rows[0]["keys"]).returncode == 0) and told() == [], self.say(green))
         checks(False)
         self.tick(BABYSIT)
         checks(True)
@@ -1562,8 +1618,8 @@ class Gates:
         after_first_run()
         row("owner")
         self.tick(BABYSIT)
-        owner_merge = told()
-        step("story: the merge of a chief unit is left to the chief's own part news, and the merge of a unit the owner asked for directly is handed over once",
+        owner_merge = heard()
+        step("story: the merge of a chief unit is left to the chief's own part news, and the merge of a unit the owner asked for directly is handed over until it is told, then never again",
              chief_merge == [] and [r["events"] for r in owner_merge] == [["merged"]] and told() == [], json.dumps([chief_merge, owner_merge])[:300])
         update(lambda state: next(pull for pull in state["pulls"] if pull["number"] == number).update(state="open", merged_at=None))
         update(lambda state: next(pull for pull in state["pulls"] if pull["number"] == number).update(**{key: value for key, value in original.items() if key != "body"}, body=original["body"]))
@@ -1601,6 +1657,10 @@ class Gates:
         step("writers story: the chief's story hands a two-writers row over once, naming the kept and the second unit, and nothing once its key is told",
              [r["events"] for r in handed] == [["two-writers"]] and handed[0]["kept"] == "dbl-old" and handed[0]["second"] == "dbl-new" and handed[0]["keys"] == [two["key"]]
              and kit(self.chief_profile, "loop", "story", "--told-stdin", feed=json.dumps({"told": [two["key"]]})).get("story") == [], json.dumps(handed)[:300])
+        recorded = self.mark_told(row["key"], two["key"])
+        record = self.gates / self.chief_name / "faker-kit-loop-story.json"
+        step("story: faker-kit loop told takes the keys the real story prints for a failed default branch and for two writers on one branch into the story record the loop gate reads",
+             recorded.returncode == 0 and {row["key"], two["key"]} <= set(json.loads(record.read_text())), recorded.stdout + recorded.stderr)
         update(lambda state: state["check_runs"].pop(main_head, None))
         if held is None:
             units.unlink()
@@ -1826,17 +1886,23 @@ class Gates:
         self.program("loop-asks", json.dumps({"asks": [first_ask]}))
         woke = self.tick(LOOP)
         again = self.tick(LOOP)
-        step("owner asks: an owner question wakes the chief once with the ask as data, and the next tick is quiet",
-             self.woke(woke, LOOP_REASON) and json.loads(woke.stdout.splitlines()[2]) == {"due_waiting": [], "to_report": [], "owner_asks": [first_ask]} and self.silent(again), self.say(woke))
+        step("owner asks: an owner question wakes the chief with the ask as data, and until the chief marks it told every next tick shows it again",
+             self.woke(woke, LOOP_REASON) and json.loads(woke.stdout.splitlines()[2]) == {"due_waiting": [], "to_report": [], "owner_asks": [first_ask]}
+             and again.stdout == woke.stdout and not list(self.gates.glob("**/faker-kit-loop-asks.json")), self.say(woke))
+        marked = self.mark_told(first_ask["key"])
+        quiet = self.tick(LOOP)
+        step("owner asks: faker-kit loop told with the ask's key makes the next tick quiet", marked.returncode == 0 and self.silent(quiet), marked.stderr + self.say(quiet))
         self.program("loop-asks", json.dumps({"asks": [first_ask, question]}))
         second = self.tick(LOOP)
-        step("owner asks: a second ask wakes the chief with only the new one",
+        step("owner asks: a second ask wakes the chief with only the one not told yet",
              self.woke(second, LOOP_REASON) and json.loads(second.stdout.splitlines()[2])["owner_asks"] == [question], self.say(second))
+        self.mark_told(question["key"])
         self.program("loop-asks", json.dumps({"asks": []}))
         self.tick(LOOP)
         self.program("loop-asks", json.dumps({"asks": [question]}))
         back = self.tick(LOOP)
-        step("owner asks: an ask that went away and came back is a new ask", self.woke(back, LOOP_REASON) and json.loads(back.stdout.splitlines()[2])["owner_asks"] == [question], self.say(back))
+        step("owner asks: an ask that went away and came back is a new ask, because the gate forgets the told keys of asks that are no longer current",
+             self.woke(back, LOOP_REASON) and json.loads(back.stdout.splitlines()[2])["owner_asks"] == [question], self.say(back))
         self.program("loop-asks", "not json", code=1)
         broken = self.tick(LOOP)
         step("owner asks: a loop asks that cannot be read leaves the tick quiet, never a failed one", self.silent(broken), self.say(broken))

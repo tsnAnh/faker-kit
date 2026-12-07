@@ -35,12 +35,28 @@ if (HERE.parent / "vendor").is_dir() and str(HERE.parent / "vendor") not in sys.
 import faker_kit_aftermath as after
 import faker_kit_ci_red as red
 import faker_kit_main_red as main_red
+import faker_kit_told as told_store
 import yaml
 from faker_kit_aftermath_watch import Aftermath, Hooks
 from faker_kit_andon import LABEL, MACHINE, Andon, AndonError, Cord, clean_reason, issue_body
 from faker_kit_asks import finished_units, owner_asks
 from faker_kit_attachments import Attachment, cloud_text, stage, stored, thread_text
-from faker_kit_attempts import FOLLOW_UP, SESSION_MARK, MergedCheck, Verdict, earlier_attempts, judge, merged_answer, merged_of, named_elsewhere, owner_of, replacement_of, unit_pulls_of, work_owners
+from faker_kit_attempts import (
+    FOLLOW_UP,
+    SESSION_MARK,
+    MergedCheck,
+    Verdict,
+    clean_text,
+    earlier_attempts,
+    judge,
+    merged_answer,
+    merged_of,
+    named_elsewhere,
+    owner_of,
+    replacement_of,
+    unit_pulls_of,
+    work_owners,
+)
 from faker_kit_backfill import backfill, backfill_refs
 from faker_kit_batch import HeldRunners, read_steps, run_steps
 from faker_kit_canary import Canary, GithubWorld, Plan, Said, quota_held, turn_failed
@@ -347,8 +363,9 @@ LAND_VERIFICATIONS_PER_PASS = 2
 COMPARE_FILE_LIMIT = 300
 REVIEW_COMMITS_READ = 3
 SHA = re.compile(r"\A[0-9a-f]{40}\Z")
+CI_NOTICE_TITLE = 80
 UPDATED_AT = re.compile(r"\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z")
-LOOP_ACTIONS = {"chief": ("show", "set", "digest", "migrate", "reconcile", "backfill", "close", "check", "align", "title", "ci", "asks", "story"),
+LOOP_ACTIONS = {"chief": ("show", "set", "digest", "migrate", "reconcile", "backfill", "close", "check", "align", "title", "ci", "asks", "story", "told"),
                 "project": ("show", "set", "migrate", "unit", "reconcile", "ready", "land", "backfill", "close", "check", "title", "thread")}
 ROLE_COMMANDS = {
     "project": {"launch", "merge", "status", "andon", "incidents", "issues", "loop", "news", "session", "item", "pickup", "host", "packet", "gateway", "batch"},
@@ -1072,6 +1089,23 @@ class Kit:
         bots = [(bot.name, str(bot.project)) for bot in self.policy().projects().values() if bot.project not in self.hidden_projects()]
         return owner_story(self.home, bots, told, self.now(), lambda project, job: gh[project].job_log(job, LOG_READ_BYTES, LOG_READ_SECONDS))
 
+    def loop_told(self, caller: Bot, keys: list[str]) -> dict:
+        if not keys or len(keys) > told_store.MAX_TOLD_KEYS:
+            raise Refused(f"loop told takes 1 to {told_store.MAX_TOLD_KEYS} --key values: the keys the loop gate printed for the rows the owner's clarify card covered")
+        buckets: dict[str, set[str]] = {}
+        for key in keys:
+            bucket = told_store.bucket_of(key)
+            if bucket is None:
+                raise Refused(f"loop told: {key[:80]!r} is not a key the loop gate printed (an owner_asks row's key, an owner_story row's keys, or a notice's told key); nothing was recorded")
+            buckets.setdefault(bucket, set()).add(key)
+        recorded: list[str] = []
+        try:
+            for bucket, found in sorted(buckets.items()):
+                recorded += sorted(told_store.add(self.home, caller.name, told_store.LOOP_JOB, bucket, found))
+        except OSError as err:
+            raise Refused(f"loop told could not write the told record ({type(err).__name__}); run it again") from err
+        return {"told": recorded, "already_told": sorted(set(keys) - set(recorded))}
+
     def ci_causes(self, caller: Bot) -> dict:
         causes: dict[tuple[str, str], dict] = {}
         unread = []
@@ -1085,9 +1119,11 @@ class Kit:
                     state = self.ci_state(gh, head, gh.check_runs(head), gh.statuses(head))
                     if state.kind in CI_STUCK_KINDS:
                         cause = state.detail if state.kind == "billing_blocked" else state.kind
-                        row = causes.setdefault((gh.repo.split("/")[0], cause), {"org": gh.repo.split("/")[0], "kind": state.kind, "cause": cause, "repos": []})
+                        row = causes.setdefault((gh.repo.split("/")[0], cause), {"org": gh.repo.split("/")[0], "kind": state.kind, "cause": cause, "repos": [], "pulls": []})
                         if gh.repo not in row["repos"]:
                             row["repos"].append(gh.repo)
+                        number = int(pull["number"])
+                        row["pulls"].append({"repo": gh.repo, "number": number, "title": clean_text(str(pull.get("title") or ""), CI_NOTICE_TITLE), "url": f"https://github.com/{gh.repo}/pull/{number}"})
             except Refused as err:
                 unread.append({"repo": str(bot.repo), "reason": str(err)[:120]})
         return {"causes": [row for row in causes.values() if len(row["repos"]) > 1], "unread": unread}
@@ -4500,10 +4536,11 @@ def parser() -> argparse.ArgumentParser:
     cmd.add_argument("--who")
     cmd = sub.add_parser("loop")
     cmd.add_argument("action", nargs="?", default="show",
-                     choices=["show", "set", "digest", "migrate", "unit", "reconcile", "ready", "land", "backfill", "close", "check", "align", "title", "ci", "asks", "story", "thread"])
+                     choices=["show", "set", "digest", "migrate", "unit", "reconcile", "ready", "land", "backfill", "close", "check", "align", "title", "ci", "asks", "story", "told", "thread"])
     cmd.add_argument("id", nargs="?", type=part_or_unit)
     cmd.add_argument("--thread", help="loop thread: the T3 Code threadId, recorded on the unit card")
     cmd.add_argument("--told-stdin", action="store_true", help='loop story: read {"told": [...keys]} on stdin, the keys the chief gate already handed on')
+    cmd.add_argument("--key", dest="keys", action="append", default=[], metavar="KEY", help="loop told: a key the loop gate printed for a row the owner saw; repeatable")
     cmd.add_argument("--dry-run", action="store_true", help="loop migrate, backfill, close: print what would change; writes nothing")
     cmd.add_argument("--apply", action="store_true", help="loop migrate: create the cards, then the cutover marker; loop backfill: rewrite the card bodies")
     cmd.add_argument("--part", type=int, help="loop unit: the part this unit serves")
@@ -4676,11 +4713,16 @@ def run_command(args: argparse.Namespace, kit: Kit, who: str, stdin: IO[bytes]) 
             raise Refused("loop runs in the chief of staff's or a project bot's chat or job")
         if args.told_stdin and args.action != "story":
             raise Refused("--told-stdin belongs to loop story")
-        if args.action == "story":
-            if "story" not in LOOP_ACTIONS[caller.role]:
-                raise Refused(f"loop story is not one of {caller.name}'s actions ({', '.join(LOOP_ACTIONS[caller.role])})")
+        if args.keys and args.action != "told":
+            raise Refused("--key belongs to loop told")
+        if args.action in ("story", "told"):
+            if args.action not in LOOP_ACTIONS[caller.role]:
+                raise Refused(f"loop {args.action} is not one of {caller.name}'s actions ({', '.join(LOOP_ACTIONS[caller.role])})")
             if args.id is not None or args.state or args.pr or args.waits_on or args.reported or args.evidence or args.part is not None or args.dry_run or args.apply or args.all:
-                raise Refused("loop story takes no arguments except --told-stdin")
+                raise Refused(f"loop {args.action} takes no arguments except {'--key' if args.action == 'told' else '--told-stdin'}")
+        if args.action == "told":
+            return kit.loop_told(caller, args.keys)
+        if args.action == "story":
             return kit.loop_story(caller, parse_told(stdin.read(MAX_TOLD_READ)) if args.told_stdin else set())
         return kit.loop(caller, args.action, args.id, args.state, args.pr, args.waits_on, args.reported, args.all, args.evidence, args.dry_run, args.apply, args.part,
                         args.reason, args.close_as, args.title, args.text, args.refs, args.thread)

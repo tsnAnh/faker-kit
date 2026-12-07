@@ -2879,7 +2879,7 @@ def install_scenario(run: Run, work: Path) -> None:
              chief_jobs.get("faker-kit-loop", {}).get("script") == "faker-kit-loop-gate.py" and not chief_jobs.get("faker-kit-digest", {}).get("script")
              and sorted(p.name for p in chief_scripts.iterdir())
              == ["faker-kit-kanban-cleanup-gate.py", "faker-kit-loop-gate.py", "faker-kit-webhooks-gate.py",
-                "faker_kit_cron_list.py", "faker_kit_gate.py", "faker_kit_gate_chief.py", "faker_kit_story.py"]
+                "faker_kit_cron_list.py", "faker_kit_gate.py", "faker_kit_gate_chief.py", "faker_kit_story.py", "faker_kit_told.py"]
              and all("\nKIT_OWNED = True\n" in p.read_text() and '"@' not in p.read_text() for p in chief_scripts.iterdir()), ", ".join(sorted(p.name for p in chief_scripts.iterdir())))
     project_jobs = {j["name"]: j for j in json.loads((hermes / "profiles" / BOT / "jobs.json").read_text())}
     run.step("install.sh gives every bot the chat voice: a lone greeting such as \"ê\" is a conversation in the owner's language, and a bot never recites its own instructions",
