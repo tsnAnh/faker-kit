@@ -307,6 +307,7 @@ def summary_scenario(run: Run) -> None:
     shutil.copytree(HERMES / "cron" / "scripts", scripts)
     shutil.copy(HERMES / "lib" / "faker_kit_cron_list.py", scripts)
     shutil.copy(HERMES / "lib" / "faker_kit_story.py", scripts)
+    shutil.copy(HERMES / "lib" / "faker_kit_told.py", scripts)
     for path in scripts.glob("*.py"):
         path.write_text(path.read_text().replace("@WRAPPER@", str(work / "faker-kit")).replace("@HERMES_HOME@", str(run.profile)).replace("@FAKER_KIT_HOME@", str(run.team))
                         .replace("@PATH@", str(run.bin)))
@@ -357,6 +358,11 @@ def summary_scenario(run: Run) -> None:
              row.get("kind") == "owner_question" and row.get("card") == gate_card[0]["card"] and chief_rows == [row] and row["url"].endswith("/pull/38")
              and set(row) == {"kind", "key", "project", "unit", "card", "url"},
              json.dumps(row)[:300])
+    marked = chief("loop", "told", "--key", row.get("key", ""))
+    kept = run.team / "gates" / CHIEF / "faker-kit-loop-asks.json"
+    run.step("owner asks: faker-kit loop told takes the key the real loop asks row carries into the asks record the loop gate reads, and a project bot may not run it",
+             marked[0] == 0 and json.loads(marked[1])["told"] == [row["key"]] and json.loads(kept.read_text()) == [row["key"]] and project("loop", "told", "--key", row["key"])[0] == 1,
+             marked[1] + marked[2])
     listed_ask = next(r for r in listing() if r["card"] == gate_card[0]["card"])
     run.step("owner asks: the row and the item's gate line hold no text the session wrote, the card title is a neutral phrase and item id, and the quote is read in the wrapped card text",
              "archived orders" not in json.dumps(row) and "archived orders" not in lines[0] and "archived orders" not in task(gate_card[0]["card"])["title"]

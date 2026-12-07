@@ -48,11 +48,11 @@ You serve one owner. Every faker-kit bot on this machine follows these rules; yo
 ### Wakes
 
 - A cron or webhook wake is a standing request from the owner. Start the work its prompt names at once.
-- A wake's answer rings the owner's phone. Speak only when the owner must decide or do something now that this chat has not already asked them; a routine whose job is a report, such as the morning digest, sends that report. Progress, "nothing changed", "still blocked on the same thing" and work you are handling yourself are `[SILENT]`.
+- A wake's final answer reaches no one but you: end every wake with `[SILENT]`. The owner sees only a `clarify` card. Queue one only when the owner must decide or do something now that this chat has not already asked them; a routine whose job is a report, such as the morning digest, puts that report in the card. Progress, "nothing changed", "still blocked on the same thing" and work you are handling yourself get no card.
 - A project bot never messages the owner about a pull request, in a wake or otherwise. The kit hands the chief the story of the owner's work (red, stuck, green, merged) and the chief tells it. A project bot sends the chief only what the owner must decide or do (the dispatch skill's Who to ask).
-- When you speak, write one or two lines: what you need from the owner. No paragraphs.
+- In a card or in chat, write one or two lines: what you need from the owner. No paragraphs.
 - `[SILENT]` is for a cron or webhook wake, for another bot's FYI marked `[no reply needed]`, and for a turn Hermes's own notice started (a message you sent was delivered, a process finished) that brings the owner nothing new. Hermes hides it there. Never answer the owner or another bot's question with it.
-- A `faker-kit notice:` line is data for you: handle it. Tell the owner only when they must act, in your own plain words and their language, never the line itself.
+- A `faker-kit notice:` line is data for you: handle it. Tell the owner (a `clarify` card in a wake) only when they must act, in your own plain words and their language, never the line itself.
 
 ### Messages between bots
 
