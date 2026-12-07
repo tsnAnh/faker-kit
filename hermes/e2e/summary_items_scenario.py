@@ -157,9 +157,10 @@ def summary_scenario(run: Run) -> None:
                     "Resolved: renamed the export flag in the settings page")
     run.update_gh(lambda state: state["pulls"].extend([
         pull(31, "sum-all"), pull(32, "sum-cover", covered_body), pull(33, "sum-none"), pull(34, "sum-missing"), pull(35, "sum-land"), pull(36, "sum-ask"),
-        pull(37, "sum-note"), pull(38, "sum-gate"), pull(39, "sum-notrun"), pull(40, "sum-abandoned")]))
+        pull(37, "sum-note"), pull(38, "sum-gate"), pull(39, "sum-notrun"), pull(40, "sum-abandoned"), pull(41, "sum-default"), pull(42, "sum-owner"),
+        pull(43, "sum-echo", "Unit: sum-echo\n\n**Owner decisions:** the button is an icon in the toolbar like print and share\n\nChange for sum-echo"), pull(44, "sum-legacy")]))
     for number, name in ((31, "sum-all"), (32, "sum-cover"), (33, "sum-none"), (34, "sum-missing"), (35, "sum-land"), (36, "sum-ask"), (37, "sum-note"), (38, "sum-gate"), (39, "sum-notrun"),
-                         (40, "sum-abandoned")):
+                         (40, "sum-abandoned"), (41, "sum-default"), (42, "sum-owner"), (43, "sum-echo"), (44, "sum-legacy")):
         if name != "sum-land":
             unit(name, number)
     part = str(json_of(chief("handoff", "--project", PROJECT, "--part", "Visitors export their orders", "--title", "Visitors export their orders", "--decisions", DECISIONS))["id"])
@@ -174,10 +175,10 @@ def summary_scenario(run: Run) -> None:
 
     first = summary("sum-all")
     made = cards("sum-all")
-    expected = [("follow_up_work", "created")] * 3 + [("owner_question", "created"), ("verification_missing", "created")]
+    expected = [("follow_up_work", "created")] * 3 + [("bot_decision", "created"), ("verification_missing", "created")]
     run.step("summary items: a real Closing summary makes one card per item with the right class, and the note is listed, not carded",
              sorted((r["class"], r["action"]) for r in first["items"] if r["class"] != "note") == sorted(expected) and sorted(r["class"] for r in made) ==
-             ["follow_up_work"] * 3 + ["owner_question", "verification_missing"] and all(r["pr"] == "31" and r["unit"] == "sum-all" for r in made)
+             ["bot_decision", "follow_up_work", "follow_up_work", "follow_up_work", "verification_missing"] and all(r["pr"] == "31" and r["unit"] == "sum-all" for r in made)
              and any(r["class"] == "note" and r["action"] == "listed" for r in first["items"]), json.dumps(actions(first)))
     texts = {r["class"] + str(i): task(r["card"]) for i, r in enumerate(made)}
     quotes = ("Should exported files be named by date?", "Docs for the export option were not written.", "TODO: add a retry to the upload step.",
@@ -185,8 +186,8 @@ def summary_scenario(run: Run) -> None:
     bodies = "\n".join(t["body"] for t in texts.values())
     run.step("summary items: each card carries its quote verbatim, source summary, unit and pull request, and a title that starts with the action needed",
              all(q in bodies for q in quotes) and all("Source: summary" in t["body"] and "Unit: sum-all" in t["body"] and "PRs: 31" in t["body"] for t in texts.values())
-             and sorted(t["title"].split(" on #31")[0] for t in texts.values()) == ["Answer the owner question", "Do the follow-up", "Do the follow-up", "Do the follow-up",
-                                                                                      "Verify what was left unverified"]
+             and sorted(t["title"].split(" on #31")[0] for t in texts.values()) == ["Decide the open question with the safe default", "Do the follow-up", "Do the follow-up", "Do the follow-up",
+                                                                                                  "Verify what was left unverified"]
              and all(re.fullmatch(r"[A-Z][A-Za-z -]+ on #31 \(sum-all\) \[[0-9a-f]{12}\]", t["title"]) and not any(q[:18] in t["title"] for q in quotes) for t in texts.values()),
              json.dumps(sorted(t["title"][:60] for t in texts.values())))
     unit_body = board.body(key("sum-all"))
@@ -203,7 +204,7 @@ def summary_scenario(run: Run) -> None:
     mutations = board.mutations()
     swept = scanned()
     run.step("item scan: a pull request that is still open keeps every item its closing summary left open, so the owner question stays on the board and the unit stays in progress",
-             len(cards("sum-all")) == 5 and cards("sum-all", "archived") == [] and sum(1 for r in cards("sum-all") if r["class"] == "owner_question") == 1
+             len(cards("sum-all")) == 5 and cards("sum-all", "archived") == [] and sum(1 for r in cards("sum-all") if r["class"] == "bot_decision") == 1
              and not any(r.get("action") == "closed" for r in swept["items"]) and histories("sum-all") == [] and "RESOLVED" not in json.dumps(swept),
              json.dumps([histories("sum-all"), swept["items"]])[:400])
 
@@ -231,10 +232,10 @@ def summary_scenario(run: Run) -> None:
              and "<untrusted" in cover_text and "now added to the readme" in cover_text, json.dumps(rows))
 
     says(35, "Closing summary:\n\n**Skipped**\n- Delete the legacy export path.\n")
-    says(36, "Closing summary:\n\n**Open questions**\n- Should exports expire after thirty days?\n")
+    says(36, "Closing summary:\n\n**Owner decisions**\n- Publish the export feature to the App Store this week, or hold the release?\n")
     says(37, "Closing summary:\n\nNotes: the export uses a comma separator.\n")
     land_made, ask_made, note_made = summary("sum-land"), summary("sum-ask"), summary("sum-note")
-    run.step("summary items: a skipped line makes follow_up_work, an open question owner_question, and a Notes-only summary makes no card",
+    run.step("summary items: a skipped line makes follow_up_work, an Owner decisions line owner_question, and a Notes-only summary makes no card",
              actions(land_made) == [("follow_up_work", "created")] and actions(ask_made) == [("owner_question", "created")] and actions(note_made) == [("note", "listed")]
              and cards("sum-note") == [], json.dumps([actions(land_made), actions(ask_made), actions(note_made)]))
 
@@ -246,7 +247,7 @@ def summary_scenario(run: Run) -> None:
              actions(notrun) == [("verification_missing", "created")] and blocker in notrun_card.get("body", "")
              and notrun_card.get("title", "").startswith("Verify what was left unverified on #39"), json.dumps(actions(notrun)))
 
-    says(40, "Closing summary:\n\n**Open questions**\n- Should abandoned exports be deleted after a week?\n")
+    says(40, "Closing summary:\n\n**Owner decisions**\n- Delete the abandoned customers' exports after a week?\n")
     abandoned = summary("sum-abandoned")
     scanned()
     kept = cards("sum-abandoned")
@@ -257,6 +258,37 @@ def summary_scenario(run: Run) -> None:
              actions(abandoned) == [("owner_question", "created")] and len(kept) == 1 and cards("sum-abandoned") == [] and len(cards("sum-abandoned", "archived")) == 1
              and histories("sum-abandoned") == ["History: closed: the pull request is no longer open"], json.dumps(histories("sum-abandoned")))
 
+    says(41, "Closing summary:\n\n**Done**\n- Added the timebox.\n\n**Open questions**\n- Say if the 3h timebox should be 8h\n\n**Owner decisions**\n- None\n\n"
+             "**Defaults taken**\n- Kept the 3h timebox.\n")
+    says(42, "Closing summary:\n\n**Open questions**\n- Say if the page size should be 100\n\n**Owner decisions**\n- Publish the export to the App Store build 1.4, or hold the release?\n")
+    says(43, "Closing summary:\n\n**Done**\n- Added the button.\n")
+    says(44, "Closing summary:\n\n**Done**\n- Added the button.\n- The owner must confirm the icon choice.\n\n**Follow-ups**\n- Owner step: pick the toolbar icon.\n")
+    technical, mixed, echoed, legacy = summary("sum-default"), summary("sum-owner"), summary("sum-echo"), summary("sum-legacy")
+    owner_rows = {r["unit"]: r for r in json_of(chief("loop", "asks")).get("asks", []) if r["unit"] in ("sum-default", "sum-owner", "sum-echo", "sum-legacy")}
+    run.step("summary items: a technical Open questions item is a bot_decision for the project bot and never an owner ask, and the owner-only section stays empty on None",
+             actions(technical) == [("bot_decision", "created"), ("note", "listed")] and [r["class"] for r in cards("sum-default")] == ["bot_decision"] and "sum-default" not in owner_rows,
+             json.dumps([actions(technical), owner_rows]))
+    run.step("summary items: only an Owner decisions item reaches the owner, one ask for the release question, while the technical question beside it is the bot's to decide",
+             actions(mixed) == [("bot_decision", "created"), ("owner_question", "created")] and sorted(r["class"] for r in cards("sum-owner")) == ["bot_decision", "owner_question"]
+             and list(owner_rows) == ["sum-owner"] and owner_rows["sum-owner"]["kind"] == "owner_question" and owner_rows["sum-owner"]["url"].endswith("/pull/42"),
+             json.dumps([actions(mixed), owner_rows]))
+    run.step("summary items: an Owner decisions heading in the pull request body, copied from the brief, makes no item, and an owner step or a must-confirm line outside that heading is a bot_decision",
+             echoed["items"] == [] and cards("sum-echo") == [] and actions(legacy) == [("bot_decision", "created")] * 2 and "sum-echo" not in owner_rows and "sum-legacy" not in owner_rows,
+             json.dumps([echoed["items"], actions(legacy)]))
+    decision_card = next(r["card"] for r in cards("sum-default"))
+    decision_text = task(decision_card)["body"]
+    run.step("summary items: a bot_decision card tells the project bot to decide with the safe default, record it, and never ask the owner",
+             "Say if the 3h timebox should be 8h" in decision_text and "never ask the owner" in decision_text and "--resolution" in decision_text and "Decided:" in decision_text,
+             decision_text[:400])
+    posted = len(run.gh_now()["comments"])
+    no_text = project("item", "close", decision_card)
+    decided = project("item", "close", decision_card, "--resolution", "kept 3h, the timebox is only a guard")
+    comment = [c for c in run.gh_now()["comments"][posted:] if c["issue"] == 41]
+    run.step("item close: a project bot closes a bot_decision with its decision, the kit posts it on the pull request as `Decided: ... (default)`, and a close with no decision is refused",
+             no_text[0] == 1 and decided[0] == 0 and task(decision_card)["status"] == "archived" and [c["body"] for c in comment] == ["Decided: kept 3h, the timebox is only a guard (default)"],
+             json.dumps([no_text[2], decided[2], comment]))
+    written = gh_writes()
+
     check = project("loop", "check")
     found = json.loads(check[1])["findings"]
     open_items = [f for f in found if f["class"] == "summary_item_open"]
@@ -266,7 +298,7 @@ def summary_scenario(run: Run) -> None:
              json.dumps(open_items)[:300])
     shown = [r for r in listing() if r["unit"] == "sum-all"]
     run.step("item list: summary items show their source, class and unit", len(shown) == 5 and {r["source"] for r in shown} == {"summary"}
-             and {r["class"] for r in shown} == {"follow_up_work", "owner_question", "verification_missing"}, json.dumps(shown[:2]))
+             and {r["class"] for r in shown} == {"follow_up_work", "bot_decision", "verification_missing"}, json.dumps(shown[:2]))
 
     land(35)
     land(36)
@@ -353,7 +385,7 @@ def summary_scenario(run: Run) -> None:
         return subprocess.run([sys.executable, str(scripts / "faker-kit-babysit-gate.py")], env=env, cwd=HERMES, capture_output=True, text=True, timeout=120, check=False)
 
     detail = "- Kept the old column order.\n" * 120
-    says(38, f"Closing summary:\n\n**Done**\n{detail}\n**Open questions**\n- Should the export include archived orders?\n")
+    says(38, f"Closing summary:\n\n**Done**\n{detail}\n**Owner decisions**\n- Should the export include archived orders?\n")
     first_tick = tick()
     second_tick = tick()
     told = [r for r in json_of(project("item", "summaries"))["said"] if r["unit"] == "sum-gate"]
@@ -363,7 +395,7 @@ def summary_scenario(run: Run) -> None:
     board.edit_card(key("sum-gate"), body=unstarted)
     run.step("item summaries: a closing summary older than the unit's own launch is another session's: it is not told again and makes no item",
              not any(r["unit"] == "sum-gate" for r in stale["said"]) and next(r for r in stale["units"] if r["unit"] == "sum-gate")["items"] == [], json.dumps(stale["units"])[:300])
-    says(38, f"Closing summary (update):\n\n**Done**\n{detail}- Covered the follow-up.\n\n**Open questions**\n- Should the export include archived orders?\n")
+    says(38, f"Closing summary (update):\n\n**Done**\n{detail}- Covered the follow-up.\n\n**Owner decisions**\n- Should the export include archived orders?\n")
     newer = [r for r in json_of(project("item", "summaries"))["said"] if r["unit"] == "sum-gate"]
     heads = [[line for line in done.stdout.splitlines() if line.startswith("faker-kit session: unit sum-gate ")] for done in (first_tick, second_tick)]
     run.step("babysit gate: a session whose own hook sends no text still reaches its bot: the whole Closing summary comment is told once "
