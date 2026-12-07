@@ -610,6 +610,7 @@ class Kit:
         backend = self.launch_override(caller, project, target, backend, checks)
         text = checks.run(lambda: self.brief_text(caller.name if caller else "default", brief_file))
         route = None
+        triage = Path(brief_file).name.startswith(TRIAGE_BRIEF_PREFIX)
         if text is not None:
             text = text.strip()
             if not text.startswith(BRIEF_START):
@@ -620,10 +621,10 @@ class Kit:
             for notice in (brief_notice(text), ci_wait_notice(text)):
                 if notice:
                     checks.note(notice)
-            route = checks.run(partial(route_brief, text, Path(brief_file).name.startswith(TRIAGE_BRIEF_PREFIX), backend))
+            route = checks.run(partial(route_brief, text, triage, backend))
             for note in route.notices if route is not None else ():
                 checks.note(note)
-        ops = text is not None and not Path(brief_file).name.startswith(TRIAGE_BRIEF_PREFIX) and is_ops_brief(text)
+        ops = text is not None and not triage and is_ops_brief(text)
         touches: tuple[str, ...] = ()
         if text is not None:
             touches, touch_notes = parse_touches(text)
