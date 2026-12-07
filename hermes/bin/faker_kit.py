@@ -2837,7 +2837,7 @@ class Kit:
         if dry_run:
             return {**out, "dry_run": True, "would_record": {"verified": report}}
         loop = CardLoop(kanban, self.home, caller.name, repos)
-        out["evidence"] = loop.update_unit(caller.role, caller.project, card.id, recorded, self.now(), completing=True)["evidence"]
+        out["evidence"] = loop.update_unit(caller.role, caller.project, card.id, recorded, self.now(), quiet_deferral=True)["evidence"]
         cards = kanban.cards(True)
         fresh = next(c for c in cards if c.id == card.id)
         item = card_item(kanban, cards, {c.key: c for c in cards if c.key}, fresh, "unit", repos, None, self.repo_id)

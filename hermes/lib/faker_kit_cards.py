@@ -363,7 +363,7 @@ class CardLoop:
         return {**row, "evidence_note": DEFERRED_EVIDENCE} if deferred else row
 
     def update_unit(self, role: str, project: str | None, target: int | str, evidence: list[str], now: float, head: Callable[[str, list[int]], str | None] | None = None,
-                    completing: bool = False) -> dict:
+                    quiet_deferral: bool = False) -> dict:
         if not evidence:
             raise LoopError("a unit card takes only evidence: faker-kit loop set <unit ref | card id> --evidence STAGE=REF")
         parse_card_evidence(evidence)
@@ -381,7 +381,7 @@ class CardLoop:
                 raise LoopError(f"card {card.id} is done by a merged pull request, not by stage evidence; nothing was changed")
             prs = [int(p) for p in fields.get("PRs", "").split(",") if p.isdigit()]
             payloads = parse_card_evidence(evidence, head(fields["Project"], prs) if head else None)
-            deferred = False if completing else not self.record(card, payloads)
+            deferred = False if quiet_deferral else not self.record(card, payloads)
             held = {**dict(line.partition("=")[::2] for line in header.lines("Stage")), **{s: stage_ref(p) for s, p in payloads.items()}}
             repeated = (*(row for row in header.repeated if row[0] != "Stage"), *(("Stage", f"{s}={ref}") for s, ref in sorted(held.items())))
             fresh = refresh(header.with_fields({"Updated": str(float(now))}, repeated), card.title, self.repos.get(fields["Project"]))
