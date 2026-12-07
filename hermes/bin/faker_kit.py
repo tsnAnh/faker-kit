@@ -145,7 +145,7 @@ from faker_kit_incident_sources import FetchJson, fetch_json
 from faker_kit_incidents import FetchStatus, IncidentStore, Watch, fetch_status
 from faker_kit_issues import LABELS, IssueStore, Reports
 from faker_kit_item_scan import Scan, find_item, item_listing, run_scan
-from faker_kit_items import OWNER_QUESTION, SOURCE_SUMMARY, blocking, quoted, with_close
+from faker_kit_items import BOT_DECISION, OWNER_QUESTION, SOURCE_SUMMARY, blocking, quoted, with_close
 from faker_kit_kanban import CLAIM_TTL, EXTERNAL, Card, Kanban, KanbanError, KanbanRunner, Visible, cutover, hermes_runner
 from faker_kit_landing import APPROVED, REJECTED, VERIFICATION_LIMIT, Land, ReviewFact, Verification, Verify, landing_verdict, refusal_text, standing_approvals
 from faker_kit_landing import Facts as LandingFacts
@@ -3450,11 +3450,15 @@ class Kit:
             raise Refused(f"item {card.id} is a question for the owner: the chief records the owner's answer with faker-kit item close {card.id} --resolution TEXT; never answer it yourself")
         if fields.get("Project") != caller.project and caller.role != "chief":
             raise Refused(f"item {card.id} belongs to another project's bot; that bot closes it, or the chief of staff with faker-kit item close {card.id}")
+        decided = clean_item_reason(resolution)
+        repo = self.role_repos(caller).get(fields.get("Project", ""), "")
+        if fields.get("Item") == BOT_DECISION and fields.get("PRs", "").isdecimal() and repo:
+            Gh(self.home, caller.name, repo, self.run).comment(int(fields["PRs"]), f"Decided: {decided} (default)")
         with Loop(self.home, caller.name).locked():
             kanban.require_external()
-            kanban.edit_body(card.id, with_close(card.header, "closed", f"resolved by {caller.role}: {clean_item_reason(resolution)}", self.now()))
+            kanban.edit_body(card.id, with_close(card.header, "closed", f"resolved by {caller.role}: {decided}", self.now()))
             kanban.archive(card.id)
-        return {"card": card.id, "closed": True, "resolution": clean_item_reason(resolution)}
+        return {"card": card.id, "closed": True, "resolution": decided}
 
     def summary_tally(self, caller: Bot, kanban: Kanban) -> Tally:
         return Tally(kanban, str(caller.project), caller.name, str(caller.repo), self.now, lambda: Loop(self.home, caller.name).locked())
