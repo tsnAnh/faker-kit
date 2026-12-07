@@ -29,6 +29,7 @@ VERIFICATION_SKILLS = KIT / ".agents" / "skills"
 VERIFICATION_SCRIPTS = {"verify-guard-shell-scanner": ("scanner-check.py", "--max-atoms", "3", "--jobs", "2")}
 SCRIPT_SUFFIXES = (".py", ".sh", ".mjs")
 VERIFICATION_BASH_MINORS = ("5.2", "5.3")
+SKIP_VERIFICATION_ENV = "E2E_SKIP_VERIFICATION_SCRIPTS"
 
 Step = Callable[[str, bool, str], None]
 
@@ -273,9 +274,10 @@ def verification_skills_scenario(step: Step) -> None:
     found = bash_minor(bash)
     for name, command in VERIFICATION_SCRIPTS.items():
         if found not in VERIFICATION_BASH_MINORS:
-            on_ci = bool(os.environ.get("CI"))
-            step(f"{name} {'cannot run on CI' if on_ci else 'is not run here'}: it needs bash {' or '.join(VERIFICATION_BASH_MINORS)} and this machine has {found or 'none'}", not on_ci,
-                 "CI is set, so a skipped check fails" if on_ci else "not run")
+            opted_out = bool(os.environ.get(SKIP_VERIFICATION_ENV)) and not os.environ.get("CI")
+            need = f"it needs bash {' or '.join(VERIFICATION_BASH_MINORS)} and this machine has {found or 'none'}"
+            step(f"{name} {'is skipped here by ' + SKIP_VERIFICATION_ENV if opted_out else 'cannot run'}: {need}", opted_out,
+                 f"{SKIP_VERIFICATION_ENV} is set and nothing ran" if opted_out else f"nothing ran; install such a bash, or set {SKIP_VERIFICATION_ENV}=1 off CI to skip on purpose")
             continue
         done = subprocess.run([sys.executable, str(VERIFICATION_SKILLS / name / command[0]), *command[1:], "--bash", bash], capture_output=True, text=True, timeout=300, check=False)
         verdict = next((line for line in done.stdout.splitlines() if line.split(":")[0] in ("PASS", "UNCHANGED")), "")
