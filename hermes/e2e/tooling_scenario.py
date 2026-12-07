@@ -257,9 +257,9 @@ def playbook_paths_scenario(root: Path, step: Step) -> None:
          gone == ["ghost.md"] and sorted(found) == ["babysit.md", "ghost.md", "shipping.md"], str(found))
 
 
-def bash_minor() -> str:
+def bash_minor(bash: str) -> str:
     try:
-        done = subprocess.run(["bash", "-c", 'printf "%s.%s" "${BASH_VERSINFO[0]}" "${BASH_VERSINFO[1]}"'], capture_output=True, text=True, check=False)
+        done = subprocess.run([bash, "-c", 'printf "%s.%s" "${BASH_VERSINFO[0]}" "${BASH_VERSINFO[1]}"'], capture_output=True, text=True, check=False)
     except FileNotFoundError:
         return ""
     return done.stdout
@@ -269,14 +269,15 @@ def verification_skills_scenario(step: Step) -> None:
     shipped = sorted(f"{skill.name}/{script.name}" for skill in VERIFICATION_SKILLS.glob("verify-*") for script in skill.iterdir() if script.suffix in SCRIPT_SUFFIXES)
     listed = sorted(f"{name}/{command[0]}" for name, command in VERIFICATION_SCRIPTS.items())
     step("every script a verify-* skill ships is one this suite runs, so a new verification script cannot go unrun", shipped == listed, f"shipped {shipped}; run {listed}")
-    found = bash_minor()
+    bash = shutil.which("bash") or "bash"
+    found = bash_minor(bash)
     for name, command in VERIFICATION_SCRIPTS.items():
         if found not in VERIFICATION_BASH_MINORS:
             on_ci = bool(os.environ.get("CI"))
             step(f"{name} {'cannot run on CI' if on_ci else 'is not run here'}: it needs bash {' or '.join(VERIFICATION_BASH_MINORS)} and this machine has {found or 'none'}", not on_ci,
                  "CI is set, so a skipped check fails" if on_ci else "not run")
             continue
-        done = subprocess.run([sys.executable, str(VERIFICATION_SKILLS / name / command[0]), *command[1:]], capture_output=True, text=True, timeout=300, check=False)
+        done = subprocess.run([sys.executable, str(VERIFICATION_SKILLS / name / command[0]), *command[1:], "--bash", bash], capture_output=True, text=True, timeout=300, check=False)
         verdict = next((line for line in done.stdout.splitlines() if line.split(":")[0] in ("PASS", "UNCHANGED")), "")
         step(f"{name} loads the guard as its plugin package, passes its own controls, and exits 0 with no new failing shell text",
              done.returncode == 0 and bool(verdict), (done.stderr.strip() or done.stdout.strip())[-300:])
