@@ -109,7 +109,7 @@ The chief handles questions in the owner's chat with the chief. Without a chief,
 2. Never repeat a question a closing summary left open: the kit already put it on a card and the chief's own gate asks the owner.
 3. With a chief, send one `message_agent` with all open questions: the pull request or unit link, what is blocked, the options, and your recommendation. Recheck the state before asking. Record it in `gates.md`, send it once, and end a wake with `[SILENT]`; in a turn another bot started put it in the reply instead.
 
-Without a chief, keep the question in `gates.md` until the owner starts a turn in their private chat. Ask in one or two lines. Resume the work yourself and verify after the answer.
+Without a chief, keep the question in `gates.md` until the owner starts a turn in their private chat. Ask once with `clarify`, in one or two lines. Resume the work yourself and verify after the answer.
 
 ## Merging
 
