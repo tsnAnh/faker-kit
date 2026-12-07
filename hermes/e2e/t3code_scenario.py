@@ -494,6 +494,41 @@ def override_cases(run: Run, host: Host, bot: str, real: float) -> None:
     run.step("t3code automap: a second t3 map for the same repository replaces the project id, in one entry",
              remap[0] == 0 and guard_file.read_text().count("acme/shop") == 1 and f'acme/shop: "{other_id}"' in guard_file.read_text() and MAP_UUID not in guard_file.read_text(), remap[2][:160])
 
+    other_uuid = "c3f1a7d2-9b4e-4e60-b5a8-1d2e3f405a6b"
+    third_uuid = "e7b04a19-2c5d-4f8e-93a6-0b1c2d3e4f50"
+
+    def identity(owner: str, name: str, url: str) -> dict:
+        return {"canonicalKey": f"github.com/{owner}/{name}", "displayName": f"{owner}/{name}",
+                "locator": {"source": "git-remote", "remoteName": "origin", "remoteUrl": url}, "provider": "github", "owner": owner, "name": name}
+
+    def real_project(project: str, title: str, repository: dict | None) -> dict:
+        return {"id": project, "title": title, "workspaceRoot": f"/Users/owner/Code/{title}", "repositoryIdentity": repository}
+
+    real_projects = [
+        real_project(other_uuid, "notes", None),
+        real_project(MAP_UUID, "shop-app", identity("acme", "shop", "git@github.com:Acme/Shop.git")),
+        real_project(third_uuid, "crm", identity("acme", "crm", "https://github.com/acme/crm.git")),
+    ]
+    wrapped = json.dumps({"result": json.dumps(real_projects)}).encode()
+    bare = json.dumps(real_projects).encode()
+    guard_file.write_text(unmapped)
+    matched = t3map("acme/shop", MAP_UUID, wrapped)
+    after_match = guard_file.read_text()
+    guard_file.write_text(unmapped)
+    matched_list = t3map("Acme/Shop", MAP_UUID, bare)
+    after_list = guard_file.read_text()
+    guard_file.write_text(unmapped)
+    no_match = t3map("acme/shop", third_uuid, wrapped)
+    no_identity = t3map("acme/shop", other_uuid, wrapped)
+    broken = [t3map("acme/shop", MAP_UUID, listing) for listing in (b'{"result":"not json"}', b'{"result":7}', b'{"result":"[]"}', b'{"result":"[{\\"x\\":1}]"}')]
+    run.step("t3code automap: a t3_project_list result in T3's own shape (wrapped result string, repositoryIdentity per project) maps the project whose repository matches, any case, wrapped or not",
+             matched[0] == 0 and f'acme/shop: "{MAP_UUID}"' in after_match and matched_list[0] == 0 and f'acme/shop: "{MAP_UUID}"' in after_list,
+             matched[2][:160] or matched_list[2][:160])
+    run.step("t3code automap: with T3's own shape, a project of another repository, a project with no repository identity, and a malformed list each refuse in one plain sentence and map nothing",
+             all(code == 1 and "faker-kit: refused: " in err and "\n" not in err.strip() for code, _, err in (no_match, no_identity, *broken))
+             and "is for acme/crm, not acme/shop" in no_match[2] and "is named notes, not acme/shop" in no_identity[2] and guard_file.read_text() == unmapped,
+             " | ".join(err.strip()[:90] for _, _, err in (no_match, no_identity, *broken)))
+
     guard_file.write_text(kept_guard)
     bots_file.write_text(kept_bots.replace("bots:\n", f"bots:\n  {CHIEF}:\n    role: chief\n  sep-crm:\n    role: project\n    project: crm\n    repo: acme/crm\n", 1))
     refused_chief = prepare(run, "automap-chief.md", unit, CHIEF, writer=bot)

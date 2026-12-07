@@ -116,10 +116,51 @@ def piped_json(raw: bytes) -> object:
     raise Refused("the input is not the JSON that t3_project_list returned: pipe that result to faker-kit t3 map")
 
 
-def listed_projects(data: object) -> list[dict[str, object]]:
+IDENTITY_KEY = "repositoryidentity"
+REPO_REFERENCE = re.compile(
+    r"(?:[a-z][a-z0-9+.-]*://(?:[^/@\s]+@)?[^/\s]+/|[^/@\s]+@[^:/\s]+:|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/)?([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?", re.I)
+UNWRAP_DEPTH = 3
+
+
+def unwrap_projects(data: object, depth: int = 0) -> list[dict[str, object]]:
+    if isinstance(data, str) and depth < UNWRAP_DEPTH:
+        try:
+            return unwrap_projects(json.loads(data), depth + 1)
+        except ValueError:
+            return []
+    if isinstance(data, list):
+        return [entry for entry in data if isinstance(entry, dict)]
     if isinstance(data, dict):
-        data = next((data[key] for key in LIST_KEYS if isinstance(data.get(key), list)), [data])
-    return [entry for entry in data if isinstance(entry, dict)] if isinstance(data, list) else []
+        for key in LIST_KEYS:
+            found = unwrap_projects(data[key], depth + 1) if isinstance(data.get(key), (list, str)) else []
+            if found:
+                return found
+        return [data] if "id" in data or "projectId" in data else []
+    return []
+
+
+def listed_projects(data: object) -> list[dict[str, object]]:
+    return unwrap_projects(data)
+
+
+def identity_repositories(identity: object, depth: int = 0) -> set[str]:
+    found: set[str] = set()
+    if depth > 4:
+        return found
+    if isinstance(identity, str):
+        match = REPO_REFERENCE.fullmatch(identity.strip())
+        if match:
+            found.add(f"{match.group(1)}/{match.group(2)}".lower())
+    elif isinstance(identity, dict):
+        owner, name = identity.get("owner"), identity.get("name") or identity.get("repo")
+        if isinstance(owner, str) and isinstance(name, str) and owner and name:
+            found |= identity_repositories(f"{owner}/{name}", depth + 1)
+        for value in identity.values():
+            found |= identity_repositories(value, depth + 1)
+    elif isinstance(identity, list):
+        for value in identity:
+            found |= identity_repositories(value, depth + 1)
+    return found
 
 
 def listed_repositories(entry: object, depth: int = 0) -> tuple[set[str], set[str]]:
@@ -128,7 +169,9 @@ def listed_repositories(entry: object, depth: int = 0) -> tuple[set[str], set[st
     if depth > 3 or not isinstance(entry, dict):
         return urls, names
     for key, value in entry.items():
-        if isinstance(value, dict):
+        if str(key).lower() == IDENTITY_KEY:
+            urls |= identity_repositories(value)
+        elif isinstance(value, dict):
             found = listed_repositories(value, depth + 1)
             urls |= found[0]
             names |= found[1]
@@ -145,7 +188,10 @@ def check_listed_project(raw: bytes, repo: str, project: str, seen: Callable[[st
     data = piped_json(raw)
     if seen is not None and not seen(listing_digest(data)):
         raise Refused("that list is not a t3_project_list result your guard saw in the last hour: call t3_project_list again and pipe its result unchanged to faker-kit t3 map")
-    entry = next((item for item in listed_projects(data) if str(item.get("id") or item.get("projectId") or "").lower() == project), None)
+    projects = listed_projects(data)
+    if not projects:
+        raise Refused("the list holds no T3 projects: pipe the t3_project_list result unchanged to faker-kit t3 map.")
+    entry = next((item for item in projects if str(item.get("id") or item.get("projectId") or "").lower() == project), None)
     if entry is None:
         raise Refused(f"T3 project {project} is not in the t3_project_list result you passed: take the id from that list")
     urls, names = listed_repositories(entry)
