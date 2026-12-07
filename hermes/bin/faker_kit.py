@@ -2839,7 +2839,9 @@ class Kit:
         loop = CardLoop(kanban, self.home, caller.name, repos)
         out["evidence"] = loop.update_unit(caller.role, caller.project, card.id, recorded, self.now(), quiet_deferral=True)["evidence"]
         cards = kanban.cards(True)
-        fresh = next(c for c in cards if c.id == card.id)
+        fresh = next((c for c in cards if c.id == card.id), None)
+        if fresh is None:
+            raise Refused(f"card {card.id} is no longer there after the report was recorded, so it was not completed; faker-kit loop show {card.slug} says where it is")
         item = card_item(kanban, cards, {c.key: c for c in cards if c.key}, fresh, "unit", repos, None, self.repo_id)
         found = reconcile([item], self.pull_reader(caller), CardSettler(kanban, loop, cards, self.now(), self.repo_id)) if item is not None else None
         closed = found is not None and bool(found.merged)
