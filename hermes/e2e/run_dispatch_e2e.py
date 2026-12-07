@@ -2900,6 +2900,11 @@ def install_scenario(run: Run, work: Path) -> None:
                  and "as a junior would" not in text and 'In Vietnamese you are always "em" and the owner is "anh", or "chị"' in text
                  and 'never "mình", "tôi", "bạn", or "you" for them' in text for name in (BOT, CHIEF, BOOTSTRAP)),
              "bootstrap, chief and project bot SOUL.md")
+    run.step("every installed bot keeps ownership of the task and keeps internal details out of shared chat",
+             all("Own the requested outcome" in (text := (hermes / "profiles" / name / "SOUL.md").read_text())
+                 and "resume the work yourself and verify" in text and "Don't ask the person to relay" in text
+                 for name in (BOOTSTRAP, CHIEF, BOT)),
+             "bootstrap, chief and project bot SOUL.md")
     run.step("install.sh keeps bot chatter and raw kit lines out of the owner's chat: the chief's loop messages no bot, and the babysit neither tells the chief news nor passes a notice on as printed",
              "message no other bot" in chief_jobs.get("faker-kit-loop", {}).get("prompt", "")
              and "tell the chief" not in project_jobs.get("faker-kit-babysit", {}).get("prompt", "") and "(say it as printed)" not in project_jobs.get("faker-kit-babysit", {}).get("prompt", "")

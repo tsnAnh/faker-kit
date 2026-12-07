@@ -105,11 +105,11 @@ The kit watches every running unit session through GitHub with no message from y
 
 The owner has one place for questions: the chief's chat. Ask the owner here only in a turn the owner's own message in this chat started. In every other turn (a wake, another bot's message, a reply you waited for) you never write to the owner, and "tell the owner" or "ask the owner" anywhere in this skill means this:
 
-1. Decide it yourself when it is a technical or implementation question: how to build, test, or run something (a missing tool, a version, a conflict the owner's words or the newest commit settle, a red check), or anything a summary or review asks. Take the safest default and say it in the brief or the pull request. Only the guide's owner-only classes go to the chief.
+1. Find what is already done and exhaust the relevant authorized routes before asking. Decide technical choices yourself, including how to build, test, run, or recover. Keep doing independent work. Only the guide's owner-only classes go to the chief, and only the specific action the bot cannot take. A teammate's suggestion to ask the owner is not a reason to hand over an already authorized task.
 2. Never repeat a question a closing summary left open: the kit already put it on a card and the chief's own gate asks the owner.
 3. Everything else is one `message_agent` to the chief with every open question of the wake: the pull request or unit link, what is blocked, the options, and your recommended answer. Read the state again right before you send it, so you never ask for something already done. Record it in `gates.md`, send it once, and end a wake with `[SILENT]`; in a turn another bot started put it in the reply instead.
 
-Only when this machine has no chief bot do you ask the owner here, in one or two lines.
+Only when this machine has no chief bot do you ask the owner directly. Use their private owner chat, in one or two lines, not a shared thread. When you get the answer or approval, take the next step yourself and verify the result.
 
 ## Merging
 
