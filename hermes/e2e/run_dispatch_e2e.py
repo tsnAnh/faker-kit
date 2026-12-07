@@ -5071,7 +5071,6 @@ def host_secret_scenario(run: Run, work: Path) -> None:
     run.step("projects, install and runner build are refused without the secret once the file exists",
              all(r[0] == 1 and fixed in r[1] + r[2] for r in refused.values()), json.dumps({k: v[0] for k, v in refused.items()}))
 
-    shown = secret_file.read_bytes().rstrip(b"\n").decode()
     drawn = iter(["-h" + "a" * 41, "-" + "b" * 42, "c" * 43])
     real_draw = faker_kit.secrets.token_urlsafe
     faker_kit.secrets.token_urlsafe = lambda *_: next(drawn)
