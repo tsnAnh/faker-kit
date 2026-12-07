@@ -89,12 +89,15 @@ from faker_kit_cards import (
     create_unit,
     hold,
     owning_card,
+    parse_card_evidence,
     part_key,
     ref_view,
     refresh_work,
     retitle_card,
     unit_key,
     unit_rows,
+    verified_report,
+    verified_unit,
     waiting_reason,
 )
 from faker_kit_cards import clean_reason as clean_item_reason
@@ -272,7 +275,7 @@ from faker_kit_reports import (
 from faker_kit_reports import (
     MAX_PAYLOAD_BYTES as REPORT_STDIN_BYTES,
 )
-from faker_kit_routing import route_brief
+from faker_kit_routing import CHANGES_LINE, OPS_NEEDS, is_ops_brief, ops_gaps, route_brief
 from faker_kit_runner import RunnerError, Services, Slot, build_image, check_slot, up
 from faker_kit_session_card import (
     ci_followups,
@@ -301,7 +304,7 @@ from faker_kit_summary_scan import Tally, settle_summary, summary_lines, summary
 from faker_kit_t3code import READ_BACK_BYTES, T3CodeLauncher, check_t3code_backend, held_t3code, parse_settings, unit_id, unused_launch, verify_thread
 from faker_kit_text import pull_numbers
 from faker_kit_text import refresh as refresh_text
-from faker_kit_thread import NEEDS_DECISION, NEEDS_VERDICT, THREAD_ID, THREAD_STATES, USAGE, park, record
+from faker_kit_thread import NEEDS_DECISION, NEEDS_REPORT, THREAD_ID, THREAD_STATES, USAGE, park, record, verdict_for
 from faker_kit_touches import TOUCHES_FIELD, overlap_refusal, parse_touches
 from faker_kit_units import SESSION_URL
 from faker_kit_verify import Verifier, busy_session, comment_link, confirmed, read_verification, settled, steer_call, steer_message, verify_unit
@@ -322,9 +325,9 @@ from faker_kit_writers import refusal as writers_refusal
 from install_config import InstallError, config_set, hermes, mapping, value_at
 
 RECENT_CLOSED_PAGES = 3
+VERIFIED_CLOSE = "verified"
 BRIEF_START = "/faker-mode"
 OWNER_DECISIONS_LINE = re.compile(r"^OWNER DECISIONS:[ \t]*\S", re.M)
-CHANGES_LINE = re.compile(r"^CHANGES:[ \t]*(.*?)[ \t]*$", re.M)
 REPOSITORY_CHANGE = re.compile(r"(?i:repository)[ \t]*:[ \t]*\S")
 NO_CHANGE = re.compile(r"(?i:none|no|n/a|nothing|no changes?|research|read-only|report|analysis|investigation)\b")
 TRIAGE_BRIEF_PREFIX = "incident-"
@@ -620,6 +623,7 @@ class Kit:
             route = checks.run(partial(route_brief, text, Path(brief_file).name.startswith(TRIAGE_BRIEF_PREFIX), backend))
             for note in route.notices if route is not None else ():
                 checks.note(note)
+        ops = text is not None and not Path(brief_file).name.startswith(TRIAGE_BRIEF_PREFIX) and is_ops_brief(text)
         touches: tuple[str, ...] = ()
         if text is not None:
             touches, touch_notes = parse_touches(text)
@@ -652,8 +656,8 @@ class Kit:
                 report.update(backend=route.backend, routing=route.line)
             if show_prompt and text is not None:
                 report.setdefault("backend", None)
-                status = placeholder_status(reporting.url, session_unit) if reporting is not None and session_unit and unit_card_found is not None else ""
-                report.update(describe(text, repo, session_unit, history.paragraph if history else None, status, refs))
+                status = placeholder_status(reporting.url, session_unit, ops) if reporting is not None and session_unit and unit_card_found is not None else ""
+                report.update(describe(text, repo, session_unit, history.paragraph if history else None, status, refs, ops))
             if history is not None and history.previous:
                 report["previous"] = list(history.previous)
             if refs:
@@ -661,8 +665,8 @@ class Kit:
             return report
         launcher = pick_factory(dispatch, self.backends(caller.name if caller else "default", brief_file))(dispatch)
         nonce = self.launch_nonce(held, reporting, session_unit, unit_card_found is not None)
-        status = status_footer(reporting.url, str(session_unit), reporting.token, nonce, reporting.key(str(session_unit), nonce)) if nonce and reporting is not None else ""
-        prompt = prompt_of(text, repo, session_unit, history.paragraph if history else None, status, refs)
+        status = status_footer(reporting.url, str(session_unit), reporting.token, nonce, reporting.key(str(session_unit), nonce), ops) if nonce and reporting is not None else ""
+        prompt = prompt_of(text, repo, session_unit, history.paragraph if history else None, status, refs, ops)
         digest = hashlib.sha256(prompt.encode()).hexdigest()[:8]
         owner, name = repo.split("/")
         workdir = self.home / "checkouts" / f"{owner}__{name}" / f"launch-{int(self.now())}-{digest}"
@@ -825,7 +829,9 @@ class Kit:
             declared = CHANGES_LINE.search(text)
             value = declared.group(1) if declared else ""
             if declared is not None and NO_CHANGE.match(value):
-                found.append(f"{NOT_A_CHANGE}; {CHANGES_FORMAT}; found: {re.sub(r'[\x00-\x1f\x7f]', ' ', declared.group(0))[:80]}")
+                if gaps := ops_gaps(text):
+                    found.append(f"{NOT_A_CHANGE}; {CHANGES_FORMAT}; found: {re.sub(r'[\x00-\x1f\x7f]', ' ', declared.group(0))[:80]}; "
+                                 f"an ops task that changes no repository needs {OPS_NEEDS}; this brief lacks: {', '.join(gaps)}")
             elif declared is None or not REPOSITORY_CHANGE.match(value):
                 seen = re.sub(r"[\x00-\x1f\x7f]", " ", declared.group(0))[:80] if declared else "no CHANGES: line"
                 fix = f"; the line to use: `CHANGES: repository: {re.sub(r'[\x00-\x1f\x7f]', ' ', value)[:80].strip() or '<what the pull request changes>'}`"
@@ -2663,9 +2669,10 @@ class Kit:
             now = self.now()
             item = card_item(kanban, cards, {c.key: c for c in cards if c.key}, card, "unit", repos, self.discoverer(caller, cards), self.repo_id)
             if item is None:
-                reason = NEEDS_VERDICT if state == "completed" else NEEDS_DECISION.format(state=state)
+                reason = verdict_for(card) if state == "completed" else NEEDS_DECISION.format(state=state)
                 return {**out, "result": "needs_verdict" if state == "completed" else state, "reason": reason, **park(kanban, card, reason),
-                        "tell": f"{caller.name}: unit {unit} has no pull request and its thread {state}; decide whether to relaunch or close it, then run faker-kit loop close {unit}"}
+                        "tell": f"{caller.name}: unit {unit} has no pull request and its thread {state}; decide whether to relaunch or close it, then run faker-kit loop close {unit}"
+                        + (" --as verified --evidence \"<its report>\"" if state == "completed" and verdict_for(card) == NEEDS_REPORT else "")}
             found = reconcile([item], self.pull_reader(caller), CardSettler(kanban, CardLoop(kanban, self.home, caller.name, repos), cards, now, self.repo_id))
             rendered = render(found, "apply")
             settled = bool(found.merged)
@@ -2793,14 +2800,39 @@ class Kit:
 
     def loop_close(self, caller: Bot, target: int | str | None, state: str | None, prs: list[int], waits_on: str | None, reported: bool,
                    evidence: list[str] | None, dry_run: bool, apply: bool, part: int | None, reason: str | None, close_as: str | None) -> dict:
-        if state or prs or waits_on or reported or evidence or part is not None or apply:
+        verified = close_as == VERIFIED_CLOSE
+        if state or prs or waits_on or reported or (evidence and not verified) or part is not None or apply:
             raise Refused("loop close takes a unit id, card id or key, --reason, --as, and --dry-run")
         if target is None:
             raise Refused("loop close takes what to close: faker-kit loop close <unit id | card id | key> --reason <why>")
         if not cutover(self.home):
             raise Refused("the Kanban cutover is not done: there are no cards to close, so nothing was changed; the chief of staff runs faker-kit loop migrate --dry-run, then --apply")
+        if verified:
+            return self.loop_close_verified(caller, target, reason, evidence, dry_run)
         return close_card(self.kanban(caller), self.home, caller.role, caller.name, caller.project, self.role_repos(caller), target, reason, close_as or "abandoned", self.now(), dry_run,
                           partial(self.merged_before_close, caller, dry_run))
+
+    def loop_close_verified(self, caller: Bot, target: int | str, reason: str | None, evidence: list[str] | None, dry_run: bool) -> dict:
+        if reason is not None:
+            raise Refused("loop close --as verified takes the thread's report in --evidence, not --reason")
+        report = verified_report(evidence)
+        kanban = self.kanban(caller)
+        card = verified_unit(kanban, self.home, caller.role, caller.project, target)
+        repos = self.role_repos(caller)
+        recorded = [f"verified={report}"]
+        parse_card_evidence(recorded)
+        out: dict = {"unit": card.slug, "card": card.id, "kind": "verified", "closed": False}
+        if dry_run:
+            return {**out, "dry_run": True, "would_record": {"verified": report}}
+        loop = CardLoop(kanban, self.home, caller.name, repos)
+        out["evidence"] = loop.update_unit(caller.role, caller.project, card.id, recorded, self.now(), completing=True)["evidence"]
+        cards = kanban.cards(True)
+        fresh = next(c for c in cards if c.id == card.id)
+        item = card_item(kanban, cards, {c.key: c for c in cards if c.key}, fresh, "unit", repos, None, self.repo_id)
+        found = reconcile([item], self.pull_reader(caller), CardSettler(kanban, loop, cards, self.now(), self.repo_id)) if item is not None else None
+        closed = found is not None and bool(found.merged)
+        entries = {k: v for k, v in render(found, "apply")["entries"].items() if v} if found is not None else {}
+        return {**out, "closed": closed, "entries": entries, **({} if closed else {"notice": "the report is recorded on the card; loop reconcile completes it once Kanban accepts it"})}
 
     def merged_before_close(self, caller: Bot, dry_run: bool, card: Card) -> MergedCheck:
         fields = card.header.fields if card.header else {}
@@ -4548,12 +4580,14 @@ def parser() -> argparse.ArgumentParser:
     cmd.add_argument("--title", help="loop unit: a short phrase for what changes for the user or the owner; the card title is the reference and this phrase")
     cmd.add_argument("--refs", action="store_true", help="loop backfill: number your cards that have no reference, writing only the Ref field of the footer")
     cmd.add_argument("--text", help="loop title: the new short phrase; the reference stays at the front")
-    cmd.add_argument("--as", dest="close_as", choices=CLOSE_KINDS, help="loop close: what kind of close this is (default abandoned)")
+    cmd.add_argument("--as", dest="close_as", choices=(*CLOSE_KINDS, VERIFIED_CLOSE),
+                     help=f"loop close: what kind of close this is (default abandoned); {VERIFIED_CLOSE} closes an ops unit that changes no repository on its report, given in --evidence")
     cmd.add_argument("--state")
     cmd.add_argument("--pr", type=int, action="append", default=[])
     cmd.add_argument("--waits-on")
     cmd.add_argument("--reported", action="store_true")
-    cmd.add_argument("--evidence", action="append", default=[], metavar="STAGE=REF", help="loop set: a one-line reference proving STAGE (built, installed, or verified); repeatable")
+    cmd.add_argument("--evidence", action="append", default=[], metavar="STAGE=REF",
+                     help="loop set: a one-line reference proving STAGE (built, installed, or verified); repeatable; loop close --as verified: the one-line report, given once")
     cmd.add_argument("--all", action="store_true", help="loop show: closed entries too; loop check: also list duplicate evidence rows per card (read only)")
     cmd = sub.add_parser("session")
     cmd.add_argument("action", choices=["summary", "steer", "conflicts", "ci", "verify", "report", "answer", "followup"])

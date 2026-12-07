@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from kanban_scenario import BOT, CHIEF, DECISIONS, PROJECT, REPO, Board, commit_of, head_of, json_of, ledger
@@ -8,6 +9,7 @@ from kanban_scenario import BOT, CHIEF, DECISIONS, PROJECT, REPO, Board, commit_
 if TYPE_CHECKING:
     from run_dispatch_e2e import Run
 
+Cmd = Callable[..., tuple[int, str, str]]
 BUILT = json.dumps({"name": "release.tgz", "sha256": "a" * 64})
 WRITES = ("claim", "reclaim", "complete", "edit", "create", "archive", "block", "link", "heartbeat", "schedule", "unblock")
 
@@ -160,3 +162,56 @@ def evidence_scenario(run: Run) -> None:
         assert chief("loop", "set", str(made["id"]), "--evidence", f"built={json.dumps({'name': 'second.tgz', 'sha256': 'b' * 64})}")[0] == 0
     run.step("evidence dedupe: on an open run the same row is added once however many times the writer repeats it",
              len([e for e in rows(part_key, live) if e["kind"] == "artifact_built"]) == 1, json.dumps(kinds(rows(part_key, live))))
+    ops_close_cases(run, board, chief, project, key, rows)
+
+
+def ops_close_cases(run: Run, board: Board, chief: Cmd, project: Cmd, key: Callable[[str], str], rows: Callable[..., list[dict]]) -> None:
+    made = json_of(chief("handoff", "--project", PROJECT, "--part", "Fren prod env on k3s", "--title", "Fren prod env on k3s", "--decisions", DECISIONS, "--outcome", "verified"))
+    assert project("loop", "unit", "ops-fren-env", "--title", "Fren prod env changes", "--part", str(made["id"]))[0] == 0
+    assert project("loop", "unit", "code-unit", "--title", "Visitors see a change", "--pr", "310")[0] == 0
+    ops, code = key("ops-fren-env"), key("code-unit")
+    report = "set FREN_ADS_ENABLED=true on the fren deployment (value not shown); rollout fren-7 ready 2/2; GET /healthz 200 and ads slot rendered in the logs"
+
+    def state() -> tuple[int, str]:
+        return board.mutations(), json.dumps(board.state()["evidence"], sort_keys=True)
+    before = state()
+    refusals = {
+        "an empty report": project("loop", "close", "ops-fren-env", "--as", "verified", "--evidence", ""),
+        "a blank report": project("loop", "close", "ops-fren-env", "--as", "verified", "--evidence", "   "),
+        "no report": project("loop", "close", "ops-fren-env", "--as", "verified"),
+        "two reports": project("loop", "close", "ops-fren-env", "--as", "verified", "--evidence", "one", "--evidence", "two"),
+        "a reason instead of a report": project("loop", "close", "ops-fren-env", "--as", "verified", "--reason", "done"),
+        "a report that holds a token": project("loop", "close", "ops-fren-env", "--as", "verified", "--evidence", "ghp_" + "A" * 36),
+        "a code unit": project("loop", "close", "code-unit", "--as", "verified", "--evidence", report),
+        "evidence on another close": project("loop", "close", "ops-fren-env", "--as", "junk", "--reason", "x", "--evidence", report),
+    }
+    run.step("ops close: an empty, blank, missing, doubled or token-like report, a reason in place of the report, and a code unit are all refused and change nothing; the unit stays open",
+             all(r[0] != 0 for r in refusals.values()) and state() == before and board.by_key()[ops]["status"] not in ("done", "archived")
+             and "report" in refusals["an empty report"][2] and "not by a verified report" in refusals["a code unit"][2] and board.by_key()[code]["status"] not in ("done", "archived"),
+             " | ".join(f"{k}: {v[2].strip()[:70]}" for k, v in refusals.items()))
+    dry = json_of(project("loop", "close", "ops-fren-env", "--as", "verified", "--evidence", report, "--dry-run"))
+    run.step("ops close: --dry-run names the report it would record and writes nothing",
+             dry["closed"] is False and dry["dry_run"] is True and dry["would_record"] == {"verified": report} and state() == before, json.dumps(dry)[:200])
+    checked = json_of(project("loop", "check"))
+    reconciled = json_of(project("loop", "reconcile"))
+    no_pr_classes = ("no_push", "silent_session", "replace", "finished_no_output")
+    pr_flags = [f for f in checked["findings"] if "ops-fren-env" in json.dumps(f) and (f["class"] in no_pr_classes or "pull request" in str(f.get("saw")))]
+    run.step("ops close: loop check and loop reconcile do not flag the open ops unit for lacking a pull request",
+             pr_flags == [] and "ops-fren-env" not in json.dumps(reconciled["entries"]), json.dumps(pr_flags)[:200])
+    assert project("loop", "unit", "ops-two", "--title", "Fren prod env checks", "--part", str(made["id"]))[0] == 0
+    assert project("loop", "unit", "code-two", "--title", "Visitors see another change")[0] == 0
+    ended = {unit: json_of(project("loop", "thread", unit, "--state", "completed")) for unit in ("ops-two", "code-two")}
+    run.step("ops close: a completed thread of an ops unit is told to close with --as verified and its report, and one of a code unit still gets the folded verdict",
+             "--as verified" in ended["ops-two"]["reason"] and "--as verified" in ended["ops-two"]["tell"]
+             and "--as folded" in ended["code-two"]["reason"] and "--as verified" not in ended["code-two"]["tell"],
+             json.dumps([ended["ops-two"]["reason"][:90], ended["code-two"]["reason"][:90]]))
+    closed = json_of(project("loop", "close", "ops-fren-env", "--as", "verified", "--evidence", report))
+    card = board.by_key()[ops]
+    found = [e for e in rows(ops) if e["kind"] == "other_result"]
+    run.step("ops close: --as verified with the thread's report records one verified result with the report and completes the card, with no pull request recorded or opened",
+             closed["closed"] is True and closed["kind"] == "verified" and card["status"] == "done" and len(found) == 1 and report in json.dumps(found[0]["payload"])
+             and "PRs:" not in card["body"], json.dumps([card["status"], len(found)]))
+    again = project("loop", "close", "ops-fren-env", "--as", "verified", "--evidence", report)
+    after_check = json_of(project("loop", "check"))
+    run.step("ops close: closing it again is refused as already closed, and a closed ops unit is never flagged for lacking a pull request",
+             again[0] != 0 and "already closed" in again[2] and "ops-fren-env" not in json.dumps(after_check["findings"]), again[2].strip()[:120])

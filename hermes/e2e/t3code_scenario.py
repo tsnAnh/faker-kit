@@ -180,6 +180,47 @@ def brief_refusals(run: Run, bot: str) -> None:
         record.unlink()
 
 
+def ops_cases(run: Run, bot: str) -> None:
+    dispatch(run, GOOD)
+    ops = "/faker-mode\n\nGOAL: set FREN_ADS_ENABLED on the fren deployment and verify the rollout.\nCHANGES: none: an ops change on the cluster, no repository\n"
+    decision = "OWNER DECISIONS: d1: the owner approved this env change on 2026-12-07\n"
+    footer = "Ops rule: this unit changes no repository"
+    pr_rules = ("Label rule:", "Closing summary rule:", "CI rule:", "Faker-mode rule:", "Reuse before build:")
+    started, kept = claude_calls(run), len(records(run, bot))
+
+    code, mac, err = prepare(run, "fren-env-mac.md", f"{ops}{decision}NEEDS-MAC-TEST: yes the change needs the owner's kubectl\n", bot)
+    message = mac.get("call", {}).get("args", {}).get("message", "")
+    run.step("ops: a CHANGES: none brief with an owner decision and NEEDS-MAC-TEST: yes launches on T3 Code and prints the one T3 call, with the ops footer and none of the pull request rules",
+             code == 0 and mac.get("backend") == "t3code" and mac["call"]["tool"] == LAUNCH and "session" not in mac and message.count(footer) == 1
+             and "Never print a secret value" in message and "what you verified and how" in message and "End with that report" in message and "agent:andon" in message
+             and not any(rule in message for rule in pr_rules) and claude_calls(run) == started, err or message[-500:].replace("\n", " "))
+    code, cloud, err = prepare(run, "fren-env-cloud.md", f"{ops}{decision}NEEDS-MAC-TEST: no the change is a plain API call\n", bot)
+    sent = json.loads(run.claude_log.read_text().splitlines()[started])["argv"][1] if claude_calls(run) > started else ""
+    run.step("ops: the same brief with NEEDS-MAC-TEST: no launches on Claude Code cloud with the same ops footer, and a brief with no NEEDS-MAC-TEST line follows the default",
+             code == 0 and cloud.get("backend") == "claude" and str(cloud.get("session", "")).startswith("https://claude.ai/code/") and sent.count(footer) == 1
+             and not any(rule in sent for rule in pr_rules) and "OWNER DECISIONS: d1" in sent, err or sent[-400:].replace("\n", " "))
+    loose = run.brief("fren-env-default.md", f"{ops}{decision}")
+    code, out, err = run.kit("launch", "--brief-file", str(loose))
+    run.step("ops: an ops brief with no NEEDS-MAC-TEST line launches on the default backend",
+             code == 0 and json.loads(out).get("backend") == "claude" and claude_calls(run) == started + 2, err or out[:200])
+    before = claude_calls(run), len(records(run, bot))
+    refused = {}
+    for name, text in (("no OWNER DECISIONS line", f"{ops}NEEDS-MAC-TEST: yes x\n"),
+                       ("an OWNER DECISIONS line that says none", f"{ops}OWNER DECISIONS: none: nothing decided\nNEEDS-MAC-TEST: yes x\n"),
+                       ("an empty OWNER DECISIONS line", f"{ops}OWNER DECISIONS:   \nNEEDS-MAC-TEST: no x\n")):
+        refused[name] = run.kit("launch", "--brief-file", str(run.brief("fren-env-refused.md", text, decided=False, routed=False)))
+    run.step("ops: a CHANGES: none brief with no owner decision is refused on both backends, names what is missing, and starts and prepares nothing",
+             all(code == 1 for code, _, _ in refused.values()) and all("OWNER DECISIONS" in err for _, _, err in refused.values())
+             and "lacks: an `OWNER DECISIONS:` line that is not none" in refused["an OWNER DECISIONS line that says none"][2] and (claude_calls(run), len(records(run, bot))) == before,
+             " | ".join(f"{k}: {v[2].strip()[:90]}" for k, v in refused.items()))
+    code, normal, err = prepare(run, "csv-export-normal.md", "/faker-mode\n\nGOAL: add a CSV export.\n", bot)
+    plain = normal.get("call", {}).get("args", {}).get("message", "")
+    run.step("ops: a normal code unit is unchanged: it keeps the label, closing summary, CI, faker-mode and coding rules and has no ops footer",
+             code == 0 and footer not in plain and all(rule in plain for rule in pr_rules), err or plain[-200:].replace("\n", " "))
+    for record in set(records(run, bot)) - set(records(run, bot)[:kept]):
+        record.unlink()
+
+
 def launch_output(run: Run, bot: str, real: float) -> dict:
     dispatch(run, GOOD)
     run.clock = real
@@ -547,6 +588,7 @@ def t3code_scenario(run: Run, bot: str) -> None:
     run.clock = real
     refusal_cases(run, bot)
     brief_refusals(run, bot)
+    ops_cases(run, bot)
     printed = launch_output(run, bot, real)
     record_checks(run, bot, printed, real)
     host = Host(run.root, run.step, run.verdicts.append)

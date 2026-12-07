@@ -362,7 +362,8 @@ class CardLoop:
         row = part_row(changed)
         return {**row, "evidence_note": DEFERRED_EVIDENCE} if deferred else row
 
-    def update_unit(self, role: str, project: str | None, target: int | str, evidence: list[str], now: float, head: Callable[[str, list[int]], str | None] | None = None) -> dict:
+    def update_unit(self, role: str, project: str | None, target: int | str, evidence: list[str], now: float, head: Callable[[str, list[int]], str | None] | None = None,
+                    completing: bool = False) -> dict:
         if not evidence:
             raise LoopError("a unit card takes only evidence: faker-kit loop set <unit ref | card id> --evidence STAGE=REF")
         parse_card_evidence(evidence)
@@ -380,7 +381,7 @@ class CardLoop:
                 raise LoopError(f"card {card.id} is done by a merged pull request, not by stage evidence; nothing was changed")
             prs = [int(p) for p in fields.get("PRs", "").split(",") if p.isdigit()]
             payloads = parse_card_evidence(evidence, head(fields["Project"], prs) if head else None)
-            deferred = not self.record(card, payloads)
+            deferred = False if completing else not self.record(card, payloads)
             held = {**dict(line.partition("=")[::2] for line in header.lines("Stage")), **{s: stage_ref(p) for s, p in payloads.items()}}
             repeated = (*(row for row in header.repeated if row[0] != "Stage"), *(("Stage", f"{s}={ref}") for s, ref in sorted(held.items())))
             fresh = refresh(header.with_fields({"Updated": str(float(now))}, repeated), card.title, self.repos.get(fields["Project"]))
@@ -772,6 +773,29 @@ def close_card(kanban: Kanban, home: Path, role: str, bot: str, project: str | N
         let_go(kanban, card, f"faker-kit: closed {kind}")
         kanban.archive(card.id)
         return {**out, "closed": True, "archived": True}
+
+
+def verified_report(items: list[str] | None) -> str:
+    given = items or []
+    if len(given) != 1 or not given[0].strip():
+        raise LoopError("loop close --as verified takes the report in one --evidence \"<what changed, what was verified and how>\"; "
+                        "it was empty or given more than once, so nothing was changed")
+    return given[0].strip()
+
+
+def verified_unit(kanban: Kanban, home: Path, role: str, project: str | None, target: int | str) -> Card:
+    card = close_target(kanban, home, role, project, target)
+    fields = card.header.fields if card.header else {}
+    if card.header is None or fields.get("Kind") != "unit" or (role != "chief" and fields.get("Project") != project):
+        raise LoopError(f"card {card.id} is not a unit card of {project or 'a project'}; nothing was changed")
+    if card.archived or card.status == "done" or fields.get("State") in CLOSED:
+        raise LoopError(f"card {card.id} is already closed; nothing was changed")
+    if fields.get("Outcome", DEFAULT_OUTCOME) != "verified":
+        raise LoopError(f"card {card.id} is done by {fields.get('Outcome', DEFAULT_OUTCOME)}, not by a verified report: "
+                        "only an ops unit of a part handed off with --outcome verified closes this way; nothing was changed")
+    if fields.get("PRs") or card.header.lines("PR"):
+        raise LoopError(f"card {card.id} records a pull request, so it is not an ops unit; loop reconcile settles it; nothing was changed")
+    return card
 
 
 def retitle_card(kanban: Kanban, home: Path, role: str, bot: str, project: str | None, target: int | str, text: str | None) -> dict:
