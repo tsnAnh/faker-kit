@@ -19,7 +19,7 @@ NO_SUMMARY_REASON = "no Closing summary comment by the pull request's author or 
 UNREADABLE = "no readable summary"
 STEER_MESSAGE = (
     "The time for this task is up. Before you end, post a pull request comment whose first line is exactly `Closing summary:` "
-    "followed by four short labelled parts: Done, Skipped, Open questions, Blockers. If you could not finish a pull request, "
+    "followed by five short labelled parts: Done, Skipped, Defaults taken, Owner decisions, Blockers. If you could not finish a pull request, "
     "open a draft pull request whose body begins with `Unit: <unit-id>` and carries the same summary. Do not start new work."
 )
 BODY_SUMMARY = re.compile(r"(?m)^" + SUMMARY_HEAD.pattern.removeprefix(r"\A"), re.I)

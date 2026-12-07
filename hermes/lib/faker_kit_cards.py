@@ -34,7 +34,7 @@ from faker_kit_loop import (
 from faker_kit_merge import unit_of
 from faker_kit_packet import packet_of, with_packet
 from faker_kit_refs import belongs_elsewhere, clean_phrase, ensure_prefix, find_ref, foreign, known_ref, next_ref, numbered, owner_of, with_ref
-from faker_kit_reports import reserved_refusal
+from faker_kit_reports import OPS_FIELD, reserved_refusal
 from faker_kit_session_card import steered
 from faker_kit_text import WAITING_FOR_ACCEPTANCE, WAITING_NOTE, one_line, pull_numbers, refresh, summary_of, work_sentence
 from faker_kit_units import brief_source, read_units, unit_index
@@ -362,7 +362,8 @@ class CardLoop:
         row = part_row(changed)
         return {**row, "evidence_note": DEFERRED_EVIDENCE} if deferred else row
 
-    def update_unit(self, role: str, project: str | None, target: int | str, evidence: list[str], now: float, head: Callable[[str, list[int]], str | None] | None = None) -> dict:
+    def update_unit(self, role: str, project: str | None, target: int | str, evidence: list[str], now: float, head: Callable[[str, list[int]], str | None] | None = None,
+                    quiet_deferral: bool = False) -> dict:
         if not evidence:
             raise LoopError("a unit card takes only evidence: faker-kit loop set <unit ref | card id> --evidence STAGE=REF")
         parse_card_evidence(evidence)
@@ -380,7 +381,7 @@ class CardLoop:
                 raise LoopError(f"card {card.id} is done by a merged pull request, not by stage evidence; nothing was changed")
             prs = [int(p) for p in fields.get("PRs", "").split(",") if p.isdigit()]
             payloads = parse_card_evidence(evidence, head(fields["Project"], prs) if head else None)
-            deferred = not self.record(card, payloads)
+            deferred = False if quiet_deferral else not self.record(card, payloads)
             held = {**dict(line.partition("=")[::2] for line in header.lines("Stage")), **{s: stage_ref(p) for s, p in payloads.items()}}
             repeated = (*(row for row in header.repeated if row[0] != "Stage"), *(("Stage", f"{s}={ref}") for s, ref in sorted(held.items())))
             fresh = refresh(header.with_fields({"Updated": str(float(now))}, repeated), card.title, self.repos.get(fields["Project"]))
@@ -772,6 +773,34 @@ def close_card(kanban: Kanban, home: Path, role: str, bot: str, project: str | N
         let_go(kanban, card, f"faker-kit: closed {kind}")
         kanban.archive(card.id)
         return {**out, "closed": True, "archived": True}
+
+
+def verified_report(items: list[str] | None) -> str:
+    given = items or []
+    if len(given) != 1 or not given[0].strip():
+        raise LoopError("loop close --as verified reads the report from stdin: printf '%s' \"<what changed, what was verified and how>\" | faker-kit loop close <unit> --as verified --evidence -; "
+                        "it was empty, so nothing was changed")
+    return given[0].strip()
+
+
+def verified_unit(kanban: Kanban, home: Path, role: str, project: str | None, target: int | str) -> Card:
+    card = close_target(kanban, home, role, project, target)
+    fields = card.header.fields if card.header else {}
+    if card.header is None or fields.get("Kind") != "unit" or (role != "chief" and fields.get("Project") != project):
+        raise LoopError(f"card {card.id} is not a unit card of {project or 'a project'}; nothing was changed")
+    if card.archived or card.status == "done" or fields.get("State") in CLOSED:
+        raise LoopError(f"card {card.id} is already closed; nothing was changed")
+    if fields.get("Outcome", DEFAULT_OUTCOME) != "verified":
+        raise LoopError(f"card {card.id} is done by {fields.get('Outcome', DEFAULT_OUTCOME)}, not by a verified report: "
+                        "only an ops unit of a part handed off with --outcome verified closes this way; nothing was changed")
+    if not fields.get(OPS_FIELD):
+        raise LoopError(f"card {card.id} was not launched from an owner-approved CHANGES: none brief, so it is not an ops unit and only a merged pull request completes it; nothing was changed")
+    if fields.get("Thread-state") != "completed" and not fields.get("Finished"):
+        raise LoopError(f"the session of card {card.id} has not finished: record the completed thread with faker-kit loop thread <unit> --state completed (or wait until the kit records it finished), "
+                        "then close it with the report; nothing was changed")
+    if fields.get("PRs") or card.header.lines("PR"):
+        raise LoopError(f"card {card.id} records a pull request, so it is not an ops unit; loop reconcile settles it; nothing was changed")
+    return card
 
 
 def retitle_card(kanban: Kanban, home: Path, role: str, bot: str, project: str | None, target: int | str, text: str | None) -> dict:

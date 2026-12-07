@@ -11,6 +11,8 @@ JOB = told.LOOP_JOB
 PART_KEYS = ("id", "project", "state", "prs", "waits_on")
 MAX_TOLD_STORY = 600
 MAX_NOTICE_PULLS = 12
+OWNER_EVENTS = ("owner-decides",)
+OWNER_PART_STATES = ("blocked", "ready-to-merge")
 
 
 def valid_part(part: object) -> bool:
@@ -129,6 +131,21 @@ def owner_story() -> list[dict]:
     return rows
 
 
+def split_row(row: dict) -> tuple[dict | None, dict | None]:
+    events, keys = row["events"], row["keys"]
+    own = [index for index, event in enumerate(events) if event in OWNER_EVENTS]
+    rest = [index for index in range(len(events)) if index not in own]
+    extra = keys[len(events):]
+    owner = {**row, "events": [events[i] for i in own], "keys": [keys[i] for i in own if i < len(keys)] + extra} if own else None
+    bots = {**row, "events": [events[i] for i in rest], "keys": [keys[i] for i in rest if i < len(keys)] + ([] if owner else extra), "owner_reason": ""} if rest else None
+    return owner, bots
+
+
+def split_story(rows: list[dict]) -> tuple[list[dict], list[dict]]:
+    pairs = [split_row(row) for row in rows]
+    return [owner for owner, _ in pairs if owner], [bots for _, bots in pairs if bots]
+
+
 def main() -> None:
     settle_parts()
     if gate.cord_pulled():
@@ -138,15 +155,18 @@ def main() -> None:
     due, to_report = distinct(due_waiting(parts)), distinct(to_report)
     notices = ci_notices(time.time())
     asks = owner_asks()
-    stories = owner_story()
-    if not due and not to_report and not notices and not asks and not stories:
+    stories, bot_stories = split_story(owner_story())
+    bot_report = [part for part in to_report if part["state"] not in OWNER_PART_STATES]
+    to_report = [part for part in to_report if part["state"] in OWNER_PART_STATES]
+    if not due and not to_report and not bot_report and not notices and not asks and not stories and not bot_stories:
         gate.quiet()
         return
     gate.say(
         "The loop gate woke this tick because a waiting part is due, a part has news for the owner, something waits on the owner, or a pull request of the owner's work has a turn to tell.",
         *notices,
         "faker-kit loop:",
-        json.dumps({"due_waiting": due, "to_report": to_report, **({"owner_asks": asks} if asks else {}), **({"owner_story": stories} if stories else {})}, sort_keys=True),
+        json.dumps({"due_waiting": due, "to_report": to_report, **({"owner_asks": asks} if asks else {}), **({"owner_story": stories} if stories else {}),
+                    **({"bot_story": bot_stories} if bot_stories else {}), **({"bot_report": bot_report} if bot_report else {})}, sort_keys=True),
     )
 
 

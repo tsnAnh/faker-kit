@@ -1347,9 +1347,10 @@ def launch_scenario(run: Run) -> None:
         + CHANGES_FIXTURE_LINE + "\n" + MAC_TEST_FIXTURE_LINE + "\n", decided=False)))
     run.step("launch starts a brief that lists the owner's decisions", answered[0] == 0 and len(run.claude_log.read_text().splitlines()) == sessions_decided + 1, answered[2].strip())
     seen_rule = json.loads(run.claude_log.read_text().splitlines()[-1])["argv"][1]
-    sentence = "Never guess an open requirement: copy the existing pattern or leave it out"
-    run.step("the launch footer tells the session not to decide an unspecified requirement, to follow the existing pattern or leave it out and list it under Open questions, once",
-             seen_rule.count(sentence) == 1 and seen_rule.count("list it under Open questions") == 1 and seen_rule.endswith(prompt_rule.FAKER_FOOTER + coding_rule.SESSION_CODING_FOOTER)
+    sentence = "Never ask on a technical or implementation question: copy the existing pattern or take the safest default"
+    run.step("the launch footer tells the session never to ask a technical question, to list its default under Defaults taken, and to keep Owner decisions to the owner-only classes, once",
+             seen_rule.count(sentence) == 1 and seen_rule.count("under Defaults taken") == 1 and seen_rule.count("Owner decisions is only for spending money") == 1
+             and "Open questions" not in seen_rule and seen_rule.endswith(prompt_rule.FAKER_FOOTER + coding_rule.SESSION_CODING_FOOTER)
              and sentence in prompt_rule.SUMMARY_RULE, seen_rule[-300:].replace("\n", " "))
     operating = (HERMES / "profiles" / "OPERATING.md").read_text()
     dispatch = dispatch_skill.reference("launch-a-unit.md")
@@ -1369,6 +1370,14 @@ def launch_scenario(run: Run) -> None:
              "Never decide an open requirement or UI choice yourself: put it to the owner with `clarify` (real options, recommended first) or return it to the chief." in dispatch
              and "ACCEPTANCE, OWNER DECISIONS, CHANGES, NEEDS-MAC-TEST, VERIFY," in dispatch
              and all(re.search(r"^OWNER DECISIONS: none: \S", t, re.M) for t in templates), "")
+    dispatch_all = dispatch_skill.all_text()
+    run.step("the guide, the chief skill and the dispatch skill give the owner only the owner-only classes: a technical question is decided with the safest default "
+             "and recorded as Decided on the pull request, "
+             "and the chief's one card names project, pull request and the concrete choice in Vietnamese",
+             "Never ask the owner a technical or implementation question" in operating and "Owner-only classes: spending money or changing billing or limits" in operating
+             and "Every technical or implementation question is decided by you or the project bot with the safest default" in chief
+             and "never a generic \"Go ahead with this?\"" in chief and "the concrete choice in Vietnamese" in chief
+             and "A technical question (`bot_decision`) is yours" in dispatch_all and "Only the guide's owner-only classes go to the chief" in dispatch_all, "")
     chief_handoff = "the line is `Owner decisions: none: <why>`"
     run.step("the brief's OWNER DECISIONS: none line (the shipped templates), the chief's handoff line, and launch's check stay as inputs",
              chief_handoff in chief and "then a line `Owner decisions: <the `owner_decisions` line `faker-kit handoff` printed>`, then a line `Requirements packet:" in chief, "")
@@ -5081,7 +5090,16 @@ def host_secret_scenario(run: Run, work: Path) -> None:
     run.step("projects, install and runner build are refused without the secret once the file exists",
              all(r[0] == 1 and fixed in r[1] + r[2] for r in refused.values()), json.dumps({k: v[0] for k, v in refused.items()}))
 
+    drawn = iter(["-h" + "a" * 41, "-" + "b" * 42, "c" * 43])
+    real_draw = faker_kit.secrets.token_urlsafe
+    faker_kit.secrets.token_urlsafe = lambda *_: next(drawn)
+    try:
+        c, o, e, _ = gateway("rotate")
+    finally:
+        faker_kit.secrets.token_urlsafe = real_draw
     shown = secret_file.read_bytes().rstrip(b"\n").decode()
+    run.step("host rotate never writes a secret that starts with -, so an argv value cannot be read as an option or as --help: after draws starting -h and -, the file holds the first safe one",
+             c == 0 and shown == "c" * 43, shown[:4])
     cases: dict[str, tuple[int, str, str, dict]] = {}
     cases[f"{BOOTSTRAP} with profile"] = call("host", "status", "--json", bot=BOOTSTRAP)
     cases[f"{BOOTSTRAP} with profile and wrong secret"] = gateway("status", b"w" * 43, bot=BOOTSTRAP)
@@ -5234,6 +5252,11 @@ def scenario_pickup(c: Ctx) -> None:
     pickup_limits_step(run)
 
 
+def scenario_guard(c: Ctx) -> None:
+    guard_scenario.guard_scenario(c.root / "guard", c.recorder().step, c.verdicts.append)
+    tooling_scenario.verification_skills_scenario(c.recorder().step)
+
+
 SCENARIOS: dict[str, Callable[[Ctx], None]] = {
     "launch": lambda c: launch_scenario(c.run()),
     "credential": lambda c: credential_scenario(c.run()),
@@ -5265,7 +5288,7 @@ SCENARIOS: dict[str, Callable[[Ctx], None]] = {
     "prompt-size": lambda c: prompt_size_scenario.prompt_size_scenario(c.run()),
     "routing": lambda c: routing_scenario.routing_scenario(c.run(), routing_rule),
     "playbook-paths": lambda c: tooling_scenario.playbook_paths_scenario(c.root / "playbook-paths", c.recorder().step),
-    "guard": lambda c: guard_scenario.guard_scenario(c.root / "guard", c.recorder().step, c.verdicts.append),
+    "guard": scenario_guard,
     "t3code": lambda c: t3code_scenario.t3code_scenario(c.run(), BOT),
     "import": lambda c: import_scenario.import_scenario(c.run()),
     "owner-merge": scenario_owner_merge,

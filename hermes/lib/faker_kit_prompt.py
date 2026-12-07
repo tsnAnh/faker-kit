@@ -29,11 +29,24 @@ ANDON_FOOTER = (
     "Label rule: when you open your pull request add the label `faker-kit` (create it if missing), "
     "check it is there, put `Label: faker-kit` in the body, and label no other.\n"
 )
+OPS_ANDON_FOOTER = (
+    "\n\nStop rule: before every change run `gh api 'repos/{repo}/issues?labels=agent:andon&state=open' --jq length`; "
+    "if not 0, change nothing, say so and end.\n"
+    "Never print a secret value or merge; read one only to use it for this task. Subagents: Sonnet at medium, never xhigh, max or Opus.\n"
+)
+OPS_FOOTER = (
+    "\nOps rule: this unit changes no repository: edit no file in the checkout, push nothing and open no pull request. "
+    "Use a secret only where the task needs it and never print its value, in output, logs, the report or a message: say only that it was set. "
+    "Report what changed, what you verified and how. End with that report as your last message, in one paragraph of at most 600 characters.\n"
+)
+OPS_RULE = OPS_FOOTER.strip().removeprefix("Ops rule: ")
 SUMMARY_FOOTER = (
-    "\nClosing summary rule: before ending, post a pull request comment starting `Closing summary:` with Done, Skipped, Open questions, Blockers. "
+    "\nClosing summary rule: before ending, post a pull request comment starting `Closing summary:` with Done, Skipped, Defaults taken, Owner decisions, Blockers. "
     "Open the pull request ready, or a draft with that summary if you cannot finish. "
     "Whatever the brief says, the pull request body's first line is `Unit: <unit-id>`. "
-    "Never guess an open requirement: copy the existing pattern or leave it out, and list it under Open questions. "
+    "Never ask on a technical or implementation question: copy the existing pattern or take the safest default, and list it with why under Defaults taken. "
+    "Owner decisions is only for spending money or changing billing or limits, publishing or releasing to users or a store, an account or credential only the owner can give, "
+    "deleting user data, a legal call, or a product scope change the owner did not ask for; name the choice and your default, else write `none`. "
     "A check you could not run starts Blockers: `local checks not run: <check>, <why>`.\n"
 )
 SUMMARY_RULE = SUMMARY_FOOTER.strip().removeprefix("Closing summary rule: ")
@@ -41,9 +54,11 @@ STATUS_COMMAND = ("curl -sS -m 20 --retry 3 '{url}' -H 'X-Gitlab-Token: {token}'
                   '--data-urlencode "note=ONE LINE"')
 STATUS_FOOTER = (
     "\nStatus rule: run this to say where you are, and never print or commit its token: `{command}`. STATE: `working` when you start and before a long build, "
-    "`blocked` only for a missing credential or service (note: which), never a question: list it under Open questions, "
-    "`done` once the pull request is open or updated, your summary is posted and each check ran or is named as not run, `failed` when you cannot deliver (note: why). If it fails, go on.\n"
+    "`blocked` only for a missing credential or service (note: which), never a question: take the safest default, "
+    "`{done}, `failed` when you cannot deliver (note: why). If it fails, go on.\n"
 )
+DONE_PULL = "done` once the pull request is open or updated, your summary is posted and each check ran or is named as not run"
+DONE_OPS = "done` once your report is written and every change you made is verified"
 STATUS_PLACEHOLDERS = {"token": "<token>", "nonce": "<launch>", "key": "<key>"}
 UNIT_PLACEHOLDER = "<unit-id>"
 ANY_UNIT = r"(?:<unit-id>|[a-z0-9][a-z0-9-]*)"
@@ -60,25 +75,25 @@ class Part:
     held_by_brief: bool = False
 
 
-def status_footer(url: str, unit: str, token: str, nonce: str, key: str) -> str:
-    return STATUS_FOOTER.format(command=STATUS_COMMAND.format(url=url, unit=unit, token=token, nonce=nonce, key=key))
+def status_footer(url: str, unit: str, token: str, nonce: str, key: str, ops: bool = False) -> str:
+    return STATUS_FOOTER.format(command=STATUS_COMMAND.format(url=url, unit=unit, token=token, nonce=nonce, key=key), done=DONE_OPS if ops else DONE_PULL)
 
 
-def placeholder_status(url: str, unit: str) -> str:
-    return status_footer(url, unit, **STATUS_PLACEHOLDERS)
+def placeholder_status(url: str, unit: str, ops: bool = False) -> str:
+    return status_footer(url, unit, **STATUS_PLACEHOLDERS, ops=ops)
 
 
-def parts_of(brief: str, repo: str, unit: str | None = None, previous: str | None = None, status: str = "", refs: str = "") -> list[Part]:
+def parts_of(brief: str, repo: str, unit: str | None = None, previous: str | None = None, status: str = "", refs: str = "", ops: bool = False) -> list[Part]:
     def named(text: str) -> str:
         return text.replace(UNIT_PLACEHOLDER, unit) if unit else text
 
-    footers = (
+    footers = (("ops rule", OPS_RULE, OPS_FOOTER),) if ops else (
         ("closing summary", SUMMARY_RULE, SUMMARY_FOOTER),
         ("CI", CI_RULE, CI_FOOTER),
         ("faker-mode rule", FAKER_RULE, FAKER_FOOTER),
         ("coding rule", SESSION_CODING_RULE, SESSION_CODING_FOOTER),
     )
-    parts = [Part("brief", brief), *([Part("previous attempt", previous)] if previous else []), Part("andon", ANDON_FOOTER.format(repo=repo))]
+    parts = [Part("brief", brief), *([Part("previous attempt", previous)] if previous else []), Part("andon", (OPS_ANDON_FOOTER if ops else ANDON_FOOTER).format(repo=repo))]
     for name, rule, footer in footers:
         held = re.search(re.escape(rule).replace(re.escape(UNIT_PLACEHOLDER), ANY_UNIT), brief) is not None
         parts.append(Part(name, "" if held else named(footer), held))
@@ -86,16 +101,16 @@ def parts_of(brief: str, repo: str, unit: str | None = None, previous: str | Non
     return [*parts, Part("status", status)] if status else parts
 
 
-def prompt_of(brief: str, repo: str, unit: str | None = None, previous: str | None = None, status: str = "", refs: str = "") -> str:
-    return "".join(part.text for part in parts_of(brief, repo, unit, previous, status, refs))
+def prompt_of(brief: str, repo: str, unit: str | None = None, previous: str | None = None, status: str = "", refs: str = "", ops: bool = False) -> str:
+    return "".join(part.text for part in parts_of(brief, repo, unit, previous, status, refs, ops))
 
 
 def tokens_of(chars: int) -> int:
     return -(-chars // CHARS_PER_TOKEN)
 
 
-def describe(brief: str, repo: str, unit: str | None = None, previous: str | None = None, status: str = "", refs: str = "") -> dict[str, object]:
-    parts = parts_of(brief, repo, unit, previous, status, refs)
+def describe(brief: str, repo: str, unit: str | None = None, previous: str | None = None, status: str = "", refs: str = "", ops: bool = False) -> dict[str, object]:
+    parts = parts_of(brief, repo, unit, previous, status, refs, ops)
     total = sum(len(part.text) for part in parts)
     return {
         "prompt": "".join(part.text for part in parts),

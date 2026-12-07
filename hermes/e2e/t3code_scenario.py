@@ -180,6 +180,33 @@ def brief_refusals(run: Run, bot: str) -> None:
         record.unlink()
 
 
+def ops_cases(run: Run, bot: str) -> None:
+    dispatch(run, GOOD)
+    ops = "/faker-mode\n\nGOAL: set FREN_ADS_ENABLED on the fren deployment and verify the rollout.\nCHANGES: none: an ops change on the cluster, no repository\n"
+    decision = "OWNER DECISIONS: d1: the owner approved this env change on 2026-12-07 (desktop:form:self-written by owner)\n"
+    pr_rules = ("Label rule:", "Closing summary rule:", "CI rule:", "Faker-mode rule:", "Reuse before build:")
+    kept = len(records(run, bot))
+    before = claude_calls(run), kept
+    refused = {}
+    for name, text in (("a decision the bot wrote itself, on T3", f"{ops}{decision}NEEDS-MAC-TEST: yes x\n"), ("a decision the bot wrote itself, on cloud", f"{ops}{decision}NEEDS-MAC-TEST: no x\n"),
+                       ("no OWNER DECISIONS line", f"{ops}NEEDS-MAC-TEST: yes x\n"),
+                       ("an OWNER DECISIONS line that says none", f"{ops}OWNER DECISIONS: none: nothing decided\nNEEDS-MAC-TEST: yes x\n"),
+                       ("an empty OWNER DECISIONS line", f"{ops}OWNER DECISIONS:   \nNEEDS-MAC-TEST: no x\n")):
+        refused[name] = run.kit("launch", "--brief-file", str(run.brief("fren-env-refused.md", text, decided=False, routed=False)))
+    run.step("ops: a CHANGES: none brief is refused on both backends when the only owner decision is the brief's own OWNER DECISIONS line "
+             "(self-written, none, empty or missing), and starts and prepares nothing",
+             all(code == 1 for code, _, _ in refused.values()) and all("OWNER DECISIONS" in err or "recorded by the chief" in err for _, _, err in refused.values())
+             and all("recorded by the chief of staff on its part" in refused[k][2] for k in ("a decision the bot wrote itself, on T3", "a decision the bot wrote itself, on cloud"))
+             and "lacks: an `OWNER DECISIONS:` line that is not none" in refused["an OWNER DECISIONS line that says none"][2] and (claude_calls(run), len(records(run, bot))) == before,
+             " | ".join(f"{k}: {v[2].strip()[:90]}" for k, v in refused.items()))
+    code, normal, err = prepare(run, "csv-export-normal.md", "/faker-mode\n\nGOAL: add a CSV export.\n", bot)
+    plain = normal.get("call", {}).get("args", {}).get("message", "")
+    run.step("ops: a normal code unit is unchanged: it keeps the label, closing summary, CI, faker-mode and coding rules and has no ops footer",
+             code == 0 and "Ops rule:" not in plain and all(rule in plain for rule in pr_rules), err or plain[-200:].replace("\n", " "))
+    for record in set(records(run, bot)) - set(records(run, bot)[:kept]):
+        record.unlink()
+
+
 def launch_output(run: Run, bot: str, real: float) -> dict:
     dispatch(run, GOOD)
     run.clock = real
@@ -536,10 +563,10 @@ def summary_rule_cases(run: Run, bot: str, printed: dict) -> None:
     again_code, again_printed, again_err = prepare(run, "csv-export-summary.md", "/faker-mode\n\nGOAL: add a CSV export.\n" + rule_text.removeprefix("Closing summary rule: ") + "\n", bot)
     again_message = again_printed.get("call", {}).get("args", {}).get("message", "")
     run.step("t3code: the message carries the closing summary rule once, and a brief that already holds the rule is not given it twice",
-             message.count("Closing summary rule:") == 1 and "starting `Closing summary:`" in message and "Done, Skipped, Open questions, Blockers" in message
+             message.count("Closing summary rule:") == 1 and "starting `Closing summary:`" in message and "Done, Skipped, Defaults taken, Owner decisions, Blockers" in message
              and "or a draft with that summary if you cannot finish" in message and "Whatever the brief says, the pull request body's first line is `Unit: csv-export`" in message
              and again_code == 0 and again_message.count("Closing summary rule:") == 0
-             and again_message.count("Done, Skipped, Open questions, Blockers") == 1, again_err or message[-900:].replace("\n", " "))
+             and again_message.count("Done, Skipped, Defaults taken, Owner decisions, Blockers") == 1, again_err or message[-900:].replace("\n", " "))
 
 
 def t3code_scenario(run: Run, bot: str) -> None:
@@ -547,6 +574,7 @@ def t3code_scenario(run: Run, bot: str) -> None:
     run.clock = real
     refusal_cases(run, bot)
     brief_refusals(run, bot)
+    ops_cases(run, bot)
     printed = launch_output(run, bot, real)
     record_checks(run, bot, printed, real)
     host = Host(run.root, run.step, run.verdicts.append)
