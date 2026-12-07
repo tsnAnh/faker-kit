@@ -11,7 +11,8 @@ from typing import TYPE_CHECKING
 from attach_refs_scenario import attach_refs_steps
 from kanban_scenario import BOT, CHIEF, PROJECT, Board, commit_of, head_of, json_of, ledger
 from one_writer_scenario import one_writer_steps
-from t3code_scenario import GOOD, claude_calls, dispatch, records, remove_dispatch
+from requirements_packet_scenario import CHANGE, variant
+from t3code_scenario import GOOD, LAUNCH, claude_calls, dispatch, records, remove_dispatch
 
 if TYPE_CHECKING:
     from run_dispatch_e2e import Run
@@ -282,3 +283,59 @@ def launch_scenario(run: Run) -> None:
 
     one_writer_steps(run, board, unit_body)
     attach_refs_steps(run, board)
+    ops_launch_steps(run, board)
+
+
+def ops_launch_steps(run: Run, board: Board) -> None:
+    folder = run.team / "packets"
+    folder.mkdir(exist_ok=True)
+
+    def chief(*argv: str) -> tuple[int, str, str]:
+        return run.kit(*argv, bot=CHIEF)
+
+    def project(*argv: str) -> tuple[int, str, str]:
+        return run.kit(*argv, bot=BOT)
+
+    def part(title: str, packet: dict, *more: str) -> int:
+        path = folder / f"ops-{len(list(folder.iterdir()))}.json"
+        path.write_text(json.dumps(packet))
+        made = json_of(chief("handoff", "--project", PROJECT, "--part", title, "--title", title, "--packet", str(path), "--outcome", "verified", *more))
+        return int(made["id"])
+
+    def unit(name: str, serves: int | None) -> None:
+        assert project("loop", "unit", name, "--title", f"Fren prod env {name}", *(["--part", str(serves)] if serves is not None else []))[0] == 0
+
+    def status(name: str) -> str:
+        return board.by_key()[f"faker-kit:{PROJECT}:{name}"]["status"]
+
+    def launch(name: str, mac: str) -> tuple[int, str, str]:
+        text = (f"/faker-mode\n\nGOAL: set FREN_ADS_ENABLED on the fren deployment.\nCHANGES: none: an ops change on the cluster, no repository\n"
+                f"OWNER DECISIONS: d1: the owner approved this env change on 2026-12-07\nNEEDS-MAC-TEST: {mac}\n")
+        return run.kit("launch", "--brief-file", str(run.brief(f"{name}.md", text, decided=False, routed=False)), bot=BOT)
+
+    dispatch(run, GOOD)
+    owned = part("Fren prod env change", CHANGE)
+    bot_said = part("Fren prod env by the bot", variant(CHANGE, decisions=[{**CHANGE["decisions"][0], "source": {"surface": "desktop", "message_id": "m9", "who": "meo-beo"}}]))
+    line = json_of(chief("handoff", "--project", PROJECT, "--part", "Fren prod env from a line", "--title", "Fren prod env from a line", "--decisions", "d1: owner approved", "--outcome", "verified"))
+    for name, serves in (("ops-on-t3", owned), ("ops-on-cloud", owned), ("ops-bot-part", bot_said), ("ops-line-part", int(line["id"])), ("ops-no-part", None)):
+        unit(name, serves)
+    pr_rules = ("Label rule:", "Closing summary rule:", "CI rule:", "Faker-mode rule:", "Reuse before build:")
+    before = claude_calls(run)
+    t3 = launch("ops-on-t3", "yes the change needs the owner's kubectl")
+    printed = json.loads(t3[1]) if t3[0] == 0 else {}
+    message = printed.get("call", {}).get("args", {}).get("message", "")
+    run.step("ops launch: a CHANGES: none unit whose part the chief recorded with an owner-sourced decision launches on T3 Code with NEEDS-MAC-TEST: yes, prints the one T3 call with the ops footer and none of "
+             "the pull request rules, starts no cloud session, and the card is claimed",
+             t3[0] == 0 and printed.get("backend") == "t3code" and printed["call"]["tool"] == LAUNCH and message.count("Ops rule: this unit changes no repository") == 1
+             and "Never print a secret value" in message and "what you verified and how" in message and "End with that report" in message and "agent:andon" in message
+             and not any(rule in message for rule in pr_rules) and claude_calls(run) == before and status("ops-on-t3") == "running", t3[2] or message[-300:].replace("\n", " "))
+    cloud = launch("ops-on-cloud", "no the change is a plain API call")
+    sent = json.loads(run.claude_log.read_text().splitlines()[-1])["argv"][1] if claude_calls(run) > before else ""
+    run.step("ops launch: the same approval with NEEDS-MAC-TEST: no launches on Claude Code cloud with the same ops footer and none of the pull request rules",
+             cloud[0] == 0 and json.loads(cloud[1]).get("backend") == "claude" and claude_calls(run) == before + 1 and sent.count("Ops rule: this unit changes no repository") == 1
+             and not any(rule in sent for rule in pr_rules), cloud[2] or sent[-300:].replace("\n", " "))
+    refused = {name: launch(name, mac) for name, mac in (("ops-bot-part", "yes x"), ("ops-line-part", "no x"), ("ops-no-part", "yes x"))}
+    run.step("ops launch: a unit whose part holds a decision the bot is the source of, only a decisions line, or no part at all is refused on both backends, because the brief's own OWNER DECISIONS line "
+             "is not approval; nothing starts and the card stays ready",
+             all(r[0] == 1 and "recorded by the chief of staff on its part" in r[2] for r in refused.values()) and claude_calls(run) == before + 1
+             and all(status(n) == "ready" for n in refused), " | ".join(f"{k}: {v[2].strip()[:80]}" for k, v in refused.items()))

@@ -243,7 +243,7 @@ from faker_kit_merge_request import (
 from faker_kit_metrics import Options as MetricsOptions
 from faker_kit_metrics import metrics_summary, parse_moment, run_metrics
 from faker_kit_migrate import chief_parts, migrate_chief, migrate_project, read_units
-from faker_kit_packet import PacketError, answered, owner_decisions_line, parse_packet, with_answer
+from faker_kit_packet import PacketError, answered, owner_decisions_line, packet_of, parse_packet, with_answer
 from faker_kit_passes import CLAIMS_SHARE, WATCH_SHARE, Budget, Checkpoint, out_of_time
 from faker_kit_pickup import BACKEND_FIELD, DEFAULT_T3CODE, T3CODE_BACKEND, Slots, abandoned_after_steer, pickup_candidates, read_pickup, running_units, slots, t3code_slots, write_pickup
 from faker_kit_profiles import Profiles
@@ -646,6 +646,8 @@ class Kit:
         history = self.previous_attempts(caller, target, session_unit, text, checks)
         held = self.held_t3_launch(caller, target, session_unit, dispatch)
         unit_card_found = held or self.launch_card(caller, target, brief_file, dispatch, checks, touches)
+        if ops and caller is not None:
+            checks.run(partial(self.require_ops_approval, unit_card_found))
         branches, heads = self.launch_branches(target, session_unit, unit_card_found if held is None else None, text, checks)
         files = self.unit_attachments(unit_card_found)
         refs = (thread_text(files) if dispatch is not None and dispatch.backend == T3CODE_BACKEND else cloud_text(str(session_unit), files)) if files and session_unit else ""
@@ -702,6 +704,16 @@ class Kit:
                 out["notice"] = self.joined(out.get("notice"), f"{running} unit cards of {target.project} are running; each babysit tick reads GitHub about ten times per open pull request, "
                                             f"so above {BUSY_NOTICE_UNITS} running units the hourly GitHub request limit can run out")
         return out
+
+    @staticmethod
+    def require_ops_approval(found: tuple[Kanban, Card] | None) -> None:
+        part = found[1].header.fields.get("Part", "") if found is not None and found[1].header else ""
+        parent = found[0].find_card(part_key(int(part)), archived=True) if found is not None and part.isdigit() else None
+        packet = packet_of(parent.header) if parent is not None and parent.header is not None else None
+        if packet is None or not any(d["source"]["who"].lower() == "owner" for d in packet["decisions"]):
+            raise Refused("an ops unit that changes no repository needs the owner's decision recorded by the chief of staff on its part, not written in the brief: the unit's card "
+                          "must serve a part handed out with faker-kit handoff --packet whose decisions name the owner as their source (a bot's own OWNER DECISIONS line is not approval); "
+                          "faker-kit loop unit <unit-id> --part <id> links the unit to it")
 
     def unit_attachments(self, found: tuple[Kanban, Card] | None) -> tuple[Attachment, ...]:
         if found is None or found[1].header is None:
