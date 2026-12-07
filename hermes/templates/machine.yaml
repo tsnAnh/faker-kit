@@ -39,7 +39,7 @@ guard:
   # ssh keys the guard lets bots use but never read, each with the one login and host it may reach. A bot may run
   # `ssh -i <key> <user>@<host> <command>`, and scp or rsync -e 'ssh -i <key>' to that login and host; cat, cp,
   # base64, a redirect, or any other mention of the key stays blocked. The owner adds entries; the kit adds none.
-  # Example: {key: ~/.ssh/titox_production_server, host: 194.163.148.161, user: root}
+  # Example: {key: ~/.ssh/deploy_key, host: 203.0.113.10, user: root}
   ssh_allow: []
   # Platform checks for `faker-kit merge`, by repository: a pull request that changes a path matching `paths` merges only when the check named `context` is green on its head.
   # platform_checks:

@@ -3374,7 +3374,7 @@ def provider_scenario(run: Run, work: Path) -> None:
         machine.write_text(PROVIDER_MACHINE.replace(total_line, total_line + "  platform_checks:\n" + block))
         bad_platforms.append((label, kit("install", "--config", str(machine)).returncode != 0 and guard_before.read_bytes() == kept_guard))
     run.step("install --config refuses a malformed platform_checks and leaves guard.yaml as it was", all(good for _, good in bad_platforms), json.dumps(bad_platforms))
-    grant = {"key": "~/.ssh/titox_production_server", "host": "194.163.148.161", "user": "root"}
+    grant = {"key": "~/.ssh/deploy_key", "host": "203.0.113.10", "user": "root"}
     guard_before.write_bytes(kept_guard)
     machine.write_text(PROVIDER_MACHINE.replace(total_line, total_line + f"  ssh_allow: [{json.dumps(grant)}]\n"))
     ssh_stored = kit("install", "--config", str(machine))
