@@ -40,7 +40,7 @@ NOTICE_CONTEXT = (
 )
 RELAYED = re.compile(rf"\A{RELAY_STAMP}")
 OWNER_SAID = re.compile(r"^Owner said \(verbatim\):[ \t]*(?P<quote>\S.*)\Z", re.M | re.S)
-CHIEF_RELAY_WORDS = "via the chief: "
+LAST_OWNER_FILE = "{profile}.last-owner.json"
 BOT_TERSE_RULE = (
     "Any message you send another bot, and any reply to a message from another bot, is in English and terse: a few factual lines (result, evidence link or id, blocker). "
     "No greeting, no owner name or honorific, no Vietnamese, no emoji, no chat tone. "
@@ -110,31 +110,32 @@ def human_author(author: object) -> bool:
     return isinstance(author, dict) and author.get("is_bot") is False and not str(author.get("id") or "").startswith("bot:")
 
 
-def chief_quote(relay: re.Match[str], text: str, author: object, policy: Policy) -> str:
-    sender = policy.bots.get(relay_sender(relay, text, author))
+def chief_quote(relay: re.Match[str], text: str, author: object, policy: Policy) -> tuple[str, str]:
+    name = relay_sender(relay, text, author) if isinstance(author, dict) else ""
+    sender = policy.bots.get(name)
     found = OWNER_SAID.search(text[relay.end():]) if sender is not None and sender.role == "chief" else None
     quote = found.group("quote").strip() if found else ""
     if len(quote) > 1 and quote[0] in '"\u201c' and quote[-1] in '"\u201d':
-        quote = quote[1:-1].strip()
-    return quote
+        quote = quote[1:-1]
+    return " ".join(quote.split()), name
 
 
-def owner_turn(text: str, hook: dict, policy: Policy, platform: str, turn: str) -> tuple[str, str]:
+def owner_turn(text: str, hook: dict, policy: Policy, platform: str, turn: str) -> tuple[str, str, str]:
     author = hook.get("turn_author")
     waking = hook.get("synthetic_turn") is not False or platform in WAKE_PLATFORMS
     relay = RELAYED.match(text)
     if relay:
-        quote = "" if waking or not platform or not turn else chief_quote(relay, text, author, policy)
-        return ("owner", f"{CHIEF_RELAY_WORDS}{quote}") if quote else ("relayed bot message", "")
+        quote, chief = ("", "") if waking or not platform or not turn else chief_quote(relay, text, author, policy)
+        return ("owner", quote, chief) if quote else ("relayed bot message", "", "")
     if NOTICE_MARKER in text:
-        return "kit notice", ""
+        return "kit notice", "", ""
     if author is not None and not human_author(author):
-        return "bot author", ""
+        return "bot author", "", ""
     if waking:
-        return "scheduled, webhook or delegated turn", ""
+        return "scheduled, webhook or delegated turn", "", ""
     if not platform or not turn:
-        return "turn without a chat surface or id", ""
-    return "owner", " ".join(text.split())
+        return "turn without a chat surface or id", "", ""
+    return "owner", " ".join(text.split()), ""
 
 
 class Guard:
@@ -205,18 +206,23 @@ class Guard:
             if bot is None or bot.role not in ("project", "chief"):
                 return
             platform, turn = str(hook.get("platform") or ""), str(hook.get("turn_id") or "")
-            kind, words = owner_turn(text, hook, policy, platform, turn)
-            note = {"owner": kind == "owner", "kind": kind, "surface": platform, "message_id": turn, "at": self._now(), "words": words[:OWNER_WORDS_CHARS]}
+            kind, words, via = owner_turn(text, hook, policy, platform, turn)
+            note = {"owner": kind == "owner", "kind": kind, "surface": platform, "message_id": turn, "at": self._now(), "words": words[:OWNER_WORDS_CHARS], **({"via": via} if via else {})}
             key = self._message_key(policy.home)
             note["sig"] = hmac.new(key, "\x1f".join(("owner-message", profile, json.dumps(note, sort_keys=True))).encode(), hashlib.sha256).hexdigest()
-            path = policy.home / OWNER_MESSAGE_DIR / f"{profile}.json"
-            temp = path.with_name(f".{path.name}.{os.getpid()}")
-            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as out:
-                out.write(json.dumps(note, sort_keys=True))
-            temp.replace(path)
+            self._keep(policy.home / OWNER_MESSAGE_DIR / f"{profile}.json", note)
+            if kind == "owner" and not via:
+                self._keep(policy.home / OWNER_MESSAGE_DIR / LAST_OWNER_FILE.format(profile=profile), note)
         except (OSError, ValueError, PolicyError, concurrent.futures.TimeoutError):
             logger.exception("faker-kit guard could not record the turn's origin; no pending merge request can be kept from it")
+
+    @staticmethod
+    def _keep(path: Path, note: dict) -> None:
+        temp = path.with_name(f".{path.name}.{os.getpid()}")
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as out:
+            out.write(json.dumps(note, sort_keys=True))
+        temp.replace(path)
 
     @staticmethod
     def _message_key(home: Path) -> bytes:

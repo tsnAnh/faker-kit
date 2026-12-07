@@ -29,6 +29,7 @@ class OwnerMessage:
     message_id: str
     words: str
     at: float
+    via: str = ""
 
     @property
     def source(self) -> str:
@@ -70,9 +71,9 @@ def request_proof(key: bytes, project: str, request: Request) -> str:
     return sign(key, "merge-request", project, request.pr, request.head, request.at, request.source, request.words, request.patch)
 
 
-def read_owner_message(home: Path, bot: str, now: float) -> OwnerMessage:
+def signed_note(home: Path, name: str, bot: str) -> dict:
     try:
-        data = json.loads((home / OWNER_MESSAGE_DIR / f"{bot}.json").read_text())
+        data = json.loads((home / OWNER_MESSAGE_DIR / name).read_text())
     except (OSError, ValueError):
         data = None
     if not isinstance(data, dict):
@@ -80,6 +81,26 @@ def read_owner_message(home: Path, bot: str, now: float) -> OwnerMessage:
     unsigned = {k: v for k, v in data.items() if k != "sig"}
     if not hmac.compare_digest(str(data.get("sig") or ""), sign(message_key(home), "owner-message", bot, json.dumps(unsigned, sort_keys=True))):
         raise Refused("the record of the owner's message does not carry the guard's signature, so it is not taken as the owner's message")
+    return data
+
+
+def relay_is_owners(home: Path, chief: str, words: str, now: float) -> None:
+    try:
+        said = signed_note(home, f"{chief}.last-owner.json", chief)
+    except Refused:
+        said = {}
+    at = said.get("at")
+    if said.get("owner") is not True or said.get("via") or said.get("words") != words or not isinstance(at, (int, float)) or not 0 <= now - float(at) <= OWNER_MESSAGE_FRESH_SECONDS:
+        raise Refused(f"the chief's relay quotes words that the guard did not record the owner saying to {token_name(chief)} in the last {OWNER_MESSAGE_FRESH_SECONDS // 60} minutes, "
+                      "so this turn is not the owner's own message; the owner says it again to the chief")
+
+
+def token_name(name: str) -> str:
+    return "".join(c for c in name if c.isalnum() or c in "-_")[:40]
+
+
+def read_owner_message(home: Path, bot: str, now: float) -> OwnerMessage:
+    data = signed_note(home, f"{bot}.json", bot)
     if data.get("owner") is not True:
         raise Refused(f"this turn is not the owner's own message ({str(data.get('kind') or 'unknown')[:40]}): a relay from another bot, a scheduled job, "
                       "a webhook wake or a notice never creates a pending merge request")
@@ -88,7 +109,9 @@ def read_owner_message(home: Path, bot: str, now: float) -> OwnerMessage:
         raise Refused("the record of the owner's message is incomplete (no chat surface or message id), so no pending merge request is kept")
     if not 0 <= now - float(at) <= OWNER_MESSAGE_FRESH_SECONDS:
         raise Refused("the latest owner message in this chat is older than the request it would back; the owner repeats it")
-    return OwnerMessage(surface[:40], message_id[:SOURCE_CHARS], scrub(" ".join(words.split()))[:WORDS_CHARS], float(at))
+    if data.get("via"):
+        relay_is_owners(home, str(data["via"]), words, now)
+    return OwnerMessage(surface[:40], message_id[:SOURCE_CHARS], scrub(" ".join(words.split()))[:WORDS_CHARS], float(at), str(data.get("via") or "")[:40])
 
 
 def request_of(header: Header | None) -> Request | None:
