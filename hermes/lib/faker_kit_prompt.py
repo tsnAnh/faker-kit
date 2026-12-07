@@ -22,16 +22,17 @@ CI_WAIT = re.compile(
 NEGATION = re.compile(r"\b(?:never|not|no|nor|without)\b|n't", re.I)
 NEGATION_REACH = 30
 
+ANDON_FOOTER = (
+    "\n\nStop rule: before every push run `gh api 'repos/{repo}/issues?labels=agent:andon&state=open' --jq length`; "
+    "if not 0, push nothing, say so and end.\n"
+    "Never read or print a secret or merge. Subagents: Sonnet at medium, never xhigh, max or Opus.\n"
+    "Label rule: when you open your pull request add the label `faker-kit` (create it if missing), "
+    "check it is there, put `Label: faker-kit` in the body, and label no other.\n"
+)
 OPS_ANDON_FOOTER = (
     "\n\nStop rule: before every change run `gh api 'repos/{repo}/issues?labels=agent:andon&state=open' --jq length`; "
     "if not 0, change nothing, say so and end.\n"
     "Never print a secret value or merge; read one only to use it for this task. Subagents: Sonnet at medium, never xhigh, max or Opus.\n"
-)
-ANDON_FOOTER = (
-    OPS_ANDON_FOOTER.replace("before every change run", "before every push run").replace("change nothing", "push nothing")
-    .replace("Never print a secret value or merge; read one only to use it for this task.", "Never read or print a secret or merge.")
-    + "Label rule: when you open your pull request add the label `faker-kit` (create it if missing), "
-    "check it is there, put `Label: faker-kit` in the body, and label no other.\n"
 )
 OPS_FOOTER = (
     "\nOps rule: this unit changes no repository: edit no file in the checkout, push nothing and open no pull request. "
