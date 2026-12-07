@@ -8,4 +8,4 @@ REVIEW.md is the review checklist and its Blocking rules are P1; items 2 to 5 ho
 
 ## Missing tool, unclear card
 
-A launch for a repository with no T3 project refuses with the `faker-kit t3 map OWNER/REPO <project-id> --list-stdin` step (the `t3_project_list` result on stdin, checked against the repository, written to guard.yaml and machine.yaml) to run before the same launch again (the chief may run `launch --project` itself); a scheduled job's `clarify` question must name the pull request, part, unit or repository and what it asks, and the guard rejects one that does not.
+A launch with no T3 project refuses with the `faker-kit t3 map OWNER/REPO <id> --list-stdin` step to run first (the chief may run `launch --project` itself: owner decision, part 424). A scheduled job's `clarify` question names the PR, part, unit or repository and what it asks, or the guard rejects it.
