@@ -2915,6 +2915,25 @@ def install_scenario(run: Run, work: Path) -> None:
     before_handoff, _, after_handoff = operating.partition(handoff)
     without_handoff = before_handoff + after_handoff[after_handoff.index("### Hermes on this machine"):]
     souls = {bot: (hermes / "profiles" / bot / "SOUL.md").read_text() for bot in (BOOTSTRAP, CHIEF, BOT)}
+    external_policy = {
+        bot: text.partition("### Chats outside the Pal app\n")[2].partition("\n### ")[0]
+        for bot, text in souls.items()
+    }
+    missing_egress = [bot for bot, text in external_policy.items() if not all(
+        clause in text for clause in ("its cards, IDs, links and backstage work", "even in a DM to the owner",
+                                      "another person's blocker and next step in their private ask",
+                                      "Never echo contact details in outside chats"))]
+    dispatch_prompt = (hermes / "profiles" / BOT / "skills" / "dispatch" / "SKILL.md").read_text()
+    owner_routing = dispatch_prompt.partition("## Who to ask\n")[2].partition("\n## ")[0]
+    no_chief_queues = (
+        "only in a turn their own message there started" in owner_routing
+        and "Never write to the owner from a wake" in owner_routing
+        and "keep the question in `gates.md` until the owner starts a turn" in owner_routing
+        and "Only when this machine has no chief bot do you ask the owner here" not in owner_routing
+    )
+    run.step("install-follow-through: all roles keep internal details out of external chats and a project bot without a chief defers direct asks until an owner-started turn",
+             not missing_egress and no_chief_queues,
+             f"missing external privacy rule: {', '.join(missing_egress) or 'none'}; no-chief deferral: {no_chief_queues}")
     coding = "\n" + coding_rule.BOT_CODING_RULE + "\n"
     run.step("every bot's SOUL.md is its role prompt followed by the shared operating guide, whole for the project bot and without the cloud-session handoff section for the bots that launch nothing",
              souls[BOT].startswith((HERMES / "profiles" / "project" / "SOUL.md").read_text().rstrip()) and (operating + coding) in souls[BOT] and handoff in souls[BOT]
