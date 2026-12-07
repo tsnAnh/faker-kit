@@ -445,10 +445,10 @@ def override_cases(run: Run, host: Host, bot: str, real: float) -> None:
              and "\n" not in instruction.strip(), instruction[:300])
     unmapped = guard_file.read_text()
 
-    def t3map(repo: str, project: str, listing: bytes | None, who: str | None = bot, seen: bool = True) -> tuple[int, str, str]:
+    def t3map(repo: str, project: str, listing: bytes | None, who: str | None = bot, seen: bool = True, later: float = 0.0) -> tuple[int, str, str]:
         if listing is not None and who is not None and seen:
             host.result("mcp__t3code__t3_project_list", {}, listing.decode(), profile=who)
-        run.clock = time.time()
+        run.clock = time.time() + later
         return run.kit("t3", "map", repo, project, *(["--list-stdin"] if listing is not None else []), bot=who, stdin=listing)
 
     good = project_list(listed(MAP_UUID, "acme/shop"))
@@ -512,6 +512,12 @@ def override_cases(run: Run, host: Host, bot: str, real: float) -> None:
     run.step("t3code automap: a profile that is not a faker-kit bot is still refused both t3 map and launch, and guard.yaml stays as it was",
              all(code == 1 for code, _, _ in strangers) and guard_file.read_text() == mapped_text, " | ".join(err.strip()[:90] for _, _, err in strangers))
     stranger_repo = t3map("acme/stranger", other_id, project_list(listed(other_id, "acme/stranger")), CHIEF)
+    stale = t3map("acme/shop", MAP_UUID, good, later=2 * 3600)
+    no_brief = run.kit("launch", "--project", "shop", "--brief-file", str(run.team / "briefs" / bot / "no-such-brief.md"), bot=CHIEF)
+    run.step("t3code automap: a list older than an hour cannot map a repository, and the chief's launch of a brief that does not exist is refused",
+             stale[0] == 1 and "your guard saw in the last hour" in stale[2] and guard_file.read_text() == mapped_text
+             and no_brief[0] == 1 and "cannot read" in no_brief[2], f"{stale[2][:100]} | {no_brief[2][:100]}")
+    run.clock = time.time()
     own_folder = run.kit("launch", "--project", "shop", "--brief-file", str(run.brief_for(CHIEF, "chief-own.md", unit + "NEEDS-MAC-TEST: no e2e fixture\n")), bot=CHIEF)
     run.step("t3code automap: a bot does not map a repository that is not a project on this machine, and the chief launches only a brief the project bot wrote in its own briefs folder",
              stranger_repo[0] == 1 and "not a project on this machine" in stranger_repo[2] and guard_file.read_text() == mapped_text
