@@ -300,7 +300,7 @@ from faker_kit_story_reader import NOBODY, Followed, asks_by_unit, followed_card
 from faker_kit_story_reader import Reader as StoryReader
 from faker_kit_subscriptions import SUBSCRIPTIONS_FILE, SubscriptionsError, read_store, sync_subscriptions
 from faker_kit_summary_scan import Tally, settle_summary, summary_lines, summary_of
-from faker_kit_t3code import READ_BACK_BYTES, T3CodeLauncher, check_t3code_backend, held_t3code, mapped_project, parse_settings, unit_id, unused_launch, verify_thread
+from faker_kit_t3code import READ_BACK_BYTES, SEEDED_PROJECTS, T3CodeLauncher, check_t3code_backend, held_t3code, mapped_project, parse_settings, unit_id, unused_launch, verify_thread
 from faker_kit_text import pull_numbers
 from faker_kit_text import refresh as refresh_text
 from faker_kit_thread import NEEDS_DECISION, NEEDS_VERDICT, THREAD_ID, THREAD_STATES, USAGE, park, record
@@ -769,11 +769,17 @@ class Kit:
         found = mapped_project(project)
         if caller is not None and caller.role == "project" and str(caller.repo).lower() != repo.lower():
             raise Refused(f"{caller.name} maps only its own repository {caller.repo}; the chief or the bootstrap bot maps another one")
+        key = repo.lower()
         with (self.home / "t3-map.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             held = self.policy().t3code_projects
-            if held.get(repo.lower()) != found:
-                self.write_guard(with_t3code_projects((self.home / "guard.yaml").read_text(), {**held, repo.lower(): found}))
+            known = {**SEEDED_PROJECTS, **held}
+            if caller is not None and known.get(key, found) != found:
+                raise Refused(f"{repo} already maps to another T3 project; a bot never replaces a mapping, the owner does from their own shell with faker-kit t3 map")
+            if caller is not None and any(other != key and project == found for other, project in known.items()):
+                raise Refused(f"T3 project {found} already belongs to another repository; a bot maps a project to one repository only, and the owner maps a shared one from their own shell")
+            if held.get(key) != found:
+                self.write_guard(with_t3code_projects((self.home / "guard.yaml").read_text(), {**held, key: found}))
         return {"repo": repo.lower(), "project": found, "mapped": True, "next": "run the launch again"}
 
     def held_t3_launch(self, caller: Bot | None, target: Bot, unit: str | None, dispatch: Dispatch | None) -> tuple[Kanban, Card] | None:

@@ -457,6 +457,32 @@ def override_cases(run: Run, host: Host, bot: str, real: float) -> None:
     run.step("t3code automap: the chief launches for a project with no T3 project itself: launch --project refuses with the map step, the chief's t3 map maps it, the same launch prints the call",
              refused_chief[0] == 1 and MAP_STEP in refused_chief[2] and mapped_chief[0] == 0 and launched[0] == 0 and launched[1].get("backend") == "t3code"
              and call_args(launched[1]).get("projectId") == MAP_UUID, refused_chief[2] or launched[2] or json.dumps(launched[1])[:200])
+    mapped_text = guard_file.read_text()
+    other_id = "5b2c9e41-7d3a-4f68-8a10-c4e6d2b7f905"
+    replaced = run.kit("t3", "map", "acme/shop", other_id, bot=bot)
+    replaced_chief = run.kit("t3", "map", "acme/shop", other_id, bot=CHIEF)
+    stolen = run.kit("t3", "map", "acme/crm", MAP_UUID, bot=CHIEF)
+    seeded_taken = run.kit("t3", "map", "acme/crm", SEEDED_PROJECT, bot=CHIEF)
+    run.step("t3code automap: a bot cannot replace a mapping or point a repository at the T3 project of another repository (mapped or shipped), and guard.yaml stays as it was",
+             all(code == 1 for code, _, _ in (replaced, replaced_chief)) and all("already maps to another T3 project" in err for _, _, err in (replaced, replaced_chief))
+             and all(code == 1 and "already belongs to another repository" in err for code, _, err in (stolen, seeded_taken)) and guard_file.read_text() == mapped_text,
+             " | ".join(err.strip()[:90] for _, _, err in (replaced, replaced_chief, stolen, seeded_taken)))
+    owner_remap = run.kit("t3", "map", "acme/shop", other_id, bot=None)
+    run.step("t3code automap: the owner's own shell replaces a mapping", owner_remap[0] == 0 and f'acme/shop: "{other_id}"' in guard_file.read_text(), owner_remap[2][:160])
+    guard_file.write_text(kept_guard)
+    run.update_gh(lambda state: state["files"].update({".agents/dispatch.json": json.dumps(claude_repo)}))
+    no_project = run.kit("launch", "--brief-file", str(run.brief_for(CHIEF, "chief-no-project.md", unit + "NEEDS-MAC-TEST: no e2e fixture\n")), bot=CHIEF)
+    unknown = run.kit("launch", "--project", "nope", "--brief-file", str(run.brief_for(CHIEF, "chief-unknown.md", unit + "NEEDS-MAC-TEST: no e2e fixture\n")), bot=CHIEF)
+    cord = run.kit("andon", "raise", "stop", "everything")
+    pulled = run.kit("launch", "--project", "shop", "--brief-file", str(run.brief_for(CHIEF, "chief-cord.md", unit + "NEEDS-MAC-TEST: no e2e fixture\n")), bot=CHIEF)
+    run.kit("andon", "clear")
+    before_calls = claude_calls(run)
+    forced = prepare(run, "chief-forced.md", unit + "NEEDS-MAC-TEST: no e2e fixture\n", CHIEF, *flag)
+    run.step("t3code automap: the chief's launch still refuses with no project, an unknown project and a pulled andon cord, and a chief's --backend t3code does not override the brief's no line",
+             no_project[0] == 1 and "name the project" in no_project[2] and unknown[0] == 1 and "no project nope" in unknown[2]
+             and cord[0] == 0 and pulled[0] == 1 and "nothing starts until it is cleared" in pulled[2]
+             and forced[0] == 0 and forced[1].get("backend") == "claude" and claude_calls(run) == before_calls + 1 and "--backend t3code ignored" in forced[1].get("notice", ""),
+             " | ".join(text[:90] for text in (no_project[2], unknown[2], pulled[2], json.dumps(forced[1])[:120])))
     for record in [*records(run, bot), *records(run, CHIEF)]:
         record.unlink()
     bots_file.write_text(kept_bots)
