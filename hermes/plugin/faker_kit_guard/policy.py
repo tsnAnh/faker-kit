@@ -1216,7 +1216,7 @@ def links_to_secret(text: str) -> str | None:
 
 SSH_PROGRAMS = ("ssh", "scp", "rsync")
 SSH_VALUED_FLAGS = {"ssh": "BbcDEeFIiJLlmOopQRSWw", "scp": "cDFiJloPSX", "rsync": "e"}
-SSH_REFUSED_FLAGS = {"ssh": "FIJSE", "scp": "FIJSDX", "rsync": ""}
+SSH_REFUSED_FLAGS = {"ssh": "FIJSELRDWw", "scp": "FIJSDX", "rsync": ""}
 SSH_WRAPPERS_REFUSED = frozenset({"env", "xargs", "sudo"})
 SSH_PLAIN_OPTIONS = frozenset({
     "batchmode", "compression", "connectionattempts", "connecttimeout", "identitiesonly", "kbdinteractiveauthentication", "loglevel",
