@@ -368,17 +368,29 @@ def ops_launch_steps(run: Run, board: Board) -> None:
     run.step("ops launch: the launch records Ops: yes on the card of an ops unit only, and a code unit of the same verified part has none",
              field("ops-on-t3", "Ops") == "yes" and field("ops-on-cloud", "Ops") == "yes" and field("code-in-ops-part", "Ops") == "" and field("code-in-ops-part", "Outcome") == "verified",
              json.dumps([field("ops-on-cloud", "Ops"), field("code-in-ops-part", "Ops"), field("code-in-ops-part", "Outcome")]))
-    run.clock += 4 * 3600
-    assert project("loop", "reconcile")[0] == 0
-    checked = project("loop", "check")
-    seen = json.loads(checked[1])["findings"]
-    classes = {name: [f["class"] for f in seen if f.get("unit") == name] for name in ("ops-on-cloud", "ops-on-t3", "code-in-ops-part")}
-    run.step("ops launch: four hours in with no pull request, loop check flags a code unit of a verified part as no_push and does not flag the launched ops units for lacking one",
-             classes["code-in-ops-part"] == ["no_push"] and classes["ops-on-cloud"] == [] and classes["ops-on-t3"] == [], json.dumps(classes))
+    names = ("ops-on-cloud", "ops-on-t3", "code-in-ops-part")
+
+    def flags() -> dict[str, list[dict]]:
+        assert project("loop", "reconcile")[0] == 0
+        seen = json.loads(project("loop", "check")[1])["findings"]
+        return {name: [f for f in seen if f.get("unit") == name] for name in names}
+
+    run.clock += 3600
+    early = flags()
+    run.clock += 3 * 3600
+    late = flags()
+    run.step("ops launch: an hour in nothing is flagged; four hours in with no pull request a code unit of a verified part is no_push, and a silent ops unit is silent_session (never no_push) "
+             "with the fix that closes it verified or abandoned",
+             all(v == [] for v in early.values()) and [f["class"] for f in late["code-in-ops-part"]] == ["no_push"]
+             and all([f["class"] for f in late[n]] == ["silent_session"] and "--as verified" in late[n][0]["fix"] and "--as abandoned" in late[n][0]["fix"] for n in ("ops-on-cloud", "ops-on-t3")),
+             json.dumps({k: [f["class"] for f in v] for k, v in late.items()}))
     ended = {name: json_of(project("loop", "thread", name, "--state", "completed")) for name in ("ops-on-t3", "code-thread")}
     run.step("ops launch: a completed thread of the launched ops unit is told to close with --as verified and its report, and a code unit of the same verified part still gets the folded verdict",
              "--as verified" in ended["ops-on-t3"]["reason"] and "--as verified" in ended["ops-on-t3"]["tell"] and "--as folded" in ended["code-thread"]["reason"]
              and "--as verified" not in ended["code-thread"]["tell"], json.dumps([ended["ops-on-t3"]["reason"][:80], ended["code-thread"]["reason"][:80]]))
+    after = flags()
+    run.step("ops launch: once the thread of an ops unit is recorded completed it is no longer flagged, while the ops unit that stayed silent still is",
+             after["ops-on-t3"] == [] and [f["class"] for f in after["ops-on-cloud"]] == ["silent_session"], json.dumps({k: [f["class"] for f in v] for k, v in after.items()}))
 
     report = "set FREN_ADS_ENABLED=true on the fren deployment (value not shown); rollout fren-7 ready 2/2; GET /healthz 200 and ads slot rendered in the logs"
 

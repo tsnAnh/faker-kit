@@ -18,9 +18,8 @@ NEEDS_MAC_TEST_FORMAT = (
 NEEDS_MAC_TEST_LINE = re.compile(r"^NEEDS-MAC-TEST:[ \t]*(.*?)[ \t]*$", re.M)
 ANSWER = re.compile(r"(yes|no)\b[ \t]*(.*)\Z", re.I)
 CHANGES_LINE = re.compile(r"^CHANGES:[ \t]*(.*?)[ \t]*$", re.M)
-OPS_CHANGES = re.compile(r"none\b", re.I)
-OWNER_DECISIONS_VALUE = re.compile(r"^OWNER DECISIONS:[ \t]*(.*?)[ \t]*$", re.M)
-NO_DECISION = re.compile(r"none\b", re.I)
+OWNER_DECISIONS_LINE = re.compile(r"^OWNER DECISIONS:[ \t]*(\S.*?)[ \t]*$", re.M)
+NONE_WORD = re.compile(r"none\b", re.I)
 OPS_NEEDS = ("`CHANGES: none: <reason>` and an `OWNER DECISIONS:` line that is not none (the owner approved the ops task in words); "
              "it opens no pull request, runs on the backend the NEEDS-MAC-TEST line picks, and closes verified on its report")
 BACKEND_PLACE = {DEFAULT_BACKEND: "Claude Code cloud", T3CODE_BACKEND: "T3 Code on the owner's Mac"}
@@ -56,10 +55,10 @@ def line_choice(lines: list[str]) -> tuple[str, str, tuple[str, ...]]:
 
 def ops_gaps(text: str) -> tuple[str, ...]:
     declared = CHANGES_LINE.search(text)
-    decided = OWNER_DECISIONS_VALUE.search(text)
+    decided = OWNER_DECISIONS_LINE.search(text)
     gaps = (
-        ("`CHANGES: none: <reason>`", declared is None or not OPS_CHANGES.match(declared.group(1))),
-        ("an `OWNER DECISIONS:` line that is not none", decided is None or not decided.group(1) or bool(NO_DECISION.match(decided.group(1)))),
+        ("`CHANGES: none: <reason>`", declared is None or not NONE_WORD.match(declared.group(1))),
+        ("an `OWNER DECISIONS:` line that is not none", decided is None or bool(NONE_WORD.match(decided.group(1)))),
     )
     return tuple(name for name, missing in gaps if missing)
 

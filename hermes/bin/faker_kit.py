@@ -276,7 +276,7 @@ from faker_kit_reports import (
 from faker_kit_reports import (
     MAX_PAYLOAD_BYTES as REPORT_STDIN_BYTES,
 )
-from faker_kit_routing import CHANGES_LINE, OPS_NEEDS, is_ops_brief, ops_gaps, route_brief
+from faker_kit_routing import CHANGES_LINE, OPS_NEEDS, OWNER_DECISIONS_LINE, is_ops_brief, ops_gaps, route_brief
 from faker_kit_runner import RunnerError, Services, Slot, build_image, check_slot, up
 from faker_kit_session_card import (
     ci_followups,
@@ -328,7 +328,6 @@ from install_config import InstallError, config_set, hermes, mapping, value_at
 RECENT_CLOSED_PAGES = 3
 VERIFIED_CLOSE = "verified"
 BRIEF_START = "/faker-mode"
-OWNER_DECISIONS_LINE = re.compile(r"^OWNER DECISIONS:[ \t]*\S", re.M)
 REPOSITORY_CHANGE = re.compile(r"(?i:repository)[ \t]*:[ \t]*\S")
 NO_CHANGE = re.compile(r"(?i:none|no|n/a|nothing|no changes?|research|read-only|report|analysis|investigation)\b")
 TRIAGE_BRIEF_PREFIX = "incident-"
