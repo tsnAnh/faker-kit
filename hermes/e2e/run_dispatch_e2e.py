@@ -2120,6 +2120,10 @@ def owner_merge_scenario(run: Run) -> None:
                  bed.refused(result, "owning session must update the existing branch") and "asks for the merge again" in result[2], result[2].strip())
         failing(lambda state: state["reviews"]["1"].append(review("reviewer", "CHANGES_REQUESTED", head, "No.", kind="User")), "requested changes", "a human's requested changes")
         failing(lambda state: next(p for p in state["pulls"] if p["number"] == 1).update(state="closed"), "already closed", "a closed pull request")
+        bed.gates()
+        run.update_gh(lambda state: next(p for p in state["pulls"] if p["number"] == 1).update(base="other"))
+        plain_base = run.merge(1)
+        run.step("a merge nobody asked for by the owner's own message still refuses a non-default base", bed.refused(plain_base, "default branch"), plain_base[2].strip())
         failing(lambda state: state["timelines"].__setitem__("1", [{"event": "base_ref_changed"}]), "base of #1 was changed", "a base changed after the pull request opened")
         failing(lambda state: state.setdefault("head_pulls", {}).__setitem__(head, [{"number": 2, "state": "open", "head": {"sha": head}, "base": {"ref": "evil"}}]),
                "has the same head", "another open pull request with the same head")
