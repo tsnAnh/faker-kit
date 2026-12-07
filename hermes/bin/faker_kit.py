@@ -435,6 +435,12 @@ def iso_utc(stamp: float) -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(stamp))
 
 
+def host_secret_value() -> str:
+    while (value := secrets.token_urlsafe(32)).startswith("-"):
+        pass
+    return value
+
+
 def read_offered_secret(stdin: IO[bytes]) -> bytes:
     try:
         line = stdin.readline(SECRET_STDIN_BYTES + 2)
@@ -3873,7 +3879,7 @@ class Kit:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         try:
             with os.fdopen(fd, "wb") as out:
-                out.write(secrets.token_urlsafe(32).encode() + b"\n")
+                out.write(host_secret_value().encode() + b"\n")
                 out.flush()
                 os.fsync(out.fileno())
             os.utime(tmp, (stamp, stamp))
