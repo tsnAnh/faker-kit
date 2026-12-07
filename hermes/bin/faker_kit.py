@@ -607,7 +607,8 @@ class Kit:
         if target is None:
             return checks.report()
         backend = self.launch_override(caller, project, target, backend, checks)
-        text = checks.run(lambda: self.brief_text(caller.name if caller else "default", brief_file))
+        brief_owner = target.name if caller is not None and caller.role == "chief" else caller.name if caller else "default"
+        text = checks.run(lambda: self.brief_text(brief_owner, brief_file))
         route = None
         if text is not None:
             text = text.strip()
@@ -770,6 +771,8 @@ class Kit:
         if caller is not None and caller.role == "project" and str(caller.repo).lower() != repo.lower():
             raise Refused(f"{caller.name} maps only its own repository {caller.repo}; the chief or the bootstrap bot maps another one")
         key = repo.lower()
+        if caller is not None and key not in {str(bot.repo).lower() for bot in self.policy().projects().values()}:
+            raise Refused(f"{repo} is not a project on this machine, so a bot does not map it; faker-kit status --all lists the projects and the bootstrap bot's add-project creates one")
         with (self.home / "t3-map.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             held = self.policy().t3code_projects

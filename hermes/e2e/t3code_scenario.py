@@ -52,11 +52,11 @@ def records(run: Run, bot: str) -> list[Path]:
     return sorted(folder.glob("*.json")) if folder.is_dir() else []
 
 
-def prepare(run: Run, name: str, text: str, bot: str, *flags: str) -> tuple[int, dict, str]:
+def prepare(run: Run, name: str, text: str, bot: str, *flags: str, writer: str | None = None) -> tuple[int, dict, str]:
     if not re.search(r"^NEEDS-MAC-TEST:", text, re.M):
         first, _, rest = text.partition("\n")
         text = f"{first}\nNEEDS-MAC-TEST: yes e2e fixture\n{rest}"
-    brief = run.brief_for(bot, name, text)
+    brief = run.brief_for(writer or bot, name, text)
     code, out, err = run.kit("launch", *(["--project", "shop"] if bot != "meo-beo" else []), "--brief-file", str(brief), *flags, bot=bot)
     return code, json.loads(out) if code == 0 else {}, err.strip()
 
@@ -450,10 +450,10 @@ def override_cases(run: Run, host: Host, bot: str, real: float) -> None:
              and code2 == 0 and mapped.get("backend") == "t3code" and call_args(mapped).get("projectId") == MAP_UUID, err or err2 or json.dumps(mapped)[:200])
 
     guard_file.write_text(kept_guard)
-    bots_file.write_text(kept_bots.replace("bots:\n", f"bots:\n  {CHIEF}:\n    role: chief\n", 1))
-    refused_chief = prepare(run, "automap-chief.md", unit, CHIEF)
+    bots_file.write_text(kept_bots.replace("bots:\n", f"bots:\n  {CHIEF}:\n    role: chief\n  sep-crm:\n    role: project\n    project: crm\n    repo: acme/crm\n", 1))
+    refused_chief = prepare(run, "automap-chief.md", unit, CHIEF, writer=bot)
     mapped_chief = run.kit("t3", "map", "acme/shop", MAP_UUID, bot=CHIEF)
-    launched = prepare(run, "automap-chief.md", unit, CHIEF)
+    launched = prepare(run, "automap-chief.md", unit, CHIEF, writer=bot)
     run.step("t3code automap: the chief launches for a project with no T3 project itself: launch --project refuses with the map step, the chief's t3 map maps it, the same launch prints the call",
              refused_chief[0] == 1 and MAP_STEP in refused_chief[2] and mapped_chief[0] == 0 and launched[0] == 0 and launched[1].get("backend") == "t3code"
              and call_args(launched[1]).get("projectId") == MAP_UUID, refused_chief[2] or launched[2] or json.dumps(launched[1])[:200])
@@ -470,17 +470,22 @@ def override_cases(run: Run, host: Host, bot: str, real: float) -> None:
     strangers = [run.kit(*argv, bot="not-a-kit-bot") for argv in (("t3", "map", "acme/shop", other_id), ("launch", "--project", "shop", "--brief-file", "x.md"))]
     run.step("t3code automap: a profile that is not a faker-kit bot is still refused both t3 map and launch, and guard.yaml stays as it was",
              all(code == 1 for code, _, _ in strangers) and guard_file.read_text() == mapped_text, " | ".join(err.strip()[:90] for _, _, err in strangers))
+    stranger_repo = run.kit("t3", "map", "acme/stranger", other_id, bot=CHIEF)
+    own_folder = run.kit("launch", "--project", "shop", "--brief-file", str(run.brief_for(CHIEF, "chief-own.md", unit + "NEEDS-MAC-TEST: no e2e fixture\n")), bot=CHIEF)
+    run.step("t3code automap: a bot does not map a repository that is not a project on this machine, and the chief launches only a brief the project bot wrote in its own briefs folder",
+             stranger_repo[0] == 1 and "not a project on this machine" in stranger_repo[2] and guard_file.read_text() == mapped_text
+             and own_folder[0] == 1 and "must be a .md file in" in own_folder[2] and "briefs/meo-beo" in own_folder[2], f"{stranger_repo[2][:100]} | {own_folder[2][:140]}")
     owner_remap = run.kit("t3", "map", "acme/shop", other_id, bot=None)
     run.step("t3code automap: the owner's own shell replaces a mapping", owner_remap[0] == 0 and f'acme/shop: "{other_id}"' in guard_file.read_text(), owner_remap[2][:160])
     guard_file.write_text(kept_guard)
     run.update_gh(lambda state: state["files"].update({".agents/dispatch.json": json.dumps(claude_repo)}))
-    no_project = run.kit("launch", "--brief-file", str(run.brief_for(CHIEF, "chief-no-project.md", unit + "NEEDS-MAC-TEST: no e2e fixture\n")), bot=CHIEF)
-    unknown = run.kit("launch", "--project", "nope", "--brief-file", str(run.brief_for(CHIEF, "chief-unknown.md", unit + "NEEDS-MAC-TEST: no e2e fixture\n")), bot=CHIEF)
+    no_project = run.kit("launch", "--brief-file", str(run.brief_for(bot, "chief-no-project.md", unit + "NEEDS-MAC-TEST: no e2e fixture\n")), bot=CHIEF)
+    unknown = run.kit("launch", "--project", "nope", "--brief-file", str(run.brief_for(bot, "chief-unknown.md", unit + "NEEDS-MAC-TEST: no e2e fixture\n")), bot=CHIEF)
     cord = run.kit("andon", "raise", "stop", "everything")
-    pulled = run.kit("launch", "--project", "shop", "--brief-file", str(run.brief_for(CHIEF, "chief-cord.md", unit + "NEEDS-MAC-TEST: no e2e fixture\n")), bot=CHIEF)
+    pulled = run.kit("launch", "--project", "shop", "--brief-file", str(run.brief_for(bot, "chief-cord.md", unit + "NEEDS-MAC-TEST: no e2e fixture\n")), bot=CHIEF)
     run.kit("andon", "clear")
     before_calls = claude_calls(run)
-    forced = prepare(run, "chief-forced.md", unit + "NEEDS-MAC-TEST: no e2e fixture\n", CHIEF, *flag)
+    forced = prepare(run, "chief-forced.md", unit + "NEEDS-MAC-TEST: no e2e fixture\n", CHIEF, *flag, writer=bot)
     run.step("t3code automap: the chief's launch still refuses with no project, an unknown project and a pulled andon cord, and a chief's --backend t3code does not override the brief's no line",
              no_project[0] == 1 and "name the project" in no_project[2] and unknown[0] == 1 and "no project nope" in unknown[2]
              and cord[0] == 0 and pulled[0] == 1 and "nothing starts until it is cleared" in pulled[2]
