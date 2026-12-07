@@ -445,7 +445,10 @@ def override_cases(run: Run, host: Host, bot: str, real: float) -> None:
              and "\n" not in instruction.strip(), instruction[:300])
     unmapped = guard_file.read_text()
 
-    def t3map(repo: str, project: str, listing: bytes | None, who: str | None = bot) -> tuple[int, str, str]:
+    def t3map(repo: str, project: str, listing: bytes | None, who: str | None = bot, seen: bool = True) -> tuple[int, str, str]:
+        if listing is not None and who is not None and seen:
+            host.result("mcp__t3code__t3_project_list", {}, listing.decode(), profile=who)
+        run.clock = time.time()
         return run.kit("t3", "map", repo, project, *(["--list-stdin"] if listing is not None else []), bot=who, stdin=listing)
 
     good = project_list(listed(MAP_UUID, "acme/shop"))
@@ -470,7 +473,16 @@ def override_cases(run: Run, host: Host, bot: str, real: float) -> None:
     wrong = [label for label, (code, _, err) in outcomes.items() if code != 1 or "faker-kit: refused: " not in err or "\n" in err.strip()]
     run.step("t3code automap: t3 map refuses in one sentence a project of another repository, an id missing from the list, a list with no repository, and a bot passing no list",
              not wrong and "is for acme/other, not acme/shop" in outcomes["a project that belongs to another repository"][2] and missing_list[0] == 1 and "--list-stdin" in missing_list[2]
-             and guard_file.read_text() == unmapped, " | ".join(f"{label}: {err.strip()[:90]}" for label, (_, _, err) in outcomes.items()) if wrong else missing_list[2][:140])
+             and guard_file.read_text() == unmapped, " | ".join(f"{label}: {err.strip()[:90]}" for label, (_, _, err) in outcomes.items()))
+    forged = t3map("acme/shop", MAP_UUID, good, seen=False)
+    altered = good.replace(b"acme/shop", b"acme/shop ")
+    host.result("mcp__t3code__t3_project_list", {}, good.decode(), profile=CHIEF)
+    other_bots_list = t3map("acme/shop", MAP_UUID, good, seen=False)
+    host.result("mcp__t3code__t3_project_list", {}, good.decode(), profile=bot)
+    tampered = t3map("acme/shop", MAP_UUID, altered, seen=False)
+    run.step("t3code automap: a list the bot's guard never saw t3_project_list return (forged, another bot's, or edited) cannot map a repository",
+             all(code == 1 and "your guard saw in the last hour" in err for code, _, err in (forged, other_bots_list, tampered)) and guard_file.read_text() == unmapped,
+             " | ".join(err.strip()[:90] for _, _, err in (forged, other_bots_list, tampered)))
     code, out, err = t3map("Acme/Shop", MAP_UUID.upper(), project_list({"id": MAP_UUID, "name": "shop"}))
     again = t3map("acme/shop", MAP_UUID, good)
     code2, mapped, err2 = prepare(run, "automap-unit.md", unit, bot, *flag)
@@ -523,6 +535,15 @@ def override_cases(run: Run, host: Host, bot: str, real: float) -> None:
              and f'acme/shop: "{other_id}"' in final_text and MAP_UUID not in final_text and "Codertocat" in final_text, in_machine[2][:200] or final_text[:300])
     kept_machine.unlink()
     guard_file.write_text(mapped_text)
+    foreign_folder = run.team / "briefs" / "sep-crm"
+    foreign_folder.mkdir(parents=True, exist_ok=True)
+    crm_brief = run.brief_for("sep-crm", "crm-unit.md", unit + "NEEDS-MAC-TEST: no e2e fixture\n")
+    paths = {"a brief in another bot's folder": str(run.brief_for(bot, "elsewhere.md", unit + "NEEDS-MAC-TEST: no e2e fixture\n")),
+             "a file outside every briefs folder": "/etc/hostname", "a path that climbs out of the folder": str(crm_brief.parent / ".." / "meo-beo" / "elsewhere.md")}
+    outcomes = {label: run.kit("launch", "--project", "crm", "--brief-file", path, bot=CHIEF) for label, path in paths.items()}
+    run.step("t3code automap: the chief's launch reads only a .md file in the briefs folder of the project it names: another bot's folder, a file outside, and a climbing path are refused",
+             all(code == 1 and "must be a .md file in" in err and "briefs/sep-crm" in err for code, _, err in outcomes.values()),
+             " | ".join(f"{label}: {err.strip()[:80]}" for label, (_, _, err) in outcomes.items()))
     owner_remap = t3map("acme/shop", other_id, None, None)
     owner_checked = t3map("acme/shop", MAP_UUID, project_list(listed(MAP_UUID, "acme/other")), None)
     run.step("t3code automap: the owner's own shell maps with no list, and a list it does pass is checked too",

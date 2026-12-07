@@ -12,6 +12,11 @@ from pathlib import Path
 PREFIX = "mcp__t3code__"
 LAUNCH_TOOL = f"{PREFIX}t3_thread_launch"
 SEND_TOOL = f"{PREFIX}t3_thread_send"
+LIST_TOOL = f"{PREFIX}t3_project_list"
+LISTS = "t3-lists"
+LISTS_KEPT = 5
+LIST_TTL_SECONDS = 3600
+LISTING_DEPTH = 3
 LAUNCHES = "launches"
 THREAD_IN_RESULT = re.compile(r'threadId\\*"\s*:\s*\\*"([A-Za-z0-9][A-Za-z0-9._:-]{0,99})')
 LAUNCH_TTL_SECONDS = 3600
@@ -138,6 +143,49 @@ def note_thread(home: Path, bot: str, args: dict[str, object], result: object) -
         record = read_record(path)
         if record is not None and record.get("used") is True:
             write_private(path, {**record, "thread": thread})
+
+
+def listing_digest(value: object) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
+
+
+def listing_digests(result: object, depth: int = 0) -> set[str]:
+    if isinstance(result, str):
+        try:
+            result = json.loads(result)
+        except ValueError:
+            return set()
+    if not isinstance(result, (dict, list)):
+        return set()
+    found = {listing_digest(result)}
+    if depth < LISTING_DEPTH:
+        for inner in result.values() if isinstance(result, dict) else result:
+            if isinstance(inner, (str, dict, list)):
+                found |= listing_digests(inner, depth + 1)
+    return found
+
+
+def list_entries(path: Path) -> list[dict[str, object]]:
+    record = read_record(path) or {}
+    entries = record.get("entries")
+    return [entry for entry in entries if isinstance(entry, dict) and isinstance(entry.get("at"), (int, float))] if isinstance(entries, list) else []
+
+
+def note_project_list(home: Path, bot: str, result: object, now: float) -> None:
+    digests = sorted(listing_digests(result))
+    if not digests:
+        return
+    folder = home / LISTS
+    folder.mkdir(mode=0o700, exist_ok=True)
+    path = folder / f"{bot}.json"
+    with locked(folder):
+        kept = [entry for entry in list_entries(path) if now - float(str(entry["at"])) < LIST_TTL_SECONDS]
+        write_private(path, {"entries": [*kept, {"at": now, "digests": digests}][-LISTS_KEPT:]})
+
+
+def seen_project_list(home: Path, bot: str, digest: str, now: float) -> bool:
+    entries = list_entries(home / LISTS / f"{bot}.json")
+    return any(0 <= now - float(str(entry["at"])) < LIST_TTL_SECONDS and isinstance(digests := entry.get("digests"), list) and digest in digests for entry in entries)
 
 
 def started_threads(home: Path, bot: str) -> dict[str, str]:

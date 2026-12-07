@@ -135,7 +135,7 @@ from faker_kit_guard.policy import (
     load_policy,
     parse_policy,
 )
-from faker_kit_guard.t3code import SECRET_SHAPES, started_threads
+from faker_kit_guard.t3code import SECRET_SHAPES, seen_project_list, started_threads
 from faker_kit_hooks import EVENT_LAYERS, Answered, identity_verdict, repair_step, stale_events, stale_state, verdict
 from faker_kit_host import GITHUB_CODES, Tool, clean, envelope, reconcile_tunnel, run_tool
 from faker_kit_import import GITHUB_REPO, ImportRefused
@@ -790,7 +790,7 @@ class Kit:
         if listing is None and caller is not None:
             raise Refused(f"a bot maps only a project it found in the t3_project_list result: pipe that result to faker-kit t3 map {repo} {found} --list-stdin")
         if listing is not None:
-            check_listed_project(listing, repo, found)
+            check_listed_project(listing, repo, found, (lambda digest: seen_project_list(self.home, caller.name, digest, self.now())) if caller is not None else None)
         with (self.home / "t3-map.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             held = self.policy().t3code_projects

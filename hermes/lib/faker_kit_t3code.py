@@ -8,7 +8,7 @@ from pathlib import Path
 
 from faker_kit_attachments import Attachment
 from faker_kit_gh import Refused
-from faker_kit_guard.t3code import LAUNCH_TOOL, LAUNCH_TTL_SECONDS, RECORD_KEEP_SECONDS, RECORD_VERSION, launches_dir, locked, message_digest, read_record, record_path, write_private
+from faker_kit_guard.t3code import LAUNCH_TOOL, LAUNCH_TTL_SECONDS, RECORD_KEEP_SECONDS, RECORD_VERSION, launches_dir, listing_digest, locked, message_digest, read_record, record_path, write_private
 from faker_kit_launch import DISPATCH_FILE, Dispatch, LaunchResult
 
 SECTION = ".agents/dispatch.json t3code"
@@ -105,11 +105,18 @@ REPO_OF_URL = re.compile(r"(?:\A|[:/@])([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.gi
 LIST_KEYS = ("projects", "items", "result", "data")
 
 
-def listed_projects(raw: bytes) -> list[dict[str, object]]:
-    try:
-        data = json.loads(raw[:READ_BACK_BYTES])
-    except ValueError:
-        raise Refused("the input is not the JSON that t3_project_list returned: pipe that result to faker-kit t3 map") from None
+def piped_json(raw: bytes) -> object:
+    text = raw[:READ_BACK_BYTES].decode("utf-8", "replace")
+    starts = [index for index in (text.find("["), text.find("{")) if index >= 0]
+    for candidate in (text, text[min(starts):] if starts else ""):
+        try:
+            return json.JSONDecoder().raw_decode(candidate.lstrip())[0]
+        except ValueError:
+            continue
+    raise Refused("the input is not the JSON that t3_project_list returned: pipe that result to faker-kit t3 map")
+
+
+def listed_projects(data: object) -> list[dict[str, object]]:
     if isinstance(data, dict):
         data = next((data[key] for key in LIST_KEYS if isinstance(data.get(key), list)), [data])
     return [entry for entry in data if isinstance(entry, dict)] if isinstance(data, list) else []
@@ -134,8 +141,11 @@ def listed_repositories(entry: object, depth: int = 0) -> tuple[set[str], set[st
     return urls, names
 
 
-def check_listed_project(raw: bytes, repo: str, project: str) -> None:
-    entry = next((item for item in listed_projects(raw) if str(item.get("id") or item.get("projectId") or "").lower() == project), None)
+def check_listed_project(raw: bytes, repo: str, project: str, seen: Callable[[str], bool] | None = None) -> None:
+    data = piped_json(raw)
+    if seen is not None and not seen(listing_digest(data)):
+        raise Refused("that list is not a t3_project_list result your guard saw in the last hour: call t3_project_list again and pipe its result unchanged to faker-kit t3 map")
+    entry = next((item for item in listed_projects(data) if str(item.get("id") or item.get("projectId") or "").lower() == project), None)
     if entry is None:
         raise Refused(f"T3 project {project} is not in the t3_project_list result you passed: take the id from that list")
     urls, names = listed_repositories(entry)
