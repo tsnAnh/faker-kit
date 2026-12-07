@@ -4546,7 +4546,7 @@ def parser() -> argparse.ArgumentParser:
     step = steps.add_parser("map")
     step.add_argument("repo")
     step.add_argument("project")
-    step.add_argument("--list-stdin", action="store_true", help="the t3_project_list result on stdin; the project's repository URL or name must match OWNER/REPO")
+    step.add_argument("--list-stdin", action="store_true", help="the t3_project_list result on stdin; the project's repository URL must match OWNER/REPO")
     cmd = sub.add_parser("merge", allow_abbrev=False)
     cmd.add_argument("--pr", type=int)
     cmd.add_argument("--project")

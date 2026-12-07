@@ -441,7 +441,7 @@ def override_cases(run: Run, host: Host, bot: str, real: float) -> None:
 
     code, _, instruction = prepare(run, "automap-missing.md", unit, bot, *flag)
     run.step("t3code automap: a missing mapping refuses with the one line: find the project with t3_project_list, map it with faker-kit t3 map, launch again",
-             code == 1 and NO_PROJECT in instruction and "repository URL or name" in instruction and MAP_STEP in instruction
+             code == 1 and NO_PROJECT in instruction and "repository URL is" in instruction and MAP_STEP in instruction
              and "\n" not in instruction.strip(), instruction[:300])
     unmapped = guard_file.read_text()
 
@@ -464,15 +464,19 @@ def override_cases(run: Run, host: Host, bot: str, real: float) -> None:
         "a project whose URL has the same name under another owner": project_list(listed(MAP_UUID, "evil/shop")),
         "a project whose ssh remote is another repository": project_list({"id": MAP_UUID, "name": "shop", "remote": "git@github.com:acme/other.git"}),
         "an id that is not in the list": project_list(listed("5b2c9e41-7d3a-4f68-8a10-c4e6d2b7f905", "acme/shop")),
-        "a project with no repository URL or name": project_list({"id": MAP_UUID, "workspaceRoot": "/Users/owner/Code/shop"}),
-        "a name that is another repository's": project_list({"id": MAP_UUID, "name": "acme/other"}),
+        "a project with no repository URL": project_list({"id": MAP_UUID, "workspaceRoot": "/Users/owner/Code/shop"}),
+        "a project whose name is only the repository's name": project_list({"id": MAP_UUID, "name": "shop", "title": "shop"}),
+        "a project whose name is the full repository": project_list({"id": MAP_UUID, "name": "acme/shop", "title": "acme/shop"}),
         "input that is not JSON": b"<untrusted>no projects</untrusted>",
     }
+    name_only = ("a project whose name is only the repository's name", "a project whose name is the full repository", "a project with no repository URL")
     outcomes = {label: t3map("acme/shop", MAP_UUID, listing) for label, listing in mismatches.items()}
     missing_list = t3map("acme/shop", MAP_UUID, None)
     wrong = [label for label, (code, _, err) in outcomes.items() if code != 1 or "faker-kit: refused: " not in err or "\n" in err.strip()]
     run.step("t3code automap: t3 map refuses in one sentence a project of another repository, an id missing from the list, a list with no repository, and a bot passing no list",
-             not wrong and "is for acme/other, not acme/shop" in outcomes["a project that belongs to another repository"][2] and missing_list[0] == 1 and "--list-stdin" in missing_list[2]
+             not wrong and "is for acme/other, not acme/shop" in outcomes["a project that belongs to another repository"][2]
+             and all("shows no repository URL" in outcomes[label][2] for label in name_only)
+             and missing_list[0] == 1 and "--list-stdin" in missing_list[2]
              and guard_file.read_text() == unmapped, " | ".join(f"{label}: {err.strip()[:90]}" for label, (_, _, err) in outcomes.items()))
     forged = t3map("acme/shop", MAP_UUID, good, seen=False)
     altered = good.replace(b"acme/shop", b"acme/shop ")
@@ -483,10 +487,10 @@ def override_cases(run: Run, host: Host, bot: str, real: float) -> None:
     run.step("t3code automap: a list the bot's guard never saw t3_project_list return (forged, another bot's, or edited) cannot map a repository",
              all(code == 1 and "your guard saw in the last hour" in err for code, _, err in (forged, other_bots_list, tampered)) and guard_file.read_text() == unmapped,
              " | ".join(err.strip()[:90] for _, _, err in (forged, other_bots_list, tampered)))
-    code, out, err = t3map("Acme/Shop", MAP_UUID.upper(), project_list({"id": MAP_UUID, "name": "shop"}))
+    code, out, err = t3map("Acme/Shop", MAP_UUID.upper(), project_list({"id": MAP_UUID, "remote": "git@github.com:Acme/Shop.git"}))
     again = t3map("acme/shop", MAP_UUID, good)
     code2, mapped, err2 = prepare(run, "automap-unit.md", unit, bot, *flag)
-    run.step("t3code automap: t3 map writes guard.yaml (lowercased repository, idempotent; a list that names the repository is enough) and the same launch prints the call with that projectId",
+    run.step("t3code automap: t3 map writes guard.yaml (lowercased repository, idempotent) and the same launch prints the call with that projectId",
              code == 0 and json.loads(out).get("project") == MAP_UUID and again[0] == 0 and guard_file.read_text().count("acme/shop") == 1 and f'acme/shop: "{MAP_UUID}"' in guard_file.read_text()
              and code2 == 0 and mapped.get("backend") == "t3code" and call_args(mapped).get("projectId") == MAP_UUID, err or err2 or json.dumps(mapped)[:200])
     other_id = "5b2c9e41-7d3a-4f68-8a10-c4e6d2b7f905"
@@ -505,7 +509,7 @@ def override_cases(run: Run, host: Host, bot: str, real: float) -> None:
         return {"id": project, "title": title, "workspaceRoot": f"/Users/owner/Code/{title}", "repositoryIdentity": repository}
 
     real_projects = [
-        real_project(other_uuid, "notes", None),
+        real_project(other_uuid, "shop", None),
         real_project(MAP_UUID, "shop-app", identity("acme", "shop", "git@github.com:Acme/Shop.git")),
         real_project(third_uuid, "crm", identity("acme", "crm", "https://github.com/acme/crm.git")),
     ]
@@ -524,9 +528,9 @@ def override_cases(run: Run, host: Host, bot: str, real: float) -> None:
     run.step("t3code automap: a t3_project_list result in T3's own shape (wrapped result string, repositoryIdentity per project) maps the project whose repository matches, any case, wrapped or not",
              matched[0] == 0 and f'acme/shop: "{MAP_UUID}"' in after_match and matched_list[0] == 0 and f'acme/shop: "{MAP_UUID}"' in after_list,
              matched[2][:160] or matched_list[2][:160])
-    run.step("t3code automap: with T3's own shape, a project of another repository, a project with no repository identity, and a malformed list each refuse in one plain sentence and map nothing",
+    run.step("t3code automap: in T3's own shape another repository's project, a project with no identity (even one titled shop) and a malformed list refuse in one plain sentence and map nothing",
              all(code == 1 and "faker-kit: refused: " in err and "\n" not in err.strip() for code, _, err in (no_match, no_identity, *broken))
-             and "is for acme/crm, not acme/shop" in no_match[2] and "is named notes, not acme/shop" in no_identity[2] and guard_file.read_text() == unmapped,
+             and "is for acme/crm, not acme/shop" in no_match[2] and "shows no repository URL" in no_identity[2] and guard_file.read_text() == unmapped,
              " | ".join(err.strip()[:90] for _, _, err in (no_match, no_identity, *broken)))
 
     guard_file.write_text(kept_guard)
