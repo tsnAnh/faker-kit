@@ -269,7 +269,9 @@ def verification_skills_scenario(step: Step) -> None:
     for name, command in VERIFICATION_SCRIPTS.items():
         found = bash_minor()
         if found != SCANNER_BASH_PIN:
-            step(f"{name} is not run here: it needs bash {SCANNER_BASH_PIN} and this machine has {found or 'none'}", True, "not run")
+            on_ci = bool(os.environ.get("CI"))
+            step(f"{name} {'cannot run on CI' if on_ci else 'is not run here'}: it needs bash {SCANNER_BASH_PIN} and this machine has {found or 'none'}", not on_ci,
+                 "CI is set, so a skipped check fails" if on_ci else "not run")
             continue
         done = subprocess.run([sys.executable, str(VERIFICATION_SKILLS / name / command[0]), *command[1:]], capture_output=True, text=True, timeout=300, check=False)
         verdict = next((line for line in done.stdout.splitlines() if line.split(":")[0] in ("PASS", "UNCHANGED")), "")

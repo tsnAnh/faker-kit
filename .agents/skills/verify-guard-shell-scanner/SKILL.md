@@ -19,7 +19,7 @@ python3 .agents/skills/verify-guard-shell-scanner/scanner-check.py
 
 Needs `python3` 3.10 or newer and GNU bash 5.2 on `PATH`. The run refuses any other bash minor version, because `baseline.json` was recorded with 5.2.21. Ubuntu 24.04 and Debian 12 ship bash 5.2. On another image, or a Mac whose `/bin/bash` is 3.2, pass `--bash PATH` for a bash 5.2. A full run took about 40 seconds on 4 cores and scales with cores.
 
-The full run is not in any CI job: the kit's checks also run on Macs that have no bash 5.2, and a 2-core runner would take about 80 seconds (estimated). The `guard` scenario of `hermes/e2e/run_dispatch_e2e.py` runs this script once with `--max-atoms 3 --jobs 2` (about 5 seconds, skipped with a named step on a machine without bash 5.2) and fails when it cannot load the guard or its controls fail. It also fails when a `verify-*` skill ships a script the scenario does not run.
+The full run is not in any CI job: the kit's checks also run on Macs that have no bash 5.2, and a 2-core runner would take about 80 seconds (estimated). The `guard` scenario of `hermes/e2e/run_dispatch_e2e.py` runs this script once with `--max-atoms 3 --jobs 2` (about 5 seconds, a named, passing "not run" step on a machine without bash 5.2, a failing one when `CI` is set) and fails when it cannot load the guard or its controls fail. It also fails when a `verify-*` skill ships a script the scenario does not run.
 
 | Last line | Exit | Meaning |
 |---|---|---|
