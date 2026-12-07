@@ -2902,7 +2902,7 @@ def install_scenario(run: Run, work: Path) -> None:
              "bootstrap, chief and project bot SOUL.md")
     run.step("every installed bot keeps ownership of the task and keeps internal details out of shared chat",
              all("Own the requested outcome" in (text := (hermes / "profiles" / name / "SOUL.md").read_text())
-                 and "resume the work yourself and verify" in text and "Don't ask the person to relay" in text
+                 and "resume the work yourself and verify" in text and "Never forward credentials or ask the person to relay" in text
                  for name in (BOOTSTRAP, CHIEF, BOT)),
              "bootstrap, chief and project bot SOUL.md")
     run.step("install.sh keeps bot chatter and raw kit lines out of the owner's chat: the chief's loop messages no bot, and the babysit neither tells the chief news nor passes a notice on as printed",
