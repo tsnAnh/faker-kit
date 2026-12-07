@@ -430,3 +430,24 @@ def ops_launch_steps(run: Run, board: Board) -> None:
              and "PRs:" not in card["body"], json.dumps([card["status"], len(found)]))
     again = project("loop", "close", "ops-on-t3", "--as", "verified", "--evidence", report)
     run.step("ops close: closing it again is refused as already closed", again[0] != 0 and "already closed" in again[2], again[2].strip()[:120])
+
+    unit("ops-refused", owned)
+    assert launch("ops-refused", "no the change is a plain API call")[0] == 0
+    assert project("loop", "thread", "ops-refused", "--state", "completed")[0] == 0
+    leak = "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0"
+    piped = f"set the fren ads flag;\nrollout fren-8 ready 2/2; FREN_ADS_KEY={leak} was applied (value not shown)".encode()
+    board.set(complete_refuse="pending")
+    shut = run.kit("loop", "close", "ops-refused", "--as", "verified", "--evidence", "-", stdin=piped, bot=BOT)
+    stuck = json.loads(shut[1]) if shut[0] == 0 else {}
+    held = board.by_key()[f"faker-kit:{PROJECT}:ops-refused"]
+    run.step("ops close: a report read from stdin has its secret-looking value removed before it reaches the card, and when Kanban refuses the completion the close says the card is not completed and "
+             "that no evidence row exists yet, instead of calling it recorded",
+             shut[0] == 0 and stuck.get("closed") is False and "no evidence row exists yet" in stuck.get("notice", "") and "removed" in stuck.get("redacted", "")
+             and leak not in held["body"] and "[removed]" in held["body"] and "Stage: verified=" in held["body"] and held["status"] != "done", shut[2].strip() or json.dumps(stuck)[:300])
+    board.set(complete_refuse=None)
+    run.clock += 15000
+    assert project("loop", "reconcile")[0] == 0
+    done = board.by_key()[f"faker-kit:{PROJECT}:ops-refused"]
+    rows = [e for e in board.state()["evidence"] if e["task_id"] == done["id"] and e["kind"] == "other_result"]
+    run.step("ops close: once Kanban accepts it, loop reconcile completes the unit from the stored report with one verified result row and no leaked value",
+             done["status"] == "done" and len(rows) >= 1 and leak not in json.dumps(rows) and leak not in done["body"], json.dumps([done["status"], len(rows)]))

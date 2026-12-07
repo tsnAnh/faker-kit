@@ -272,6 +272,7 @@ from faker_kit_reports import (
     parse_report,
     reporting_for,
     reserved_refusal,
+    without_secrets,
 )
 from faker_kit_reports import (
     MAX_PAYLOAD_BYTES as REPORT_STDIN_BYTES,
@@ -327,6 +328,8 @@ from install_config import InstallError, config_set, hermes, mapping, value_at
 
 RECENT_CLOSED_PAGES = 3
 VERIFIED_CLOSE = "verified"
+NOT_COMPLETED = ("the report is on the card but Kanban has not accepted the completion, so no evidence row exists yet; "
+                 "loop reconcile adds it and completes the card once Kanban accepts it")
 BRIEF_START = "/faker-mode"
 REPOSITORY_CHANGE = re.compile(r"(?i:repository)[ \t]*:[ \t]*\S")
 NO_CHANGE = re.compile(r"(?i:none|no|n/a|nothing|no changes?|research|read-only|report|analysis|investigation)\b")
@@ -2828,13 +2831,16 @@ class Kit:
     def loop_close_verified(self, caller: Bot, target: int | str, reason: str | None, evidence: list[str] | None, dry_run: bool) -> dict:
         if reason is not None:
             raise Refused("loop close --as verified takes the thread's report in --evidence, not --reason")
-        report = verified_report(evidence)
+        given = verified_report(evidence)
+        parse_card_evidence([f"verified={given}"])
+        report = without_secrets(given, self.secrets_known())
         kanban = self.kanban(caller)
         card = verified_unit(kanban, self.home, caller.role, caller.project, target)
         repos = self.role_repos(caller)
         recorded = [f"verified={report}"]
         parse_card_evidence(recorded)
-        out: dict = {"unit": card.slug, "card": card.id, "kind": "verified", "closed": False}
+        out: dict = {"unit": card.slug, "card": card.id, "kind": "verified", "closed": False,
+                     **({"redacted": "a secret or key-like value was removed from the report before it was recorded"} if report != given else {})}
         if dry_run:
             return {**out, "dry_run": True, "would_record": {"verified": report}}
         loop = CardLoop(kanban, self.home, caller.name, repos)
@@ -2847,7 +2853,7 @@ class Kit:
         found = reconcile([item], self.pull_reader(caller), CardSettler(kanban, loop, cards, self.now(), self.repo_id)) if item is not None else None
         closed = found is not None and bool(found.merged)
         entries = {k: v for k, v in render(found, "apply")["entries"].items() if v} if found is not None else {}
-        return {**out, "closed": closed, "entries": entries, **({} if closed else {"notice": "the report is recorded on the card; loop reconcile completes it once Kanban accepts it"})}
+        return {**out, "closed": closed, "entries": entries, **({} if closed else {"notice": NOT_COMPLETED})}
 
     def merged_before_close(self, caller: Bot, dry_run: bool, card: Card) -> MergedCheck:
         fields = card.header.fields if card.header else {}
@@ -4602,7 +4608,8 @@ def parser() -> argparse.ArgumentParser:
     cmd.add_argument("--waits-on")
     cmd.add_argument("--reported", action="store_true")
     cmd.add_argument("--evidence", action="append", default=[], metavar="STAGE=REF",
-                     help="loop set: a one-line reference proving STAGE (built, installed, or verified); repeatable; loop close --as verified: the one-line report, given once")
+                     help="loop set: a one-line reference proving STAGE (built, installed, or verified); repeatable; "
+                          "loop close --as verified: the one-line report, given once, or - to read it from stdin")
     cmd.add_argument("--all", action="store_true", help="loop show: closed entries too; loop check: also list duplicate evidence rows per card (read only)")
     cmd = sub.add_parser("session")
     cmd.add_argument("action", choices=["summary", "steer", "conflicts", "ci", "verify", "report", "answer", "followup"])
@@ -4773,7 +4780,8 @@ def run_command(args: argparse.Namespace, kit: Kit, who: str, stdin: IO[bytes]) 
             return kit.loop_told(caller, args.keys)
         if args.action == "story":
             return kit.loop_story(caller, parse_told(stdin.read(MAX_TOLD_READ)) if args.told_stdin else set())
-        return kit.loop(caller, args.action, args.id, args.state, args.pr, args.waits_on, args.reported, args.all, args.evidence, args.dry_run, args.apply, args.part,
+        evidence = [" ".join(stdin.read(REPORT_STDIN_BYTES).decode("utf-8", "replace").split())] if args.close_as == VERIFIED_CLOSE and args.evidence == ["-"] else args.evidence
+        return kit.loop(caller, args.action, args.id, args.state, args.pr, args.waits_on, args.reported, args.all, evidence, args.dry_run, args.apply, args.part,
                         args.reason, args.close_as, args.title, args.text, args.refs, args.thread)
     if args.command == "handoff":
         if caller is None or caller.role != "chief":
