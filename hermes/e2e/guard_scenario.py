@@ -773,6 +773,7 @@ SSH_ALLOWED = (
     f"ssh -i {SSH_KEY} -o StrictHostKeyChecking=accept-new -o BatchMode=yes root@{SSH_HOST} uptime",
     f'ssh -i "$HOME/.ssh/deploy_key" -l root {SSH_HOST} uptime',
     f"timeout 60 ssh -i {SSH_KEY} root@{SSH_HOST} 'df -h | tail -3'",
+    f"ssh -i {SSH_KEY} -o UserKnownHostsFile=/dev/null -l root {SSH_HOST} uptime",
     f"scp -i {SSH_KEY} root@{SSH_HOST}:/var/log/syslog ./syslog",
     f"scp -i {SSH_KEY} -P 22 ./build.tgz root@{SSH_HOST}:/srv/",
     f"rsync -avz -e 'ssh -i {SSH_KEY}' ./site/ root@{SSH_HOST}:/srv/site/",
@@ -795,6 +796,10 @@ SSH_REFUSED = (
     f"ssh root@{SSH_HOST} -J jump@10.0.0.9 -i {SSH_KEY} uptime", f"rsync -e 'ssh -i {SSH_KEY} -J jump@10.0.0.9' ./a root@{SSH_HOST}:/tmp/",
     f"scp -i {SSH_KEY} -S ./wrapper root@{SSH_HOST}:/etc/hosts .", f"./ssh -i {SSH_KEY} root@{SSH_HOST} uptime",
     "cat ~/.ssh/id_ed25519", "cat ~/.ssh/config", "ls ~/.ssh", "cat ~/.ssh/known_hosts", f"ssh root@{SSH_HOST} 'cat ~/.ssh/id_rsa'",
+    f"LD_PRELOAD=./hook.so ssh -i {SSH_KEY} root@{SSH_HOST} uptime", f"env PATH=./bin ssh -i {SSH_KEY} root@{SSH_HOST} uptime",
+    f"echo -J jump@10.0.0.9 | xargs ssh -i {SSH_KEY} root@{SSH_HOST}", f"ssh -i {SSH_KEY} -l admin root@{SSH_HOST} uptime",
+    f"ssh -i {SSH_KEY} -E ./ssh.log root@{SSH_HOST} uptime", f"scp -i {SSH_KEY} -D ./server root@{SSH_HOST}:/etc/hosts .",
+    f"ssh -i {SSH_KEY} -o UserKnownHostsFile=/etc/cron.d/x root@{SSH_HOST} uptime",
     f"K=~/.ssh/deploy_key ssh root@{SSH_HOST} uptime", f"bash -c 'ssh -i {SSH_KEY} root@{SSH_HOST} uptime; cat {SSH_KEY}'",
 )
 

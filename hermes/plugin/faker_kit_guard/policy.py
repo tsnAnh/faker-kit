@@ -1216,7 +1216,8 @@ def links_to_secret(text: str) -> str | None:
 
 SSH_PROGRAMS = ("ssh", "scp", "rsync")
 SSH_VALUED_FLAGS = {"ssh": "BbcDEeFIiJLlmOopQRSWw", "scp": "cDFiJloPSXs", "rsync": "e"}
-SSH_REDIRECTING_FLAGS = "FIJS"
+SSH_REFUSED_FLAGS = {"ssh": "FIJSE", "scp": "FIJSDX", "rsync": ""}
+SSH_WRAPPERS_REFUSED = frozenset({"env", "xargs", "sudo"})
 SSH_PLAIN_OPTIONS = frozenset({
     "batchmode", "compression", "connectionattempts", "connecttimeout", "identitiesonly", "kbdinteractiveauthentication", "loglevel",
     "passwordauthentication", "port", "pubkeyauthentication", "requesttty", "serveralivecountmax", "serveraliveinterval",
@@ -1258,7 +1259,7 @@ def ssh_arguments(program: str, words: list[str]) -> tuple[list[str], str | None
                 if i >= len(words):
                     return None
                 value, i = words[i], i + 1
-            if flag in SSH_REDIRECTING_FLAGS:
+            if flag in SSH_REFUSED_FLAGS[program]:
                 return None
             if flag == "i":
                 keys.append(value)
@@ -1267,6 +1268,8 @@ def ssh_arguments(program: str, words: list[str]) -> tuple[list[str], str | None
             elif flag == "o":
                 named = SSH_OPTION_NAME.match(value)
                 if not named or named.group(1).lower() not in SSH_PLAIN_OPTIONS:
+                    return None
+                if named.group(1).lower() == "userknownhostsfile" and value.replace("=", " ").split()[1:] != ["/dev/null"]:
                     return None
             elif flag == "e":
                 inner = split_words(value)
@@ -1282,12 +1285,18 @@ def ssh_arguments(program: str, words: list[str]) -> tuple[list[str], str | None
 def ssh_targets(program: str, login: str | None, operands: list[str]) -> list[tuple[str | None, str]]:
     if program == "ssh":
         user, at, host = operands[0].rpartition("@") if operands else ("", "", "")
-        return [(user if at else login, host.lower())] if SSH_HOST.match(host) else []
+        if at and login is not None and login != user:
+            return []
+        return [(login if login is not None else user if at else None, host.lower())] if SSH_HOST.match(host) else []
     return [(remote.group(1), remote.group(2).lower()) for operand in operands if (remote := SSH_OPERAND.match(operand))]
 
 
 def ssh_grant_hits(segment: str, grants: tuple[SshGrant, ...]) -> int | None:
     words = shell_words(segment.strip(), keep_path=True)
+    typed = split_words(segment.strip())
+    prefix = typed[:len(typed) - len(words)]
+    if typed[len(prefix):] != words or any(ENV_ASSIGN.match(w) or Path(w).name in SSH_WRAPPERS_REFUSED for w in prefix):
+        return None
     parsed = ssh_arguments(words[0], words[1:]) if words and words[0] in SSH_PROGRAMS else None
     if parsed is None or not parsed[0]:
         return None
