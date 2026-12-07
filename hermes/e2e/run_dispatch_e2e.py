@@ -5074,7 +5074,7 @@ def host_secret_scenario(run: Run, work: Path) -> None:
     shown = secret_file.read_bytes().rstrip(b"\n").decode()
     drawn = iter(["-h" + "a" * 41, "-" + "b" * 42, "c" * 43])
     real_draw = faker_kit.secrets.token_urlsafe
-    faker_kit.secrets.token_urlsafe = lambda nbytes=32: next(drawn)
+    faker_kit.secrets.token_urlsafe = lambda *_: next(drawn)
     try:
         c, o, e, _ = gateway("rotate")
     finally:
