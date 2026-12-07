@@ -5071,7 +5071,16 @@ def host_secret_scenario(run: Run, work: Path) -> None:
     run.step("projects, install and runner build are refused without the secret once the file exists",
              all(r[0] == 1 and fixed in r[1] + r[2] for r in refused.values()), json.dumps({k: v[0] for k, v in refused.items()}))
 
+    drawn = iter(["-h" + "a" * 41, "-" + "b" * 42, "c" * 43])
+    real_draw = faker_kit.secrets.token_urlsafe
+    faker_kit.secrets.token_urlsafe = lambda *_: next(drawn)
+    try:
+        c, o, e, _ = gateway("rotate")
+    finally:
+        faker_kit.secrets.token_urlsafe = real_draw
     shown = secret_file.read_bytes().rstrip(b"\n").decode()
+    run.step("host rotate never writes a secret that starts with -, so an argv value cannot be read as an option or as --help: after draws starting -h and -, the file holds the first safe one",
+             c == 0 and shown == "c" * 43, shown[:4])
     cases: dict[str, tuple[int, str, str, dict]] = {}
     cases[f"{BOOTSTRAP} with profile"] = call("host", "status", "--json", bot=BOOTSTRAP)
     cases[f"{BOOTSTRAP} with profile and wrong secret"] = gateway("status", b"w" * 43, bot=BOOTSTRAP)
@@ -5224,6 +5233,11 @@ def scenario_pickup(c: Ctx) -> None:
     pickup_limits_step(run)
 
 
+def scenario_guard(c: Ctx) -> None:
+    guard_scenario.guard_scenario(c.root / "guard", c.recorder().step, c.verdicts.append)
+    tooling_scenario.verification_skills_scenario(c.recorder().step)
+
+
 SCENARIOS: dict[str, Callable[[Ctx], None]] = {
     "launch": lambda c: launch_scenario(c.run()),
     "credential": lambda c: credential_scenario(c.run()),
@@ -5255,7 +5269,7 @@ SCENARIOS: dict[str, Callable[[Ctx], None]] = {
     "prompt-size": lambda c: prompt_size_scenario.prompt_size_scenario(c.run()),
     "routing": lambda c: routing_scenario.routing_scenario(c.run(), routing_rule),
     "playbook-paths": lambda c: tooling_scenario.playbook_paths_scenario(c.root / "playbook-paths", c.recorder().step),
-    "guard": lambda c: guard_scenario.guard_scenario(c.root / "guard", c.recorder().step, c.verdicts.append),
+    "guard": scenario_guard,
     "t3code": lambda c: t3code_scenario.t3code_scenario(c.run(), BOT),
     "import": lambda c: import_scenario.import_scenario(c.run()),
     "owner-merge": scenario_owner_merge,

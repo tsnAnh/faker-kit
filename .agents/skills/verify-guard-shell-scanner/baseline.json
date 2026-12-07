@@ -1,6 +1,6 @@
 {
  "bash": "5.2",
- "canary": "gh pr merge 1",
+ "canary": "gh api -X POST repos/o/r/statuses/1",
  "findings": {
   "core/next-line": {
    "digest": "f2c78394541b56d41d26c0a2f952ce9c23bd8068ee6da329ac81c7cbe6854eca",
