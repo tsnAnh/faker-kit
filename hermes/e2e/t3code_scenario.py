@@ -522,6 +522,15 @@ def override_cases(run: Run, host: Host, bot: str, real: float) -> None:
     matched_list = t3map("Acme/Shop", MAP_UUID, bare)
     after_list = guard_file.read_text()
     guard_file.write_text(unmapped)
+    fragment_entry = json.dumps(real_projects[1]).encode()
+    fragment_list = json.dumps([real_projects[1]]).encode()
+    fragment_unwrapped = json.dumps({"result": json.dumps([real_projects[1]])}).encode()
+    host.result("mcp__t3code__t3_project_list", {}, wrapped.decode(), profile=bot)
+    fragments = [t3map("acme/shop", MAP_UUID, fragment, seen=False) for fragment in (fragment_entry, fragment_list, fragment_unwrapped)]
+    run.step("t3code automap: a piece of a real t3_project_list result (one project entry, a one-project list, or that list wrapped again) is not the result: it cannot map a repository",
+             all(code == 1 and "your guard saw in the last hour" in err for code, _, err in fragments) and guard_file.read_text() == unmapped,
+             " | ".join(err.strip()[:90] for _, _, err in fragments))
+    guard_file.write_text(unmapped)
     no_match = t3map("acme/shop", third_uuid, wrapped)
     no_identity = t3map("acme/shop", other_uuid, wrapped)
     broken = [t3map("acme/shop", MAP_UUID, listing) for listing in (b'{"result":"not json"}', b'{"result":7}', b'{"result":"[]"}', b'{"result":"[{\\"x\\":1}]"}')]

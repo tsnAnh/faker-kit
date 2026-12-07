@@ -17,6 +17,7 @@ LISTS = "t3-lists"
 LISTS_KEPT = 5
 LIST_TTL_SECONDS = 3600
 LISTING_DEPTH = 3
+LISTING_KEYS = ("projects", "items", "result", "data")
 LAUNCHES = "launches"
 THREAD_IN_RESULT = re.compile(r'threadId\\*"\s*:\s*\\*"([A-Za-z0-9][A-Za-z0-9._:-]{0,99})')
 LAUNCH_TTL_SECONDS = 3600
@@ -158,10 +159,10 @@ def listing_digests(result: object, depth: int = 0) -> set[str]:
     if not isinstance(result, (dict, list)):
         return set()
     found = {listing_digest(result)}
-    if depth < LISTING_DEPTH:
-        for inner in result.values() if isinstance(result, dict) else result:
-            if isinstance(inner, (str, dict, list)):
-                found |= listing_digests(inner, depth + 1)
+    if depth < LISTING_DEPTH and isinstance(result, dict):
+        for key in LISTING_KEYS:
+            if isinstance(result.get(key), (str, dict, list)):
+                found |= listing_digests(result[key], depth + 1)
     return found
 
 
