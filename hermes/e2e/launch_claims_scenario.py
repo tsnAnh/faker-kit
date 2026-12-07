@@ -328,7 +328,8 @@ def ops_launch_steps(run: Run, board: Board) -> None:
              "prints the one T3 call with the ops footer and none of "
              "the pull request rules, starts no cloud session, and the card is claimed",
              t3[0] == 0 and printed.get("backend") == "t3code" and printed["call"]["tool"] == LAUNCH and message.count("Ops rule: this unit changes no repository") == 1
-             and "Never print a secret value" in message and "what you verified and how" in message and "End with that report" in message and "agent:andon" in message
+             and "Never print a secret value" in message and "Never read or print a secret" not in message
+             and "what you verified and how" in message and "End with that report" in message and "agent:andon" in message
              and not any(rule in message for rule in pr_rules) and claude_calls(run) == before and status("ops-on-t3") == "running", t3[2] or message[-300:].replace("\n", " "))
     cloud = launch("ops-on-cloud", "no the change is a plain API call")
     sent = json.loads(run.claude_log.read_text().splitlines()[-1])["argv"][1] if claude_calls(run) > before else ""
