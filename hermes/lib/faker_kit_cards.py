@@ -4,11 +4,11 @@ import contextlib
 import json
 import os
 import re
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, replace
 from pathlib import Path
 
-from faker_kit_attempts import MergedCheck
+from faker_kit_attempts import MergedCheck, predecessors
 from faker_kit_gh import scrub
 from faker_kit_guard.t3code import SECRET_SHAPES
 from faker_kit_kanban import ACCEPTANCE_CLASSIFICATIONS, CLAIM_TTL, AlreadyDone, Card, EvidenceRow, FailedCheck, Header, Kanban, KanbanError, NewCard, Receipt
@@ -436,6 +436,11 @@ def unit_source(home: Path, bot: str, project: str, unit_id: str) -> tuple[str, 
     return brief_source(home, bot, unit_id, None if unit_id in twice else found.get(unit_id))
 
 
+def replaced_part(kanban: Kanban, project: str, unit_id: str) -> int | None:
+    units = {c.slug: c.header.fields.get("Part", "") for c in kanban.cards(True) if c.header is not None and c.header.fields.get("Kind") == "unit" and c.header.fields.get("Project") == project}
+    return next((int(units[name]) for name in predecessors(unit_id, units) if units[name].isdigit()), None)
+
+
 def create_unit(kanban: Kanban, bot: str, project: str, repo: str, unit_id: str, part: int | None, prs: list[int], now: float, home: Path, title: str | None = None) -> dict:
     if not UNIT_ID.match(unit_id):
         raise LoopError("a unit id is lowercase letters, digits, and hyphens, at most 64 characters")
@@ -447,13 +452,14 @@ def create_unit(kanban: Kanban, bot: str, project: str, repo: str, unit_id: str,
     kanban.require_external()
     with numbered(home, bot):
         outcome, parent = DEFAULT_OUTCOME, None
+        key = unit_key(project, unit_id)
+        existing = kanban.find_card(key)
+        part = part if part is not None or existing is not None else replaced_part(kanban, project, unit_id)
         if part is not None:
             parent = kanban.find_card(part_key(part), archived=True)
             if parent is None or parent.header is None or parent.header.fields.get("Project") != project:
                 raise LoopError(f"no part {part} for {project}; ask the chief which part this unit serves")
             outcome = part_entry(parent)["outcome"]
-        key = unit_key(project, unit_id)
-        existing = kanban.find_card(key)
         registered = False
         recorded = sorted(set(prs))
         if existing is not None:
@@ -464,6 +470,8 @@ def create_unit(kanban: Kanban, bot: str, project: str, repo: str, unit_id: str,
             changes: dict[str, str | None] = {}
             if ",".join(str(p) for p in bound) != have.fields.get("PRs", ""):
                 changes = {"PRs": ",".join(str(p) for p in bound) or None, "Updated": str(float(now))}
+            if part is not None and not have.fields.get("Part"):
+                changes = {**changes, "Part": str(part), "Updated": str(float(now))}
             summary = None if have.text else unit_source(home, bot, project, unit_id)[0]
             kanban.edit_body_if_changed(existing.id, refresh(have.with_fields(changes), existing.title, repo, summary), have)
             card = existing
@@ -517,6 +525,21 @@ def bound_pr_url(rows: list[EvidenceRow]) -> str | None:
     return urls[0] if urls else None
 
 
+def open_unit(card: Card, project: str) -> bool:
+    fields = card.header.fields if card.header else {}
+    return fields.get("Kind") == "unit" and fields.get("Project") == project and not card.archived and card.status != "done" and fields.get("State") not in CLOSED
+
+
+def owning_card(cards: Iterable[Card], project: str, pull: dict) -> Card | None:
+    unit = unit_of(pull)
+    units = [c for c in cards if c.header is not None and c.header.fields.get("Kind") == "unit" and c.header.fields.get("Project") == project]
+    named = next((c for c in units if c.slug == unit), None) if unit else None
+    if named is not None and open_unit(named, project):
+        return named
+    recording = [c for c in units if c.header is not None and open_unit(c, project) and pull.get("number") in pull_numbers(c.header)]
+    return max(recording, key=lambda c: added_at(c.header.fields if c.header else {}) or 0.0) if recording else named
+
+
 class PullOwners:
     def __init__(self, kanban: Kanban, project: str) -> None:
         self.kanban, self.project = kanban, project
@@ -524,10 +547,11 @@ class PullOwners:
 
     def of(self, pull: dict) -> tuple[str | None, str | None]:
         unit = unit_of(pull)
-        if unit is not None:
-            return unit, None
         if self.loaded is None:
             self.loaded = self.kanban.cards(True)
+        if unit is not None:
+            owner = owning_card(self.loaded, self.project, pull)
+            return owner.slug if owner is not None else unit, None
         number, url = pull.get("number"), str(pull.get("html_url") or "")
         owners: list[str] = []
         for card in self.loaded:
@@ -550,9 +574,48 @@ class Merged:
     merge_commit: str
 
 
-def completion_evidence(card: Card, outcome: str, merged: Merged, stages: dict[str, str] | None = None) -> list[tuple[str, dict[str, object]]]:
+RepoIds = Callable[[str], int | None]
+PULL_REPO = re.compile(r"\Ahttps://github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)/pull/[1-9][0-9]{0,8}\Z", re.I)
+
+
+def same_repository(first: str, second: str, repo_ids: RepoIds | None) -> bool:
+    if first.lower() == second.lower():
+        return True
+    if repo_ids is None:
+        return False
+    one, two = repo_ids(first), repo_ids(second)
+    return one is not None and one == two
+
+
+def contract_of(kanban: Kanban, card_id: str) -> tuple[str | None, str | None]:
+    task = kanban.shown(card_id).get("task")
+    raw = task.get("outcome_contract") if isinstance(task, dict) else None
+    try:
+        contract = json.loads(raw) if isinstance(raw, str) else raw
+    except ValueError:
+        return None, None
+    if not isinstance(contract, dict):
+        return None, None
+    kind, repo = contract.get("kind"), contract.get("repo")
+    return (kind if isinstance(kind, str) else None), (repo if isinstance(repo, str) else None)
+
+
+def in_contract_repo(kanban: Kanban, card: Card, merged: Merged, repo_ids: RepoIds | None) -> tuple[Merged, str | None]:
+    _, wanted = contract_of(kanban, card.id)
+    pull = PULL_REPO.match(merged.url)
+    if not wanted or not pull or pull.group(1).lower() == wanted.lower() or repo_ids is None:
+        return merged, None
+    if same_repository(pull.group(1), wanted, repo_ids):
+        return replace(merged, url=f"https://github.com/{wanted}/pull/{merged.pr}"), None
+    one, two = repo_ids(pull.group(1)), repo_ids(wanted)
+    if one is None or two is None:
+        return merged, None
+    return merged, f"pull request #{merged.pr} is in {pull.group(1)}, which is not the repository {wanted} that the card's contract names (different GitHub repository ids)"
+
+
+def completion_evidence(card: Card, outcome: str, merged: Merged | None, stages: dict[str, str] | None = None, contract: str | None = None) -> list[tuple[str, dict[str, object]]]:
     wanted: list[tuple[str, dict[str, object]]] = []
-    if outcome == DEFAULT_OUTCOME:
+    if merged is not None and ((contract == "merged_pr") if contract else outcome == DEFAULT_OUTCOME):
         wanted = [("pr_published", {"pr_url": merged.url, "head_sha": merged.head}),
                   ("pr_merged", {"pr_url": merged.url, "head_sha": merged.head, "merge_commit": merged.merge_commit})]
     held = stages if stages is not None else dict(line.partition("=")[::2] for line in (card.header.lines("Stage") if card.header else []))
@@ -585,17 +648,22 @@ def waiting_reason(result: dict) -> str:
     return scrub(said)[:MAX_WAITING]
 
 
-def complete_card(kanban: Kanban, card: Card, outcome: str, merged: Merged, stages: dict[str, str] | None = None) -> dict:
+def complete_card(kanban: Kanban, card: Card, outcome: str, merged: Merged | None, stages: dict[str, str] | None = None, repo_ids: RepoIds | None = None) -> dict:
     run_id: int | None = None
     try:
+        if merged is not None:
+            merged, other_repo = in_contract_repo(kanban, card, merged, repo_ids)
+            if other_repo:
+                return {"id": card.id, "completion": "refused", "classification": "mismatch", "detail": other_repo}
+        contract = contract_of(kanban, card.id)[0]
         run_id = kanban.open_run(card.id)
         if run_id is None:
             if card.status == "scheduled":
                 kanban.unblock(card.id)
             run_id = kanban.claim(card.id)
-        for kind, payload in completion_evidence(card, outcome, merged, stages):
+        for kind, payload in completion_evidence(card, outcome, merged, stages, contract):
             kanban.evidence_add(card.id, run_id, kind, payload)
-        kanban.complete(card.id, run_id, merged.url, f"Merged pull request #{merged.pr}")
+        kanban.complete(card.id, run_id, merged.url if merged else "", f"Merged pull request #{merged.pr}" if merged else f"The {outcome} evidence is recorded on the card")
     except AlreadyDone:
         return {"id": card.id, "completion": "done"}
     except KanbanError as err:

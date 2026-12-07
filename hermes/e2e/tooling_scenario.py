@@ -12,6 +12,7 @@ HERMES = Path(__file__).resolve().parent.parent
 KIT = HERMES.parent
 SCRIPTS = KIT / "plugins" / "trust-ladder" / "skills" / "setup-cloud-agents" / "scripts"
 LINKS = SCRIPTS / "kit_links.py"
+REFRESH = SCRIPTS / "kit-refresh.sh"
 REPORT_HOOK = Path("plugins") / "trust-ladder" / "hooks" / "session-report-hook.mjs"
 ENVIRONMENT_SETUP = SCRIPTS / "environment-setup.sh"
 COMPAT = KIT / "plugins" / "trust-ladder" / "references" / "compat.md"
@@ -49,6 +50,7 @@ def make_kit(root: Path) -> Path:
     scripts = kit / "plugins" / "trust-ladder" / "skills" / "setup-cloud-agents" / "scripts"
     scripts.mkdir(parents=True)
     shutil.copy2(LINKS, scripts / "kit_links.py")
+    shutil.copy2(REFRESH, scripts / "kit-refresh.sh")
     (kit / REPORT_HOOK).parent.mkdir()
     shutil.copy2(KIT / REPORT_HOOK, kit / REPORT_HOOK)
     subprocess.run(["git", "init", "-q", "-b", "main", str(kit)], check=True, capture_output=True)
@@ -102,9 +104,30 @@ def environment_scenario(root: Path, step: Step) -> None:
          and not leaked and token not in started.stdout + started.stderr, started.stderr.strip()[-300:] or str(skills))
 
     status_hooks = {event: hook_registrations(config, event) for event in ("UserPromptSubmit", "Stop")}
+    refresh = [found for found in hook_registrations(config) if found not in commands]
     step("the fetched kit registers its status hooks itself, so an environment set up before they existed needs no new paste, and the user's own hooks and settings stay",
-         all(len(found) == 1 and str(kit_dir.resolve() / REPORT_HOOK) in found[0] for found in status_hooks.values()) and hook_registrations(config) == commands
+         all(len(found) == 1 and str(kit_dir.resolve() / REPORT_HOOK) in found[0] for found in status_hooks.values()) and len(refresh) == 1 and "kit-refresh.sh" in refresh[0]
          and json.loads((config / "settings.json").read_text())["model"] == "sonnet", json.dumps(status_hooks))
+
+    def start(extra: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["bash", "-c", refresh[0]], env={**session, **(extra or {})}, capture_output=True, text=True, timeout=120)
+
+    held = git(kit_dir, "rev-parse", "HEAD")
+    (kit / REPORT_HOOK).write_text("// newer\n")
+    later = kit / "plugins" / "pstack" / "skills" / "added-later"
+    later.mkdir()
+    (later / "SKILL.md").write_text("---\nname: added-later\n---\n")
+    git(kit, "add", ".")
+    git(kit, "commit", "-qm", "newer")
+    unreachable, without_token = start({"FAKER_KIT_URL": str(root / "no-such-kit")}), start({"FAKER_KIT_READ_TOKEN": ""})
+    kept = git(kit_dir, "rev-parse", "HEAD")
+    refreshed = start()
+    step("a session that starts from an old machine image moves the kit to the newest commit and links what it added; with no reachable kit or no token it keeps the old one and never fails",
+         kept == held and unreachable.returncode == without_token.returncode == refreshed.returncode == 0 and refreshed.stdout + unreachable.stdout + without_token.stdout == ""
+         and git(kit_dir, "rev-parse", "HEAD") == git(kit, "rev-parse", "HEAD") != held and (kit_dir / REPORT_HOOK).read_text() == "// newer\n"
+         and (config / "skills" / "added-later" / "SKILL.md").is_file() and len([c for c in hook_registrations(config) if "kit-refresh.sh" in c]) == 1
+         and token not in (config / "faker-kit-setup.log").read_text(), (refreshed.stderr + (config / "faker-kit-setup.log").read_text())[-400:])
+    skills = sorted([*skills, "added-later"])
 
     shutil.rmtree(kit)
     again = hook()

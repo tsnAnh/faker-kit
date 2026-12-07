@@ -1,12 +1,16 @@
 import json
 import subprocess
+import sys
 import time
 
 import faker_kit_gate as gate
+import faker_kit_told as told
 
 KIT_OWNED = True
-JOB = "faker-kit-loop"
+JOB = told.LOOP_JOB
 PART_KEYS = ("id", "project", "state", "prs", "waits_on")
+MAX_TOLD_STORY = 600
+MAX_NOTICE_PULLS = 12
 
 
 def valid_part(part: object) -> bool:
@@ -53,6 +57,20 @@ def settle_parts() -> None:
         return
 
 
+def notice_pulls(row: dict) -> list[dict]:
+    pulls = row.get("pulls")
+    found = [pull for pull in pulls if isinstance(pull, dict) and isinstance(pull.get("repo"), str) and isinstance(pull.get("number"), int)
+             and isinstance(pull.get("url"), str)] if isinstance(pulls, list) else []
+    return sorted(found, key=lambda pull: (pull["repo"], pull["number"]))
+
+
+def notice_line(row: dict, pulls: list[dict], key: str) -> str:
+    held_up = "; ".join(f'{pull["repo"]}#{pull["number"]} {pull["url"]}' for pull in pulls[:MAX_NOTICE_PULLS])
+    more = f"; and {len(pulls) - MAX_NOTICE_PULLS} more" if len(pulls) > MAX_NOTICE_PULLS else ""
+    return (f"{gate.NOTICE} CI is {str(row['kind']).replace('_', ' ')} on {len(row['repos'])} repositories of {row['org']} ({', '.join(row['repos'])}): {row['cause']}. "
+            f"Pull requests that wait on it: {held_up or 'none open'}{more}. Bots plan no fix for it; the owner fixes the account or the runner. Told key: {key}")
+
+
 def ci_notices(now: float) -> list[str]:
     try:
         done = subprocess.run([gate.WRAPPER, "loop", "ci"], env=gate.child_env(), capture_output=True, text=True, timeout=gate.TIMEOUT_SECONDS, check=False)
@@ -60,17 +78,16 @@ def ci_notices(now: float) -> list[str]:
     except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
         return []
     day = time.strftime("%Y-%m-%d", time.gmtime(now))
-    told = gate.read_told(JOB, "ci-causes")
-    fresh = {}
+    held = gate.read_told(JOB, told.CI_CAUSES)
+    shown = []
     for row in rows if isinstance(rows, list) else []:
-        if isinstance(row, dict) and isinstance(row.get("repos"), list) and isinstance(row.get("org"), str) and isinstance(row.get("cause"), str):
-            key = f"{day}|{row['org']}|{row['kind']}|{row['cause']}"
-            if key not in told:
-                fresh[key] = (f"{gate.NOTICE} CI is {str(row['kind']).replace('_', ' ')} on {len(row['repos'])} repositories of {row['org']} "
-                              f"({', '.join(row['repos'])}): {row['cause']}. Bots plan no fix for it; the owner fixes the account or the runner.")
-    if fresh:
-        gate.write_told(JOB, {key for key in told if key.startswith(day)} | set(fresh), "ci-causes")
-    return list(fresh.values())
+        if isinstance(row, dict) and isinstance(row.get("repos"), list) and isinstance(row.get("org"), str) and isinstance(row.get("cause"), str) and isinstance(row.get("kind"), str):
+            pulls = notice_pulls(row)
+            key = told.ci_key(day, row["org"], row["kind"], row["cause"], [f"{pull['repo']}#{pull['number']}" for pull in pulls])
+            if key not in held:
+                shown.append(notice_line(row, pulls, key))
+    gate.keep_told(JOB, told.CI_CAUSES, lambda kept: {key for key in kept if key.startswith(day)})
+    return shown
 
 
 def owner_asks() -> list[dict]:
@@ -80,10 +97,36 @@ def owner_asks() -> list[dict]:
     except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
         return []
     current = {row["key"]: row for row in rows if isinstance(row, dict) and isinstance(row.get("key"), str)} if isinstance(rows, list) else {}
-    told = gate.read_told(JOB, "asks")
-    if told != set(current):
-        gate.write_told(JOB, set(current), "asks")
-    return [row for key, row in current.items() if key not in told]
+    held = gate.read_told(JOB, told.ASKS)
+    gate.keep_told(JOB, told.ASKS, lambda kept: kept & set(current))
+    return [row for key, row in current.items() if key not in held]
+
+
+def story_row(row: object) -> bool:
+    return isinstance(row, dict) and isinstance(row.get("keys"), list) and all(isinstance(key, str) for key in row["keys"]) and isinstance(row.get("events"), list)
+
+
+def owner_story() -> list[dict]:
+    held = gate.read_told(JOB, told.STORY)
+    try:
+        done = subprocess.run([gate.WRAPPER, "loop", "story", "--told-stdin"], input=json.dumps({"told": sorted(held)}), env=gate.child_env(), capture_output=True, text=True,
+                              timeout=gate.TIMEOUT_SECONDS, check=False)
+        report = json.loads(done.stdout) if done.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        report = None
+    rows = report.get("story") if isinstance(report, dict) else None
+    scopes = report.get("scopes") if isinstance(report, dict) else None
+    if not isinstance(rows, list) or not isinstance(scopes, list) or not all(story_row(row) for row in rows):
+        sys.stderr.write("faker-kit gate: faker-kit loop story could not be read this run; the next run tries again\n")
+        return []
+    forgotten = {key for key in report.get("forget") or [] if isinstance(key, str)}
+
+    def forget(kept: set[str]) -> set[str]:
+        kept = kept - forgotten
+        return {key for key in kept if key.split("|", 1)[0] in scopes or key.startswith("main|")} if len(kept) > MAX_TOLD_STORY else kept
+
+    gate.keep_told(JOB, told.STORY, forget)
+    return rows
 
 
 def main() -> None:
@@ -95,14 +138,15 @@ def main() -> None:
     due, to_report = distinct(due_waiting(parts)), distinct(to_report)
     notices = ci_notices(time.time())
     asks = owner_asks()
-    if not due and not to_report and not notices and not asks:
+    stories = owner_story()
+    if not due and not to_report and not notices and not asks and not stories:
         gate.quiet()
         return
     gate.say(
-        "The loop gate woke this tick because a waiting part is due, a part has news for the owner, or something waits on the owner.",
+        "The loop gate woke this tick because a waiting part is due, a part has news for the owner, something waits on the owner, or a pull request of the owner's work has a turn to tell.",
         *notices,
         "faker-kit loop:",
-        json.dumps({"due_waiting": due, "to_report": to_report, **({"owner_asks": asks} if asks else {})}, sort_keys=True),
+        json.dumps({"due_waiting": due, "to_report": to_report, **({"owner_asks": asks} if asks else {}), **({"owner_story": stories} if stories else {})}, sort_keys=True),
     )
 
 

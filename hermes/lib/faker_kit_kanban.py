@@ -25,8 +25,9 @@ ACCEPTANCE_CLASSIFICATIONS = ("pending", "failure", "missing", "stale", "provena
 EVIDENCE_KINDS = ("execution_ref", "pr_published", "pr_merged", "artifact_built", "app_installed", "other_result")
 SINGLE = ("Key", "Ref", "Kind", "Project", "Bot", "Outcome", "State", "Waits-on", "PRs", "Reported", "Part", "Added", "Updated", "Decisions", "Run", "Work", "Acceptance",
           "Without-PR", "Backend", "Touches", "Launch-at", "Launch-failed", "Thread", "Thread-state", "Unit", "Source", "Item", "Reviewer", "Reviewer-kind", "Where",
-          "Claimed", "Merge-request", "Merge-pr", "Merge-head", "Merge-at", "Merge-source", "Merge-words", "Merge-patch", "Merge-proof", "Merge-note", "Merged-by",
-          "Pushed", "Head", "Checked", "Checks", "Branch", "Probe", "Probe-note", "Finished", "Output", "Launch-nonce", "Session-state", "Session-note", "Verify")
+          "Claimed", "Merge-request", "Merge-pr", "Merge-head", "Merge-at", "Merge-source", "Merge-words", "Merge-patch", "Merge-proof", "Merge-note", "Merged-by", "Reverted-by",
+          "Pushed", "Head", "Checked", "Checks", "Branch", "Probe", "Probe-note", "Finished", "Output", "Launch-nonce", "Session-state", "Session-note", "Verify", "Owner-hold", "Writes", "Fenced",
+          "Second-writer")
 REPEATED = ("Stage", "History", "PR", "Session")
 REF = re.compile(r"\A([A-Z]{2,5})-([1-9][0-9]{0,8})\Z")
 HEADER_LINE = re.compile(r"\A([A-Za-z][A-Za-z-]*): (.*)\Z")
@@ -414,6 +415,11 @@ class HermesRunner:
             self.batch.unsupported = True
         return run_once(self.bot, args, stdin)
 
+    def warm(self) -> None:
+        with self.batch.lock, contextlib.suppress(KanbanError):
+            if not self.batch.unsupported:
+                self.batch.start()
+
     def close(self) -> None:
         with self.batch.lock:
             self.batch.stop()
@@ -446,6 +452,9 @@ class Kanban:
         if write:
             self.forget(args)
         return out
+
+    def refresh(self) -> None:
+        self.reads.clear()
 
     def forget(self, args: list[str]) -> None:
         touched = set(args)
@@ -583,7 +592,7 @@ class Kanban:
 
     def complete(self, card: str, run_id: int, pr_url: str, summary: str) -> None:
         self.require_external()
-        self.call(["complete", card_id(card), "--run-id", str(run_id), "--metadata", json.dumps({"published_pr": pr_url}, sort_keys=True), "--summary", summary])
+        self.call(["complete", card_id(card), "--run-id", str(run_id), "--metadata", json.dumps({"published_pr": pr_url} if pr_url else {}, sort_keys=True), "--summary", summary])
 
     def archive(self, card: str) -> None:
         self.require_external()
@@ -637,3 +646,12 @@ class Kanban:
         unblocked = max((i for i, (kind, _) in enumerate(kinds) if kind == "unblocked"), default=-1)
         lock = f"{EXTERNAL}:{card.assignee}:"
         return gave_up > unblocked and any(kind == "reclaimed" and isinstance(payload, dict) and str(payload.get("stale_lock") or "").startswith(lock) for kind, payload in kinds[:gave_up])
+
+
+class Visible(Kanban):
+    def __init__(self, run: KanbanRunner, hidden: frozenset[str]) -> None:
+        super().__init__(run)
+        self.hidden = hidden
+
+    def cards(self, archived: bool = True) -> list[Card]:
+        return [card for card in super().cards(archived) if card.header is None or card.header.fields.get("Project") not in self.hidden]

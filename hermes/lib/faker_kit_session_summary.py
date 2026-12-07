@@ -10,8 +10,8 @@ from faker_kit_guard.t3code import SECRET_SHAPES
 from faker_kit_incidents import fence, redact
 from faker_kit_merge import PASSING_CONCLUSIONS, unit_of
 from faker_kit_reviews import instant
+from faker_kit_text import SUMMARY_HEAD
 
-MARKER = "Closing summary:"
 MAX_SUMMARY_CHARS = 2000
 MAX_SCAN_CHARS = 20000
 NO_PULL_REASON = "no pull request"
@@ -22,7 +22,7 @@ STEER_MESSAGE = (
     "followed by four short labelled parts: Done, Skipped, Open questions, Blockers. If you could not finish a pull request, "
     "open a draft pull request whose body begins with `Unit: <unit-id>` and carries the same summary. Do not start new work."
 )
-BODY_SUMMARY = re.compile(r"(?m)^" + re.escape(MARKER))
+BODY_SUMMARY = re.compile(r"(?m)^" + SUMMARY_HEAD.pattern.removeprefix(r"\A"), re.I)
 
 
 @dataclass(frozen=True)
@@ -58,7 +58,7 @@ def later_titles(commits: list[dict], since: str) -> list[str]:
 def closing_comments(pull: dict, comments: list[dict], machine_login: str) -> list[dict]:
     author = str((pull.get("user") or {}).get("login") or "").lower()
     trusted = {name for name in (author, machine_login.lower()) if name}
-    return [c for c in comments if str(c.get("body") or "").startswith(MARKER) and str((c.get("user") or {}).get("login") or "").lower() in trusted]
+    return [c for c in comments if SUMMARY_HEAD.match(str(c.get("body") or "")) and str((c.get("user") or {}).get("login") or "").lower() in trusted]
 
 
 def pick(pull: dict, comments: list[dict], machine_login: str) -> Found:
@@ -83,7 +83,7 @@ def check_result(runs: list[dict]) -> dict[str, int]:
 
 def unreadable(unit: str | None, reason: str, number: int | None = None) -> dict:
     return {"unit": unit, "pr": number, "head": None, "state": None, "draft": None, "checks": None, "summary": None, "source": "none", "readable": False,
-            "reason": reason, "result": UNREADABLE, "text": None, "whole": "", "body": "", "titles": [], "url": ""}
+            "reason": reason, "result": UNREADABLE, "text": None, "whole": "", "body": "", "titles": [], "url": "", "at": ""}
 
 
 def read_summary(gh: Gh, unit: str | None, number: int | None, machine_login: Callable[[], str], with_checks: bool = True) -> dict:
@@ -97,6 +97,6 @@ def read_summary(gh: Gh, unit: str | None, number: int | None, machine_login: Ca
     titles = later_titles(gh.pages(f"repos/{gh.repo}/pulls/{number}/commits"), found.at) if found.text and found.at else []
     checks = check_result(gh.check_runs(head)) if head and with_checks else None
     report = {"unit": unit or unit_of(pull), "pr": number, "head": head, "state": state, "draft": bool(pull.get("draft")), "checks": checks,
-              "summary": wrap_untrusted(f"github:{gh.repo}#{number}:{found.source}", text) if text else None, "source": found.source, "readable": bool(text), "text": text,
-              "whole": whole(found.text) if found.text else "", "body": whole(str(pull.get("body") or "")), "titles": titles, "url": str(pull.get("html_url") or "")}
+              "summary": wrap_untrusted(f"github:{gh.repo}#{number}:{found.source}", whole(found.text)) if found.text else None, "source": found.source, "readable": bool(text), "text": text,
+              "whole": whole(found.text) if found.text else "", "body": whole(str(pull.get("body") or "")), "titles": titles, "url": str(pull.get("html_url") or ""), "at": found.at}
     return report if text else {**report, "reason": found.reason, "result": UNREADABLE}

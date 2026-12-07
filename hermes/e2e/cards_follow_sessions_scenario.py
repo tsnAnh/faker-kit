@@ -5,9 +5,11 @@ import shlex
 import shutil
 import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from faker_kit_kanban import KanbanRunner, hermes_runner
 from kanban_scenario import BOT, CHIEF, DECISIONS, PROJECT, Board, commit_of, head_of, json_of, ledger
 from t3code_scenario import GOOD, dispatch
 
@@ -104,6 +106,64 @@ def cards_follow_sessions_scenario(run: Run) -> None:
              started[0] == 0 and gone[0] == 4 and stale.returncode == 0 and card("cloud-export")["status"] == "running" and len(live_runs("cloud-export")) == 1
              and live_runs("cloud-export")[0]["id"] != first_run, (stale.stdout + stale.stderr).strip()[-300:])
 
+    def gh_reads() -> list[str]:
+        calls = [json.loads(line) for line in run.gh_log.read_text().splitlines()] if run.gh_log.exists() else []
+        listed = [call[-1] for call in calls if call[:2] == ["api", "--include"]]
+        return [path for path in listed if "/pulls?" in path or "/issues?" in path or path.count("/") == 2]
+
+    def hermes_listings() -> int:
+        log = run.hermes / "hermes-calls.log"
+        return sum(1 for line in log.read_text().splitlines() if json.loads(line)[-3:] == ["cron", "list", "--all"]) if log.exists() else 0
+
+    starts, reads, listings = board.batch_starts(), len(gh_reads()), hermes_listings()
+    again = gates.tick("faker-kit-babysit-gate.py", BOT)
+    fresh = gh_reads()[reads:]
+    run.step("cards follow sessions 1: a babysit gate tick starts one Kanban child, reads the job's last run without hermes cron list, and asks GitHub once for each list",
+             again.returncode == 0 and board.batch_starts() == starts + 1 and hermes_listings() == listings and len(fresh) == len(set(fresh)),
+             f"{board.batch_starts() - starts} Kanban children, reads {fresh}")
+
+    def batch(steps: list[dict], bot: str | None = BOT, wiring: dict | None = None) -> tuple[int, list[dict], str]:
+        code, out, err = run.kit("batch", bot=bot, stdin=json.dumps(steps).encode(), wiring=wiring)
+        return code, [json.loads(line) for line in out.splitlines()], err
+
+    news, check = ["news"], ["loop", "check"]
+    ran = batch([{"argv": news, "required": False}, {"argv": check, "required": False}])
+    alone = [json_of(project("news")), json_of(project("loop", "check"))]
+    run.step("cards follow sessions 1: batch answers each listed command in order with that command's own exit code and output, the same as running it alone",
+             ran[0] == 0 and [row["argv"] for row in ran[1]] == [news, check] and [row["code"] for row in ran[1]] == [0, project("loop", "check")[0]]
+             and [json.loads(row["stdout"]) for row in ran[1]] == alone, json.dumps(ran[1])[:300])
+    outside = {" ".join(argv): batch([{"argv": argv, "required": False}]) for argv in (["merge", "--pr", "1", "--owner-approved"], ["loop", "land", "--dry-run"], ["batch"])}
+    run.step("cards follow sessions 1: batch refuses a command the babysit gate does not run, before it runs anything",
+             all(code != 0 and not rows and "batch runs only the babysit gate's own commands" in err for code, rows, err in outside.values()), json.dumps({k: v[2][-80:] for k, v in outside.items()}))
+    for_chief, for_owner = batch([{"argv": news, "required": False}], CHIEF), batch([{"argv": news, "required": False}], None)
+    run.step("cards follow sessions 1: batch runs only in a project bot's job",
+             for_chief[0] != 0 and not for_chief[1] and for_owner[0] != 0 and not for_owner[1], f"{for_chief[2][-60:]} | {for_owner[2][-60:]}")
+
+    asked: Counter[str] = Counter()
+
+    def counting(bot: str) -> KanbanRunner:
+        inner = hermes_runner(bot)
+
+        def ask(args: list[str], stdin: str | None) -> str:
+            asked[" ".join(args[:2])] += 1
+            return inner(args, stdin)
+        return ask
+
+    reads = batch([{"argv": argv, "required": False} for argv in (news, ["pickup", "status", "--no-job"], ["item", "summaries"], ["session", "ci"])], wiring={"kanban_runner": counting})
+    run.step("cards follow sessions 1: four batch steps that read the cards ask Kanban for them once",
+             reads[0] == 0 and [row["code"] for row in reads[1]] == [0, 0, 0, 0] and asked["list --json"] == 1, json.dumps(dict(asked)))
+    def exploding(_bot: str) -> object:
+        def fail(_args: list[str], _stdin: str | None) -> str:
+            raise RuntimeError("secret-token-123")
+        return fail
+
+    both = json.dumps([{"argv": news, "required": False}, {"argv": ["issues"], "required": False}]).encode()
+    code, out, err = run.kit("batch", bot=BOT, stdin=both, wiring={"kanban_runner": exploding})
+    answers = [json.loads(line) for line in out.splitlines()]
+    run.step("cards follow sessions 1: an unexpected failure inside one batch step answers that step with exit 1 and only the error's type, and the next step still runs",
+             code == 0 and len(answers) == 2 and answers[0]["code"] != 0 and "RuntimeError" in answers[0]["stderr"] and "secret-token-123" not in out + err and answers[1]["code"] == 0,
+             json.dumps(answers)[:300])
+
     run.clock += 7 * HOUR
     extended = json_of(project("loop", "reconcile"))
     ours = [c for c in extended.get("claims", []) if c.get("unit") == "cloud-export"]
@@ -116,6 +176,13 @@ def cards_follow_sessions_scenario(run: Run) -> None:
     assert project("loop", "unit", "search-box", "--title", "Visitors search the catalog", "--part", single, "--pr", "901")[0] == 0
     run.step("cards follow sessions 2: the unit whose pull request merged while its card is ready is still open before any tick",
              card("search-box")["status"] == "ready" and part_field(single, "State") != "merged", card("search-box")["status"])
+    run.update_gh(lambda state: state["pulls"].append({**run.pull(902, head_of(902)), "body": "Unit: batched\n\nbatched change", "state": "closed", "merged_at": "2026-10-10T00:00:00Z",
+                                                     "merge_commit_sha": commit_of(902)}))
+    assert project("loop", "unit", "batched", "--title", "Visitors batch the cart", "--pr", "902")[0] == 0
+    asked.clear()
+    settled = batch([{"argv": argv, "required": False} for argv in (news, ["loop", "reconcile"], ["pickup", "status", "--no-job"], ["item", "summaries"])], wiring={"kanban_runner": counting})
+    run.step("cards follow sessions 2: a batch step that changes cards is followed by reads of the changed board: reconcile completes a merged unit and the cards are asked for again after its writes",
+             settled[0] == 0 and card("batched")["status"] == "done" and asked["list --json"] > 1, f"{[row['code'] for row in settled[1]]} {card('batched')['status']} {dict(asked)}")
     unit_tick = gates.tick("faker-kit-babysit-gate.py", BOT)
     after_unit = (card("search-box")["status"], part_field(single, "State"))
     part_tick = gates.tick("faker-kit-loop-gate.py", CHIEF)

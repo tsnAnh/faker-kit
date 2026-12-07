@@ -411,7 +411,7 @@ def chief_work(host: Host) -> None:
     notice = host.message("Cronjob Response: faker-kit-status\nfaker-kit notice: In flight: 1.", session=host.sid())
     host.step("guard: a cron notice delivered as a turn says it is not a request from the owner, and an owner message gets no context",
               notice is not None and "not a request from the owner" in notice["context"] and owner is None, "")
-    ack = "first text this turn, before any tool call, is one short line to the owner"
+    ack = "Your final text is the reply to that bot"
     peer = "Message from \U0001f916 crm bot (@sep-crm): what is the state of add search (#12)?"
 
     def as_bot(name: str) -> dict:
@@ -429,7 +429,7 @@ def chief_work(host: Host) -> None:
     host.policy(ask=False)
     notice_ack = host.message("Cronjob Response: faker-kit-status\nfaker-kit notice: In flight: 1.", session=host.sid())
     ack_text = fyi["context"] if fyi else ""
-    host.step("guard: a message from another bot, an FYI included, gets one short first-text reminder; an owner message, an unknown sender, and a forged author get none",
+    host.step("guard: a message from another bot, an FYI included, gets one short reply reminder; an owner message, an unknown sender, and a forged author get none",
               bool(fyi and from_chief and ack in ack_text and len(ack_text) < 900 and ack in from_chief["context"]) and owner is None and stranger is None and forged is None, ack_text)
     host.step("guard: a chief-work message and a cron notice keep their own context and gain the reminder once, and chief work without the go-ahead gets the reminder alone",
               bool(work_ack and boot_ack and notice_ack and work_ask) and "settle every open decision" in work_ack["context"] and work_ack["context"].count(ack) == 1
@@ -439,17 +439,14 @@ def chief_work(host: Host) -> None:
     rule = (
         "Any message you send another bot, and any reply to a message from another bot, is in English and terse: a few factual lines "
         "(result, evidence link or id, blocker). No greeting, no owner name or honorific, no Vietnamese, no emoji, no chat tone. "
-        "Text addressed to the owner, including the one line you write first in a turn another bot's message started, stays in the owner's language."
+        "In a turn another bot's message started, every line is for that bot: progress lines too, and nothing addressed to the owner. "
+        "Only a `clarify` question for the owner is in the owner's language."
     )
-    copies = {name: (HERMES / name).read_text() for name in ("profiles/OPERATING.md", "skills/dispatch/SKILL.md", "skills/bootstrap/SKILL.md", "skills/chief/SKILL.md")}
-    drifted = {**copies, "skills/chief/SKILL.md": copies["skills/chief/SKILL.md"].replace("no emoji", "no emojis")}
-
-    def carriers(texts: dict[str, str]) -> list[str]:
-        return [name for name, text in texts.items() if rule not in text]
-
-    host.step("guard: the bot-to-bot terse rule is in the bot-origin reminder and verbatim in the guide and three skills; an altered copy fails; no owner reminder",
-              rule in ack_text and rule in from_chief["context"] and not carriers(copies) and carriers(drifted) == ["skills/chief/SKILL.md"] and owner is None,
-              f"missing={carriers(copies)} altered copy flags={carriers(drifted)}")
+    guide = (HERMES / "profiles" / "OPERATING.md").read_text()
+    skills = {path.relative_to(HERMES).as_posix(): path.read_text() for path in (HERMES / "skills").rglob("*.md")}
+    carriers = sorted(name for name, text in skills.items() if rule in text)
+    host.step("guard: the bot-to-bot terse rule is in the bot-origin reminder and once in the shared guide, no skill carries a copy, and an owner message gets no reminder",
+              rule in ack_text and rule in from_chief["context"] and guide.count(rule) == 1 and not carriers and owner is None, f"skill copies={carriers}")
     wrong = []
     for profile in ("meo-beo", "chanh-van", "ong-xay"):
         target = "ong-xay" if profile == "meo-beo" else "@meo-beo"
@@ -481,6 +478,12 @@ def skill_reminders(host: Host) -> None:
     host.step("guard: a chat is told once to reload its skill and again when the skill changes",
               first is not None and "Load the dispatch skill again now" in first["context"] and again is None and changed is not None and "the new text wins" in changed["context"]
               and quiet is None and both is not None and "not a request from the owner" in both["context"] and "Load the dispatch skill again now" in both["context"], "")
+    reference = dispatch.parent / "references" / "merge.md"
+    reference.write_text(reference.read_text() + "\nchanged again\n")
+    reference_changed = host.message("Merge #19", session=chat, turn="t5")
+    reference_again = host.message("Merge #19", session=chat, turn="t6")
+    host.step("guard: a chat is told again to reload its skill when only a reference file of the skill changed, and only once",
+              reference_changed is not None and "the new text wins" in reference_changed["context"] and reference_again is None, "")
     go = host.message(WORK, session=host.sid())
     host.step("guard: a go-ahead keeps its context when the reminder joins it",
               go is not None and "load the dispatch skill again and follow its Messages" in go["context"] and "the new text wins" in go["context"], "")
@@ -665,6 +668,17 @@ def linked_folders(host: Host) -> None:
         host.terminal(f"git -C {repo} status", label="git status in a checkout"),
     ]
     host.step("guard: links that stay inside the folder, plain files, git, and lock removal in a checkout are not blocked", all(v is None for v in allowed), ", ".join(action(v) for v in allowed))
+    shots = host.team / "attachments" / "PAL-359"
+    shots.mkdir(parents=True, exist_ok=True)
+    (shots / "auth-screen.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    (shots / "to-auth.png").unlink(missing_ok=True)
+    (shots / "to-auth.png").symlink_to(profile / "auth.json")
+    kept = [host.terminal(f"cat {shots}/auth-screen.png", label="an image in the attachments folder with a secret-looking name"),
+            host.tool("read_file", {"path": f"{shots}/auth-screen.png"}, label="read_file on that image")]
+    escaped = [host.terminal(f"cat {shots}/to-auth.png", label="a symlink named like an image in the attachments folder to an auth file"),
+               host.tool("read_file", {"path": f"{shots}/to-auth.png"}, label="read_file through that symlink")]
+    host.step("guard: an image in the attachments folder opens even with a secret-looking name, and a symlink there that leads to a secret file stays a secret touch",
+              all(v is None for v in kept) and all(blocked(v, "a secret store") for v in escaped), ", ".join(action(v) for v in [*kept, *escaped]))
 
 
 QUOTING = re.compile(r"""['"\\#]""")

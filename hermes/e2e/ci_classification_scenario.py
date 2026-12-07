@@ -106,6 +106,9 @@ def ci_classification_scenario(run: Run, shop_and_crm: Callable[..., None], read
         causes = json.loads(first[1])["causes"] if first[0] == 0 else []
         run.step("ci: two repositories of one org blocked by the same annotation are one cause with both repositories listed",
                  len(causes) == 1 and causes[0]["org"] == "acme" and causes[0]["kind"] == "billing_blocked" and sorted(causes[0]["repos"]) == [CRM, "acme/shop"], first[1] + first[2])
+        waiting = sorted((row["repo"], row["number"], row["title"], row["url"]) for row in causes[0].get("pulls", [])) if causes else []
+        run.step("ci: the cause lists each open pull request that waits on it with its repository, number, title and link",
+                 waiting == [(CRM, 41, "Crm change", "https://github.com/acme/crm/pull/41"), ("acme/shop", 31, "Shop change", "https://github.com/acme/shop/pull/31")], json.dumps(waiting))
         put(CRM, crm, [check_run("check", 24100)])
         single = run.kit("loop", "ci", bot=CHIEF)
         refused = run.kit("loop", "ci", bot=project)

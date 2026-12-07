@@ -1,6 +1,6 @@
 {
   "repo": "https://github.com/cursor/plugins.git",
-  "ref": "4d5593ed7f5d978ab643800443aad3d8c131d289",
+  "ref": "ab87fbc2134ca71833bfb23e44ac4cb398960053",
   "manifestDir": ".cursor-plugin",
   "plugins": [
     "pstack",

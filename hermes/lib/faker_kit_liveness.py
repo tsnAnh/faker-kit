@@ -121,7 +121,7 @@ def fix_text(flag: Flag, unit: str, session: str, steered: bool, has_pr: bool = 
         return (f"read its thread ({session}) with mcp__t3code__t3_thread_read: when its turn ended unfinished, ask it once with mcp__t3code__t3_thread_send for the pull request or the "
                 f"closing summary, then record what you read with faker-kit loop thread {unit} --state running|completed|failed|interrupted")
     if has_pr:
-        return "a unit with a pull request is never steered by session steer, so if it stays silent replace it with a fresh brief"
+        return (f"ask its session once where it stands with faker-kit session followup {unit} --text-file <file>; if nothing is pushed or posted an hour later, replace it with a fresh brief")
     if steered:
         return "already steered once; the kit reports replace when nothing was pushed or posted within an hour of the steer"
     return f"steer once: faker-kit session steer {unit} --session {session}; if nothing is pushed or posted an hour later, replace it with a fresh brief"

@@ -177,9 +177,12 @@ def paragraph_of(unit: str, earlier: list[Earlier]) -> str | None:
     if not lines:
         return None
     text = "\n".join(lines)[:PARAGRAPH_CHARS]
+    branches = sorted({name for item in earlier for name in ([item.branch.rpartition("@")[0]] if item.branch else []) + [p.branch for p in item.open if p.branch]})
+    fence = (f" The earlier session may still be running and pushing: before every push run `git fetch origin {branches[0]}` and `git log origin/{branches[0]}`, "
+             "and if a commit there is not yours, stop and say so in your closing summary.") if branches else ""
     paragraph = (f"\nPrevious attempt (earlier sessions of this unit, quoted from their own reports; read it first):\n{text}\n"
                  "Continue on that branch or pull request instead of starting over; if you continue a pull request, put `Unit: " + unit + "` as the first line of its body. "
-                 "If it reported a blocker that still holds, stop and report that blocker instead of redoing the work.\n")
+                 "If it reported a blocker that still holds, stop and report that blocker instead of redoing the work." + fence + "\n")
     return None if SECRET_SHAPES.search(paragraph) else paragraph
 
 

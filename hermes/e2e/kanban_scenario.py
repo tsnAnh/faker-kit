@@ -239,6 +239,10 @@ def kanban_main():
         if found["--kind"] not in accepted[contract]:
             die(f"evidence refused (mismatch): {found['--kind']} evidence does not belong to a {contract} contract; use one of {', '.join(accepted[contract])}")
         sent = json.loads(found["--json"])
+        pull_url = str(sent.get("pr_url") or "")
+        wanted = json.loads(task(positional[0])["outcome_contract"]).get("repo")
+        if st.get("repo_strict") and pull_url and wanted and not pull_url.lower().startswith(f"https://github.com/{wanted}/pull/".lower()):
+            die(f"evidence refused (mismatch): the pull request {pull_url} is not in {wanted}, the repository the contract requires")
         exact = {"artifact_built": ("name", "sha256"), "app_installed": ("app_id", "artifact_sha256", "host", "readback_sha256")}.get(found["--kind"])
         if exact is not None:
             absent, extra = [f for f in exact if f not in sent], sorted(set(sent) - set(exact))
@@ -262,7 +266,7 @@ def kanban_main():
         if json.loads(card["outcome_contract"])["kind"] == "merged_pr" and not {"pr_published", "pr_merged"} <= set(kinds):
             die("cannot complete: the outcome contract needs verified pull request evidence")
         refuse = st.get("complete_refuse")
-        published = json.loads(found["--metadata"])["published_pr"]
+        published = json.loads(found["--metadata"]).get("published_pr", "")
         if not refuse or not (refuse.startswith("text-") or refuse == "bare"):
             st.setdefault("events", []).append({"task_id": card["id"], "kind": "pr_acceptance", "run_id": run_id, "created_at": 1,
                                                 "payload": {"ok": not refuse, "classification": refuse or "success",
@@ -633,6 +637,12 @@ def kanban_scenario(run: Run, loop_store: type, loop_error: type[Exception]) -> 
              flat <= ALLOWED_VERBS and not tokens & forbidden and ("boards", "create") not in verbs, ",".join(sorted(flat)))
     claims = [profile for profile, rest in board.calls() if "claim" in rest[:3]]
     run.step("kanban: a claim is made only by the card's own assignee, to record evidence", claims and set(claims) == {CHIEF}, json.dumps(claims))
+    heir = json_of(project("loop", "unit", "parser-fix-2", "--title", "Visitors see the fixture again"))
+    late = json_of(project("loop", "unit", "late-part", "--title", "Visitors see it late"))
+    joined = json_of(project("loop", "unit", "late-part", "--part", "3"))
+    parts = {row["unit"]: row["part"] for row in json_of(project("loop", "show"))["units"]}
+    run.step("kanban: a replacement unit serves the part of the unit it replaces with no --part, and --part on a unit that has none is kept on its card",
+             heir["part"] == 3 and heir["linked"] is True and late["part"] is None and joined["linked"] is True and (parts["parser-fix-2"], parts["late-part"]) == (3, 3), json.dumps(parts))
 
 
 def head_of(n: int) -> str:

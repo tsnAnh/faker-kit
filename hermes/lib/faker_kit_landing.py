@@ -10,6 +10,8 @@ KIT_OWNED = True
 
 SIMPLE_LINES = 400
 SIMPLE_FILES = 15
+OWNER_LINES = 1500
+OWNER_FILES = 50
 VERIFICATION_LIMIT = 2
 RUNNING = "running"
 APPROVED = "approved"
@@ -22,7 +24,7 @@ DIGEST = re.compile(r"\A[0-9a-f]{64}\Z")
 SESSION = re.compile(r"\A[A-Za-z0-9_.:/-]{1,120}\Z")
 SENSITIVE_WORDS = ("auth", "security", "crypto", "permission", "permissions", "secret", "secrets", "payment", "payments", "billing")
 SENSITIVE_GLOBS = (
-    ".github/**", "**/migrations/**", "**/migration/**", "**/*.sql",
+    "**/migrations/**", "**/migration/**", "**/*.sql",
     *(f"**/{word}{tail}" for word in SENSITIVE_WORDS for tail in ("/**", ".*", "")),
     "**/Dockerfile*", "**/docker-compose*", "**/*.tf", "infra/**", "deploy/**", "**/*.entitlements",
     "**/package.json", "**/pnpm-lock.yaml", "**/yarn.lock", "**/package-lock.json", "**/pyproject.toml", "**/uv.lock", "**/requirements*.txt",
@@ -31,7 +33,7 @@ SENSITIVE_GLOBS = (
     "**/*guard*", "**/*guard*/**", "**/*merge*", "**/*landing*", "**/hooks/**", "scripts/ci/**", "scripts/agent-checks/**", "upstream/**",
     ".agents/**", ".claude/**", "**/AGENTS.md", "**/CLAUDE.md", "**/.env*",
 )
-SENSITIVE = tuple(re.compile(glob_regex(glob).pattern, re.IGNORECASE) for glob in SENSITIVE_GLOBS)
+SENSITIVE = (*(re.compile(glob_regex(glob).pattern, re.IGNORECASE) for glob in SENSITIVE_GLOBS), re.compile(r"(?i:\.github/)(?!workflows/)"))
 
 
 @dataclass(frozen=True)
@@ -88,6 +90,7 @@ class Verify:
 class Hold:
     reason: str
     owner: bool = False
+    unverified: bool = False
 
 
 Landing = Land | Verify | Hold
@@ -124,6 +127,15 @@ def simple_problem(facts: Facts) -> str | None:
     if touched:
         shown = ", ".join(touched[:3]) + (f" and {len(touched) - 3} more" if len(touched) > 3 else "")
         return f"it touches a sensitive path ({shown})"
+    return None
+
+
+def owner_problem(facts: Facts) -> str | None:
+    lines = (facts.additions or 0) + (facts.deletions or 0)
+    if lines > OWNER_LINES:
+        return f"it is big ({lines} changed lines, over {OWNER_LINES}), and the owner merges big pull requests"
+    if (facts.changed or 0) > OWNER_FILES:
+        return f"it is big ({facts.changed} files, over {OWNER_FILES}), and the owner merges big pull requests"
     return None
 
 
@@ -164,11 +176,11 @@ def pending_verdict(facts: Facts, why: str) -> Landing:
             return Hold("a verification session is checking this head")
         if held.state == REJECTED:
             if held.count >= VERIFICATION_LIMIT:
-                return Hold(f"the verification found problems twice ({VERIFICATION_LIMIT} verifications used) and it is still not approved", True)
+                return Hold(f"the verification found problems twice ({VERIFICATION_LIMIT} verifications used) and it is still not approved", True, True)
             return Hold("the verification found problems and the owning session has to fix and push them")
     used = held.count if held is not None else 0
     if used >= VERIFICATION_LIMIT:
-        return Hold(f"{VERIFICATION_LIMIT} verifications were used and none approved it", True)
+        return Hold(f"{VERIFICATION_LIMIT} verifications were used and none approved it", True, True)
     if not facts.reporting:
         return Hold("it needs a verification session and this machine takes no session reports (no webhook address), so none can run", True)
     return Verify(why)
@@ -185,11 +197,11 @@ def landing_verdict(facts: Facts) -> Landing:
     if why is None:
         return Land("simple: small, no sensitive path, complete file list")
     who = approver(facts)
-    if who is not None:
-        return Land(f"approved on GitHub by {who}")
-    if kit_approved(facts):
-        return Land("approved by the kit's verification")
-    return pending_verdict(facts, why)
+    checked = f"approved on GitHub by {who}" if who is not None else "approved by the kit's verification" if kit_approved(facts) else None
+    if checked is None:
+        return pending_verdict(facts, why)
+    big = owner_problem(facts)
+    return Land(checked) if big is None else Hold(f"{big}; it is green and {checked}", True)
 
 
 def refusal_text(verdict: Verify | Hold, pr: int) -> str:

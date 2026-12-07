@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import json
 import time
-from pathlib import Path
 from typing import TYPE_CHECKING
 
+import dispatch_skill
 from kanban_scenario import BOT, CHIEF, PROJECT, Board, ledger
 from session_summary_scenario import claude_calls, writes
 
@@ -14,7 +14,6 @@ if TYPE_CHECKING:
 SESSION = "session_01E2Eabc"
 BROKEN = "session_01E2Efail"
 FOOTER = "---- faker-kit machine fields (read by the kit, do not edit) ----"
-DISPATCH_SKILL = Path(__file__).resolve().parent.parent / "skills" / "dispatch" / "SKILL.md"
 WORDING = "reads each unit pull request's conflict state before any check"
 CHECK_READS = ("check-runs", "/statuses", "/reviews", "/timeline", "/actions/runs")
 
@@ -141,9 +140,10 @@ def conflicts_scenario(run: Run) -> None:
     paths = [json.loads(line)[-1] for line in seen]
     run.step("session conflicts: the pass lists the open pull requests first, then reads each one's conflict state",
              paths[0].startswith("repos/acme/shop/pulls?") and "repos/acme/shop/pulls/21" in paths, " ".join(paths[:3]))
-    skill = DISPATCH_SKILL.read_text()
+    skill = dispatch_skill.all_text()
+    problems = dispatch_skill.reference("pr-problems.md")
     run.step("the dispatch skill says once that the kit reads conflict state before any check and sends the first follow-up, and names the gate's line, matching the pass above",
-             skill.count(WORDING) == 1 and "`faker-kit session conflicts:`" in skill, f"{skill.count(WORDING)} occurrence(s)")
+             skill.count(WORDING) == 1 and WORDING in problems and "`faker-kit session conflicts:`" in problems, f"{skill.count(WORDING)} occurrence(s)")
 
     run.update_gh(lambda state: state["pulls"].append(pull(45, "unknown-then-dirty", mergeable=None, mergeable_reads=[None, False])))
     assert project("loop", "unit", "unknown-then-dirty", "--title", "Visitors see change 45", "--pr", "45")[0] == 0
@@ -158,10 +158,11 @@ def conflicts_scenario(run: Run) -> None:
              and all(call["argv"][:2] == ["-p", "--cloud"] and call["argv"][2].endswith(SESSION) for n, call in by_pr.items() if n != 46)
              and board.mutations() == mutations + 7 and all(f"Conflict follow-up: head {sha(n)} " in board.body(key(unit)) for n, unit, _, _ in cases if n in (21, 22, 23, 27, 46) and unit),
              json.dumps(steered))
-    text = by_pr[21]["argv"][3]
+    text, _, order = by_pr[21]["argv"][3].partition("\n\n")
     run.step("session conflicts: the message names the pull request and base, says merge (never rebase or force-push), resolve, rerun the checks, push and open nothing new, with no pull request text",
              text == ("PR #21 conflicts with main. Merge origin/main into your existing branch (a merge commit, never a rebase or force-push, unless the project rule in AGENTS.md says rebase), "
-                      "resolve the conflicts, rerun the checks you ran and push. Do not open a new pull request or branch.") and "Change for" not in text, text[:160])
+                      "resolve the conflicts, run the checks CI runs and push. Do not open a new pull request or branch.")
+             and "Change for" not in text and "new pull request comment that starts `Closing summary:`" in order, text[:160])
     run.step("session conflicts: a pull request GitHub reports unknown is re-polled in the same pass and steered when the second read says it conflicts",
              live[45]["action"] == "steered" and reads_of(45, gh_lines()[before_gh:]) == 2 and run.sleeps[sleeps:] == [5.0, 5.0], json.dumps(live[45]))
     run.step("session conflicts: a failed delivery is reported for the owner, once recorded so it is not tried again, and is the only one that failed",

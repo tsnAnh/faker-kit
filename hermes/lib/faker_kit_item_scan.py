@@ -5,12 +5,15 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from faker_kit_card_watch import session_of
-from faker_kit_cloud import SESSION_ID, CloudError, SessionArchived
+from faker_kit_cloud import SESSION_ID, CloudError, SessionArchived, SessionFenced
 from faker_kit_gh import Gh, Refused
 from faker_kit_items import (
     CHANGES_REQUESTED,
     CLASS_WORDS,
     COMMENT_OPEN,
+    SOURCE_REVIEW,
+    SOURCE_SUMMARY,
+    THREAD_UNRESOLVED,
     Item,
     is_item,
     item_key,
@@ -28,9 +31,9 @@ from faker_kit_reviews import read_items
 KIT_OWNED = True
 
 GONE = "the pull request is no longer open"
-ADDRESSED = {CHANGES_REQUESTED: "the reviewer approved again, the review was dismissed, or it is no longer the reviewer's latest",
-             COMMENT_OPEN: "the author replied or a later commit changed its line"}
-RESOLVED = "the thread is resolved or gone"
+CLOSE_REASONS = {CHANGES_REQUESTED: "the reviewer approved again, the review was dismissed, or it is no longer the reviewer's latest",
+                 COMMENT_OPEN: "the author replied or a later commit changed its line",
+                 THREAD_UNRESOLVED: "the thread is resolved or gone"}
 
 
 @dataclass(frozen=True)
@@ -72,8 +75,16 @@ def ours(scan: Scan, pull: dict, units: dict[str, Card]) -> tuple[str | None, st
 
 
 def close_reason(card: Card) -> str:
-    cls = card.header.fields.get("Item", "") if card.header else ""
-    return ADDRESSED.get(cls, RESOLVED)
+    assert card.header is not None
+    return CLOSE_REASONS[card.header.fields["Item"]]
+
+
+def source_of(card: Card) -> str:
+    return card.header.fields.get("Source", "") if card.header else ""
+
+
+def pr_of(card: Card) -> int:
+    return int(card.header.fields.get("PRs", "0") or 0) if card.header else 0
 
 
 def close_card(scan: Scan, card: Card, reason: str) -> None:
@@ -93,13 +104,16 @@ def send(scan: Scan, card: Card, item: Item, unit: str, session: str, row: dict)
         scan.steer(session, steer_message(item, unit))
     except SessionArchived:
         return {**row, "action": "steer-failed", "line": f"{label_of(item, card.id)}: session {session} is archived and takes no follow-up, so the item waits on {scan.bot} as a ready card"}
+    except SessionFenced as err:
+        scan.kanban.edit_body(fresh.id, fresh.header)
+        return {**row, "action": "steer-failed", "line": f"{label_of(item, card.id)}: {err}"}
     except CloudError:
         scan.kanban.edit_body(fresh.id, fresh.header)
         return {**row, "action": "steer-failed", "line": f"{label_of(item, card.id)}: the follow-up to session {session} was not delivered; the next tick tries again"}
     return {**row, "action": "steered", "session": session}
 
 
-def scan_pull(scan: Scan, pull: dict, unit: str, cards: dict[str, Card], held: list[Card], units: dict[str, Card], dry_run: bool) -> list[dict]:
+def scan_pull(scan: Scan, pull: dict, unit: str, cards: dict[str, Card], reviews: list[Card], units: dict[str, Card], dry_run: bool) -> list[dict]:
     number, rows = int(pull["number"]), []
     try:
         found = read_items(number, str((pull.get("user") or {}).get("login") or ""), scan.gh.reviews(number), scan.gh.review_comments(number), scan.gh.review_threads(number), scan.now())
@@ -108,7 +122,7 @@ def scan_pull(scan: Scan, pull: dict, unit: str, cards: dict[str, Card], held: l
     wanted = {item_key(scan.project, i.source, i.pr, i.ident): i for i in found}
     unit_card = units[f"faker-kit:{scan.project}:{unit}"]
     session = unit_session(unit_card.header)
-    mine = [c for c in held if c.header and c.header.fields.get("PRs") == str(number)]
+    mine = [c for c in reviews if pr_of(c) == number]
     for old in mine:
         if open_item(old) and old.key not in wanted:
             row = {"pr": number, "unit": unit, "card": old.id, "class": old.header.fields.get("Item") if old.header else None}
@@ -150,10 +164,23 @@ def scan_pull(scan: Scan, pull: dict, unit: str, cards: dict[str, Card], held: l
     return rows
 
 
+def merged_pulls(scan: Scan, numbers: set[int]) -> tuple[set[int], list[dict]]:
+    merged: set[int] = set()
+    unreadable: list[dict] = []
+    for number in sorted(numbers):
+        try:
+            if scan.gh.pull(number).get("merged_at"):
+                merged.add(number)
+        except Refused as err:
+            unreadable.append({"pr": number, "action": "unreadable", "reason": str(err)[:160]})
+    return merged, unreadable
+
+
 def run_scan(scan: Scan, dry_run: bool, only_pr: int | None = None) -> dict:
     cards = {c.key: c for c in scan.kanban.cards(True) if c.key}
     units = {k: c for k, c in cards.items() if c.header and c.header.fields.get("Kind") == "unit" and not c.archived}
     held = [c for c in cards.values() if is_item(c, scan.project)]
+    reviews = [c for c in held if source_of(c) == SOURCE_REVIEW]
     pulls = scan.gh.open_pulls()
     rows: list[dict] = []
     skipped: list[dict] = []
@@ -167,16 +194,21 @@ def run_scan(scan: Scan, dry_run: bool, only_pr: int | None = None) -> dict:
         if unit is None:
             skipped.append({"pr": number, "reason": why})
             continue
-        rows += scan_pull(scan, pull, unit, cards, held, units, dry_run)
+        rows += scan_pull(scan, pull, unit, cards, reviews, units, dry_run)
     listed = {int(p["number"]) for p in pulls}
-    for card in held:
-        number = int(card.header.fields.get("PRs", "0") or 0) if card.header else 0
-        if open_item(card) and number not in listed and (only_pr is None or number == only_pr):
-            rows.append({"pr": number, "card": card.id, "action": "would close" if dry_run else "closed", "reason": GONE})
-            if not dry_run:
-                with scan.locked():
-                    scan.kanban.require_external()
-                    close_card(scan, card, GONE)
+    unlisted = [c for c in held if open_item(c) and pr_of(c) and pr_of(c) not in listed and (only_pr is None or pr_of(c) == only_pr)]
+    merged, unreadable = merged_pulls(scan, {pr_of(c) for c in unlisted if source_of(c) == SOURCE_SUMMARY})
+    rows += unreadable
+    unread = {r["pr"] for r in unreadable}
+    for card in unlisted:
+        number = pr_of(card)
+        if source_of(card) == SOURCE_SUMMARY and (number in merged or number in unread):
+            continue
+        rows.append({"pr": number, "card": card.id, "action": "would close" if dry_run else "closed", "reason": GONE})
+        if not dry_run:
+            with scan.locked():
+                scan.kanban.require_external()
+                close_card(scan, card, GONE)
     lines = [{"key": f"new:{r['key']}", "line": f"{label_of_row(r)}: new, steered session {r['session']}"} for r in rows if r.get("action") == "steered" and r.get("created")]
     lines += [{"key": f"{r['action']}:{r['key']}", "line": str(r["line"])} for r in rows if r.get("action") in ("no-session", "steer-failed")]
     return {"dry_run": dry_run, "items": rows, "skipped": skipped, "lines": lines}

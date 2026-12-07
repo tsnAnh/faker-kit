@@ -14,7 +14,7 @@ GOAL = "Add a keyboard shortcut for the search box and cover it in the shop test
 DECISIONS = "shortcut is slash; no settings page"
 SESSION = "https://claude.ai/code/session_01E2Eabc"
 T3_PROJECT = "proj-shop"
-SCALE = {"FAKER_KIT_GH_RETRY_SCALE": "0.001"}
+SCALE = {"FAKER_KIT_GH_RETRY_SCALE": "0.05"}
 UNITS = 20
 
 

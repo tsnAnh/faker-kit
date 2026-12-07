@@ -215,13 +215,25 @@ def machine_bots(bots_file: Path) -> dict[str, dict]:
     return (yaml.safe_load(bots_file.read_text()) or {}).get("bots", {})
 
 
+def canary_bot(machine_file: Path) -> str | None:
+    try:
+        canary = (yaml.safe_load(machine_file.read_text()) or {}).get("canary")
+    except (OSError, yaml.YAMLError, AttributeError):
+        return None
+    return canary.get("bot") if isinstance(canary, dict) else None
+
+
 def collect(hermes_home: Path, since: float, until: float, host: str = "") -> dict:
     kit = hermes_home / "faker-kit"
     bots = machine_bots(kit / "bots.yaml")
+    hidden = canary_bot(kit / "machine.yaml")
+    hidden_project = (bots.get(hidden) or {}).get("project") if hidden else None
+    bots = {name: bot for name, bot in bots.items() if name != hidden}
     chiefs = [name for name, bot in bots.items() if bot.get("role") == CHIEF_ROLE]
     out: dict = {"schema": SCHEMA, "host": host, "generated_at": time.time(), "window": {"since": since, "until": until}, "chief": None, "bots": {}}
     if chiefs:
         out["chief"] = {"profile": chiefs[0], **chief_section(hermes_home / "profiles" / chiefs[0] / "state.db", since, until, kit / "loop" / f"{chiefs[0]}.json")}
+        out["chief"]["parts"] = [part for part in out["chief"]["parts"] if hidden_project is None or part.get("project") != hidden_project]
     for name, bot in sorted(bots.items()):
         if bot.get("role") == PROJECT_ROLE and (hermes_home / "profiles" / name / "state.db").exists():
             out["bots"][name] = {"repo": bot.get("repo"), "project": bot.get("project"), **bot_section(hermes_home / "profiles" / name / "state.db", since, until)}

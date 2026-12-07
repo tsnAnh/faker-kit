@@ -19,18 +19,18 @@ from gate_scenario import QUIET, wakes
 
 BABYSIT = "faker-kit-babysit"
 LOOP = "faker-kit-loop"
-HEARTBEAT = 6 * 60 * 60
+HEARTBEAT = 24 * 60 * 60
 MARGIN = 120
 NOT_RECORDED = "no earlier tick of this gate is recorded"
 CHANGED = "the status changed"
 NOTICE_REASON = "a faker-kit notice printed"
-HEARTBEAT_REASON = "six hours passed since this gate last woke the agent while a pull request is open"
+HEARTBEAT_REASON = "a day passed since this gate last woke the agent while a pull request is open"
 LAST_GONE = "the last open pull request merged or closed"
 STUCK_REASON = "a unit session shows no push or status past its expected time, or finished"
 RUN_FAILED = "the job's previous run after the last wake did not finish ok"
 SHAPE = "faker-kit loop --all printed an unexpected report shape"
 NO_PRS_PART = {"id": 1, "project": "shop", "state": "waiting", "waits_on": None}
-LOOP_REASON = "a waiting part is due, a part has news for the owner, or something waits on the owner"
+LOOP_REASON = "a waiting part is due, a part has news for the owner, something waits on the owner, or a pull request of the owner's work has a turn to tell"
 ISSUES_REASON = "faker-kit issues lists 1 issue(s) to handle"
 NO_PULLS = "no open pull requests"
 NOTICE_PREFIX = "faker-kit notice:"
@@ -53,6 +53,42 @@ LAND_QUIET = {"dry_run": False, "merged": [], "lines": [], "open": [], "landed":
 SUMMARIES_QUIET = {"dry_run": False, "units": [], "lines": []}
 RECONCILE_QUIET = {"mode": "apply", "read": 0, "entries": {"merged": [], "closed": [], "unchanged": [], "published": [], "unreadable": [], "refused": [],
                                                            "completion_pending": [], "stale_blocked": []}}
+
+
+FAKE_WRAPPER = """#!{python}
+import json
+import sys
+from pathlib import Path
+
+folder = Path({folder!r})
+
+
+def serve(argv):
+    with (folder / "calls.log").open("a") as log:
+        log.write(" ".join(argv) + "\\n")
+    first, second = argv[0], argv[1] if len(argv) > 1 else ""
+    both = folder / f"{{first}}-{{second}}.out"
+    if both.is_file():
+        return both.read_text(), "", 0
+    out, err, code = (folder / f"{{first}}.{{kind}}" for kind in ("out", "err", "code"))
+    return out.read_text() if out.is_file() else "", err.read_text() if err.is_file() else "", int(code.read_text()) if code.is_file() else 0
+
+
+if sys.argv[1:] == ["batch"]:
+    with (folder / "processes.log").open("a") as log:
+        log.write("batch\\n")
+    for step in json.loads(sys.stdin.read()):
+        out, err, code = serve(step["argv"])
+        print(json.dumps({{"argv": step["argv"], "code": code, "stdout": out, "stderr": err}}), flush=True)
+        if code and step["required"]:
+            break
+else:
+    out, err, code = serve(sys.argv[1:])
+    sys.stdout.write(out)
+    sys.stderr.write(err)
+    sys.exit(code)
+"""
+STORED_ENDINGS = (("finished;", "delivery_queued"), ("ran, but", "delivery_failed"))
 
 
 class Run(Protocol):
@@ -102,13 +138,20 @@ class Gates:
         self.scripts = {BABYSIT: self.profile / "scripts" / "faker-kit-babysit-gate.py", LOOP: self.chief_profile / "scripts" / "faker-kit-loop-gate.py"}
         self.states = {BABYSIT: self.gates / bot / f"{BABYSIT}.json"}
         self.jobs_file = self.profile / "jobs.json"
+        self.store = self.profile / "cron" / "jobs.json"
         self.hermes_bins = [Path(folder) / "hermes" for folder in env["PATH"].split(":") if (Path(folder) / "hermes").is_file()]
         self.fake = work / "wake-fake"
         self.fake.mkdir()
+        self.real_wrapper = self.fake / "real-faker-kit"
+        shutil.copy2(self.wrapper, self.real_wrapper)
 
     def tick(self, job: str, home: Path | None = None) -> subprocess.CompletedProcess[str]:
         env = {"PATH": "/usr/bin:/bin", "HERMES_HOME": str(home or self.scripts[job].parent.parent)}
         return subprocess.run([sys.executable, str(self.scripts[job])], env=env, cwd=self.hermes, capture_output=True, text=True, timeout=120, check=False)
+
+    def mark_told(self, *keys: str) -> subprocess.CompletedProcess[str]:
+        argv = [str(self.real_wrapper), "loop", "told", *(part for key in keys for part in ("--key", key))]
+        return subprocess.run(argv, env={**self.env, "HERMES_HOME": str(self.chief_profile)}, capture_output=True, text=True, timeout=120, check=False)
 
     def snapshot(self, job: str) -> tuple[bytes, int] | None:
         path = self.states[job]
@@ -122,12 +165,22 @@ class Gates:
 
     def set_last_run(self, outcome: str | None, at: float | None = None) -> None:
         jobs = json.loads(self.jobs_file.read_text())
+        moment = iso(at if at is not None else time.time())
         for job in jobs:
             if job["name"] == BABYSIT:
                 job.pop("last_run", None)
                 if outcome is not None:
-                    job["last_run"] = f"{iso(at if at is not None else time.time())}  {outcome}"
+                    job["last_run"] = f"{moment}  {outcome}"
         self.jobs_file.write_text(json.dumps(jobs, sort_keys=True))
+        self.write_store(outcome, moment)
+
+    def write_store(self, outcome: str | None, moment: str, name: str = BABYSIT) -> None:
+        status, _, error = (outcome or "").partition(": ")
+        status = next((stored for ending, stored in STORED_ENDINGS if (outcome or "").startswith(ending)), status)
+        record = {"id": "job-0", "name": name, "enabled": True, **({"last_run_at": moment, "last_status": status, "last_error": error or None} if outcome is not None else {})}
+        self.store.parent.mkdir(parents=True, exist_ok=True)
+        self.store.write_text(json.dumps({"jobs": [{"id": "job-9", "name": "other-job", "last_status": "error", "last_run_at": moment, "last_error": "not this job"}, record],
+                                          "updated_at": moment}, sort_keys=True))
 
     def hermes_lists(self) -> int:
         log = self.hermes / "hermes-calls.log"
@@ -145,6 +198,16 @@ class Gates:
     def woke(done: subprocess.CompletedProcess[str], reason: str) -> bool:
         first = done.stdout.splitlines()[0] if done.stdout else ""
         return done.returncode == 0 and wakes(done.stdout) and first.startswith("The ") and first.endswith(f" gate woke this tick because {reason}.")
+
+    @staticmethod
+    def pull_lines(done: subprocess.CompletedProcess[str]) -> list[str]:
+        rows = done.stdout.splitlines()
+        return rows[rows.index("faker-kit status:") + 1:]
+
+    @staticmethod
+    def reads(done: subprocess.CompletedProcess[str]) -> list[str]:
+        line = next((row for row in done.stdout.splitlines() if row.startswith("Read first: ")), "")
+        return re.findall(r"references/[a-z0-9-]+\.md", line)
 
     @staticmethod
     def silent(done: subprocess.CompletedProcess[str]) -> bool:
@@ -179,14 +242,16 @@ class Gates:
         log = self.fake / "calls.log"
         return log.read_text().splitlines() if log.is_file() else []
 
+    def processes(self) -> list[str]:
+        log = self.fake / "processes.log"
+        return log.read_text().splitlines() if log.is_file() else []
+
     @contextmanager
     def fake_wrapper(self) -> Iterator[None]:
         original, mode = self.wrapper.read_bytes(), self.wrapper.stat().st_mode
         (self.fake / "calls.log").unlink(missing_ok=True)
-        self.wrapper.write_text("\n".join([
-            "#!/bin/sh", f"d={self.fake}", 'printf "%s\\n" "$*" >> "$d/calls.log"',
-            '[ -f "$d/$1-$2.out" ] && { cat "$d/$1-$2.out"; exit 0; }', '[ -f "$d/$1.err" ] && cat "$d/$1.err" >&2', '[ -f "$d/$1.out" ] && cat "$d/$1.out"',
-            '[ -f "$d/$1.code" ] && exit "$(cat "$d/$1.code")"', "exit 0", ""]))
+        (self.fake / "processes.log").unlink(missing_ok=True)
+        self.wrapper.write_text(FAKE_WRAPPER.format(python=sys.executable, folder=str(self.fake)))
         self.wrapper.chmod(mode)
         try:
             yield
@@ -203,12 +268,12 @@ class Gates:
         first = self.tick(BABYSIT)
         stored = self.state(BABYSIT) if self.states[BABYSIT].is_file() else {}
         step("the babysit gate runs the installed faker-kit issues and status: with pull requests open its first tick wakes the agent with the real lines and records their fingerprint",
-             self.woke(first, NOT_RECORDED) and first.stdout.splitlines()[1:3] == ["faker-kit issues:", issues_json([])] and first.stdout.splitlines()[4].startswith("#")
+             self.woke(first, NOT_RECORDED) and first.stdout.splitlines()[1:3] == ["faker-kit issues:", issues_json([])] and self.pull_lines(first)[0].startswith("#")
              and " | updated 20" in first.stdout and " | head " in first.stdout and bool(FINGERPRINT.match(str(stored.get("fingerprint")))), self.say(first))
         lists = self.hermes_lists()
         again = self.tick(BABYSIT)
-        step("the real status prints the same lines on the next tick, so the gate skips it after reading the job's last run once from hermes cron list",
-             self.silent(again) and self.hermes_lists() == lists + 1, self.say(again))
+        step("the real status prints the same lines on the next tick, so the gate skips it after reading the job's last run from the job store, with no hermes process for it",
+             self.silent(again) and self.hermes_lists() == lists, self.say(again))
         shown = next(pull for pull in now()["pulls"] if pull["state"] == "open")
 
         def mark(**fields: object) -> Callable[[dict], object]:
@@ -216,7 +281,7 @@ class Gates:
 
         update(mark(updated_at="2026-11-10T09:30:00Z"))
         commented = self.tick(BABYSIT)
-        healthy = not first.stdout.splitlines()[4].split(" | ")[-1].startswith("blocked:")
+        healthy = not self.pull_lines(first)[0].split(" | ")[-1].startswith("blocked:")
         step("a comment or review on an open pull request moves only its updated time in the real status: a healthy line stays quiet, a blocked one wakes the gate with the new time",
              self.silent(commented) if healthy else self.woke(commented, CHANGED) and "updated 2026-11-10T09:30:00Z" in commented.stdout, self.say(commented))
         update(mark(mergeable=False))
@@ -241,7 +306,7 @@ class Gates:
         self.set_woke_at(BABYSIT, time.time() - HEARTBEAT - 3600)
         kept = self.snapshot(BABYSIT)
         late = self.tick(BABYSIT)
-        step("seven hours later with still no pull request open the real gate stays quiet: no heartbeat, and nothing is written", self.silent(late) and self.snapshot(BABYSIT) == kept, self.say(late))
+        step("a day later with still no pull request open the real gate stays quiet: no heartbeat, and nothing is written", self.silent(late) and self.snapshot(BABYSIT) == kept, self.say(late))
 
         bug = {"number": 21, "state": "open", "labels": ["faker:fix"], "title": "t", "body": "b"}
         label = {"id": 301, "event": "labeled", "label": {"name": "faker:fix"}, "actor": {"login": "alice"}}
@@ -298,12 +363,12 @@ class Gates:
         first = self.tick(BABYSIT)
         stored = self.state(BABYSIT) if self.states[BABYSIT].is_file() else {}
         folder = self.states[BABYSIT].parent
-        step("the babysit gate's first tick with a pull request open wakes the agent with the issues JSON and the status lines as its Script Output, after one faker-kit issues and one status",
+        step("the babysit gate's first tick with a pull request open wakes the agent with the issues JSON and the status lines as its Script Output, from one faker-kit process",
              self.woke(first, NOT_RECORDED) and first.stdout.splitlines()[1:6] == ["faker-kit issues:", issues_json([]), "faker-kit status:", *STATUS]
              and first.stdout.splitlines()[6].startswith("Closing summaries to read: unit csv (#1, head aaaaaaa, ready)") and len(first.stdout.splitlines()) == 7
              and self.calls() == ["issues", "merge --pending", "item summaries", "loop reconcile", "loop ready", "session conflicts", "session ci", "item scan",
                                   "loop land", "pickup status --no-job", "status", "news",
-                                  "loop check"], self.say(first))
+                                  "loop check"] and self.processes() == ["batch"], self.say(first))
         step("it stores the status fingerprint and the wake time as an owner-only file, with no temp file left beside it",
              set(stored) == {"fingerprint", "woke_at", "retries", "pulls", "asked", "units", "stuck"} and stored["asked"] == [f"csv|{'a' * 40}|ready"]
              and stored["retries"] == 0 and stored["stuck"] == []
@@ -313,10 +378,10 @@ class Gates:
              and stat.S_IMODE(folder.stat().st_mode) == 0o700 and [p.name for p in folder.iterdir()] == [self.states[BABYSIT].name], json.dumps(stored))
 
         kept = self.snapshot(BABYSIT)
-        lists = self.hermes_lists()
+        lists, started = self.hermes_lists(), len(self.processes())
         unchanged = self.tick(BABYSIT)
-        step("an unchanged status prints the skip gate as its last line, exits 0, and writes nothing, after reading the job's last run once",
-             self.silent(unchanged) and self.snapshot(BABYSIT) == kept and self.hermes_lists() == lists + 1, self.say(unchanged))
+        step("an unchanged status prints the skip gate as its last line, exits 0, and writes nothing, after reading the last run from the job store, in one faker-kit process",
+             self.silent(unchanged) and self.snapshot(BABYSIT) == kept and self.hermes_lists() == lists and len(self.processes()) == started + 1, self.say(unchanged))
         self.serve("\n\n" + "\n".join(f"  {line}   " for line in STATUS) + "\n\n")
         spaced = self.tick(BABYSIT)
         step("a status that differs only in blank lines and surrounding spaces is the same signal and stays quiet", self.silent(spaced) and self.snapshot(BABYSIT) == kept, self.say(spaced))
@@ -345,10 +410,10 @@ class Gates:
         self.set_woke_at(BABYSIT, time.time() - HEARTBEAT + MARGIN)
         before = self.snapshot(BABYSIT)
         inside = self.tick(BABYSIT)
-        step("a status unchanged for just under six hours since the last wake stays quiet and writes nothing", self.silent(inside) and self.snapshot(BABYSIT) == before, self.say(inside))
+        step("a status unchanged for just under a day since the last wake stays quiet and writes nothing", self.silent(inside) and self.snapshot(BABYSIT) == before, self.say(inside))
         self.set_woke_at(BABYSIT, time.time() - HEARTBEAT - MARGIN)
         elapsed = self.tick(BABYSIT)
-        step("an unchanged status with a pull request open wakes the agent once six hours have passed since the last wake, and stores the new wake time",
+        step("an unchanged status with a pull request open wakes the agent once a day has passed since the last wake, and stores the new wake time",
              self.woke(elapsed, HEARTBEAT_REASON) and abs(self.state(BABYSIT)["woke_at"] - time.time()) < MARGIN, self.say(elapsed))
         self.set_woke_at(BABYSIT, time.time() + HEARTBEAT)
         skewed = self.tick(BABYSIT)
@@ -357,6 +422,7 @@ class Gates:
         self.quiet_without_pulls()
         self.unlabeled_pulls()
         self.ticking_blocker()
+        self.running_checks()
         self.failed_runs(changed)
         self.damaged_state()
         self.failing_commands()
@@ -429,6 +495,39 @@ class Gates:
              self.woke(different, CHANGED), self.say(different))
         self.reset()
 
+    def running_checks(self) -> None:
+        step = self.run.step
+        self.reset()
+        self.set_last_run(None)
+
+        def line(head: str, gate: str, mergeable: str = "mergeable", updated: str = "06") -> str:
+            return f"#8 | by erin | ready | labeled | {mergeable} | updated 2026-11-10T{updated}:00:00Z | head {head * 40} | {gate}"
+
+        def checks(failed: int, pending: int) -> str:
+            return f"blocked: checks have not all passed ({failed} failed, {pending} pending)"
+
+        self.serve([line("a", checks(0, 23))])
+        opened = self.tick(BABYSIT)
+        quiet = []
+        for seen in (line("a", checks(0, 9)), line("a", checks(1, 4), updated="07"), line("b", checks(0, 23), "mergeable unknown", "08")):
+            self.serve([seen])
+            quiet.append(self.tick(BABYSIT))
+        step("while checks run, their counts, a new head, and the updated time wake nobody after the pull request's first wake",
+             self.woke(opened, NOT_RECORDED) and all(self.silent(done) for done in quiet), self.say(quiet[-1]))
+        self.serve([line("b", checks(1, 0))])
+        red = self.tick(BABYSIT)
+        self.serve([line("c", checks(0, 23))])
+        pushed = self.tick(BABYSIT)
+        self.serve([line("c", "ready to merge")])
+        green = self.tick(BABYSIT)
+        step("finished checks wake the agent once, red or green", self.woke(red, CHANGED) and self.silent(pushed) and self.woke(green, CHANGED), self.say(green))
+        self.serve([line("c", "ready to merge", "mergeable unknown")])
+        unknown = self.tick(BABYSIT)
+        self.serve([line("c", "ready to merge", "conflicts")])
+        conflicts = self.tick(BABYSIT)
+        step("GitHub still computing whether a pull request merges wakes nobody, and a conflict does", self.silent(unknown) and self.woke(conflicts, CHANGED), self.say(conflicts))
+        self.reset()
+
     def unlabeled_pulls(self) -> None:
         step = self.run.step
         self.reset()
@@ -436,10 +535,10 @@ class Gates:
         opening = self.tick(BABYSIT)
         step("with only an unlabeled pull request open the gate stays quiet and records the status as no open pull requests",
              self.silent(opening) and self.state(BABYSIT)["fingerprint"] == fingerprint_of([NO_PULLS]), self.say(opening))
-        self.set_woke_at(BABYSIT, time.time() - 7 * 60 * 60)
+        self.set_woke_at(BABYSIT, time.time() - HEARTBEAT - 3600)
         kept = self.snapshot(BABYSIT)
         late = self.tick(BABYSIT)
-        step("seven hours later with only an unlabeled pull request open the gate still stays quiet: no heartbeat, nothing written",
+        step("a day later with only an unlabeled pull request open the gate still stays quiet: no heartbeat, nothing written",
              self.silent(late) and self.snapshot(BABYSIT) == kept, self.say(late))
         self.serve([STRANGER, STATUS[0]])
         appeared = self.tick(BABYSIT)
@@ -555,6 +654,14 @@ class Gates:
              wakes(second.stdout) and len(fresh) == 1 and "C or D" in fresh[0], self.say(second))
         self.program("loop-reconcile", json.dumps(RECONCILE_QUIET))
         self.reset()
+        said = {"unit": "csv-export", "card": "t_77", "key": "said:csv-export:0123456789abcdef:1796001000",
+                "line": "faker-kit session: unit csv-export (card t_77) ended its turn. This is its full closing message.\n<untrusted source=\"session\">\nDone: one.\nSkipped: two.\n</untrusted>"}
+        self.program("loop-reconcile", json.dumps({**RECONCILE_QUIET, "said": [said]}))
+        spoken, silent_again = self.tick(BABYSIT), self.tick(BABYSIT)
+        step("a session's whole closing message wakes the bot once, printed in full one time, with the session page to read",
+             spoken.stdout.count("Done: one.\nSkipped: two.") == 1 and "ended its turn" in spoken.stdout.splitlines()[0]
+             and "references/session-health.md" in spoken.stdout and self.silent(silent_again),
+             self.say(spoken))
 
     def ready_gate(self) -> None:
         step = self.run.step
@@ -616,6 +723,9 @@ class Gates:
         again = self.tick(BABYSIT)
         step("land gate: an owner line from loop land wakes the agent with exactly that line, once for the pull request and head, and the next tick is quiet",
              wakes(loud.stdout) and loud.stdout.splitlines().count(line) == 1 and self.silent(again), self.say(loud))
+        step("land gate: the wake names the skill reference to read first, right after the issues listing",
+             self.reads(loud) == ["references/merge.md"]
+             and loud.stdout.splitlines()[3].startswith("Read first:"), self.say(loud))
         self.program("loop-land", json.dumps({**LAND_QUIET, "open": [f"5:{'f' * 40}"], "lines": [{"key": f"5:{'f' * 40}:owner", "line": line.replace("#5", "#5 again")}]}))
         newer = self.tick(BABYSIT)
         step("land gate: a new head of the same pull request is a new line and wakes the agent again", wakes(newer.stdout) and "#5 again" in newer.stdout, self.say(newer))
@@ -652,6 +762,9 @@ class Gates:
         step("pickup gate: with pickup on, one line per free-slot candidate wakes the agent once, naming the unit and the card; the same candidates on the next tick are quiet (no cost loop)",
              wakes(loud.stdout) and lines == ["Ready card to pick up: fix-search (card t_41)", "Ready card to pick up: add-shortcut (card t_42)"]
              and self.woke(loud, "faker-kit pickup: 2 ready unit card(s) to pick up") and self.silent(again), self.say(loud))
+        step("pickup gate: the wake names the skill reference to read first, right after the issues listing",
+             self.reads(loud) == ["references/launch-a-unit.md"]
+             and loud.stdout.splitlines()[3].startswith("Read first:"), self.say(loud))
         report([{"unit": "fix-search", "card": "t_41"}, {"unit": "later-card", "card": "t_43"}])
         added = self.tick(BABYSIT)
         picked = [r for r in added.stdout.splitlines() if r.startswith("Ready card to pick up:")]
@@ -696,6 +809,14 @@ class Gates:
         again = self.tick(BABYSIT)
         step("conflict gate: a pull request still conflicting after its follow-up wakes the agent with one line, printed once per head",
              self.woke(loud, f"faker-kit session conflicts: {row['line']}") and lines == [f"faker-kit session conflicts: {row['line']}"] and self.silent(again), self.say(loud))
+        thread_row = {**row, "decision": "steer", "action": "steer-t3", "line": "PR #7 conflicts with its base and unit csv runs in T3 Code: send this once"}
+        self.program("session-conflicts", json.dumps({"dry_run": False, "open": [f"7:{head}"], "conflicts": [thread_row]}))
+        threaded, threaded_again = self.tick(BABYSIT), self.tick(BABYSIT)
+        step("conflict gate: a T3 unit's follow-up is printed once, also when the same head was already told for another reason",
+             "unit csv runs in T3 Code: send this once" in threaded.stdout and self.silent(threaded_again), self.say(threaded))
+        step("conflict gate: the wake names the skill reference to read first, right after the issues listing",
+             self.reads(loud) == ["references/pr-problems.md"]
+             and loud.stdout.splitlines()[3].startswith("Read first:"), self.say(loud))
         self.program("session-conflicts", json.dumps({"dry_run": False, "open": [f"8:{'f' * 40}"], "conflicts": [steered]}))
         self.tick(BABYSIT)
         self.program("session-conflicts", json.dumps({"dry_run": False, "open": [f"7:{head}"], "conflicts": [row]}))
@@ -737,6 +858,7 @@ class Gates:
         step("red CI gate: an owner line, a T3 steer and a replace instruction wake the agent once each per head with the gate's own line, and the next tick prints nothing",
              self.woke(loud, f"faker-kit session ci: {owner_row['line']}") and lines == [f"faker-kit session ci: {row['line']}" for row in (owner_row, t3_row, replace_row)]
              and self.silent(again), self.say(loud))
+        step("red CI gate: the wake names the pull request problems reference to read first", self.reads(loud) == ["references/pr-problems.md"], self.say(loud))
         self.program("session-ci", "", 1, "boom")
         broken = self.tick(BABYSIT)
         step("red CI gate: an action that cannot run prints one line and the rest of the tick still ran",
@@ -756,7 +878,39 @@ class Gates:
         step("red CI gate: a red pull request with no unit wakes the agent once per head with the gate's own fix line, the same head on the next tick prints nothing, and a new red head wakes again",
              self.woke(fixing, f"faker-kit session ci: {fix_row(fix_head)['line']}") and self.silent(fixing_again) and self.woke(moved, f"faker-kit session ci: {fix_row(next_head)['line']}")
              and self.silent(moved_again), self.say(fixing) + self.say(moved))
+        told = self.states[BABYSIT].parent / f"{BABYSIT}-ci.json"
+        told.write_text(json.dumps([key.split("|")[0] + "|2026-01-01" for key in json.loads(told.read_text())]))
+        next_day = self.tick(BABYSIT)
+        next_day_again = self.tick(BABYSIT)
+        step("red CI gate: a session the agent was asked to launch and did not is asked for again the next day, once",
+             self.woke(next_day, f"faker-kit session ci: {fix_row(next_head)['line']}") and self.silent(next_day_again), self.say(next_day))
+
+        def main_row(cause: str, head: str, check: str = "build") -> dict:
+            return {"pr": 0, "head": head, "decision": "launch-main-fix", "action": "launch-main-fix", "failing": [check], "cause": cause, "unit": f"fix-main-{check}-{head[:7]}",
+                    "line": f"acme/shop main is red at {head[:7]}: {check} failed (https://github.com/acme/shop/actions/runs/1/job/2), so every pull request stays red until main is green"}
+
+        def main_tick(rows: list[dict], open_keys: list[str]) -> subprocess.CompletedProcess[str]:
+            self.program("session-ci", json.dumps({"dry_run": False, "open": open_keys, "ci": rows}))
+            return self.tick(BABYSIT)
+
+        build, lint = main_row("aaaaaaaaaaaa", "1" * 40), main_row("bbbbbbbbbbbb", "3" * 40, "lint")
+        wake = main_tick([build], ["main:aaaaaaaaaaaa"])
+        second = main_tick([build], ["main:aaaaaaaaaaaa"])
+        step("main red gate: a red default branch head wakes the agent once with the row's line and the pull request problems reference, and the next delivery prints nothing",
+             self.woke(wake, f"faker-kit session ci: {build['line']}") and self.reads(wake) == ["references/pr-problems.md"] and self.silent(second), self.say(wake))
+        later = main_tick([main_row("aaaaaaaaaaaa", "2" * 40)], ["main:aaaaaaaaaaaa"])
+        kept = json.loads((self.states[BABYSIT].parent / f"{BABYSIT}-ci.json").read_text())
+        step("main red gate: a later head with the same failing checks is not told again, and the told key names the cause with no head and no day",
+             self.silent(later) and kept == ["main:aaaaaaaaaaaa:launch-main-fix"], self.say(later) + json.dumps(kept))
+        other = main_tick([lint], ["main:bbbbbbbbbbbb"])
+        step("main red gate: a different failing set is told once",
+             self.woke(other, f"faker-kit session ci: {lint['line']}") and self.silent(main_tick([lint], ["main:bbbbbbbbbbbb"])), self.say(other))
+        green = main_tick([], [])
+        red_again = main_tick([main_row("aaaaaaaaaaaa", "4" * 40)], ["main:aaaaaaaaaaaa"])
+        step("main red gate: a default branch that went green and then red again is told again, with the same failing set",
+             self.silent(green) and self.woke(red_again, f"faker-kit session ci: {main_row('aaaaaaaaaaaa', '4' * 40)['line']}"), self.say(red_again))
         self.program("session-ci", json.dumps(CI_QUIET))
+        self.tick(BABYSIT)
         line = {"key": "new:faker-kit:shop:item-review-7-cr-1", "line": "PR #7 changes requested from alice (person), card t_6: new, steered session https://claude.ai/code/session_01E2Eabc"}
         self.program("item-scan", json.dumps({**ITEMS_QUIET, "lines": [line]}))
         loud = self.tick(BABYSIT)
@@ -839,7 +993,7 @@ class Gates:
         self.program("loop-reconcile", held_back)
         alone = self.tick(BABYSIT)
         kept_alone = self.state_of("pending")
-        self.serve([*STATUS[:1], STATUS[1].replace("conflicts", "mergeable")])
+        self.serve([*STATUS[:1], STATUS[1].replace("0 failed, 1 pending", "1 failed, 0 pending")])
         self.program("loop-reconcile", held_back)
         loud = self.tick(BABYSIT)
         notices = [row for row in loud.stdout.splitlines() if row.startswith("Notice, not a blocker:")]
@@ -869,10 +1023,10 @@ class Gates:
         step("with no pull request open, no issue, and no notice the first tick is quiet, with no first-run wake, and records the empty status so the next pull request counts as a change",
              self.silent(opening) and self.state(BABYSIT)["fingerprint"] == fingerprint_of([NO_PULLS]) and self.calls()[-3:] == ["status", "news", "loop check"]
              and self.hermes_lists() == lists, self.say(opening))
-        self.set_woke_at(BABYSIT, time.time() - 7 * 60 * 60)
+        self.set_woke_at(BABYSIT, time.time() - HEARTBEAT - 3600)
         kept = self.snapshot(BABYSIT)
         late = self.tick(BABYSIT)
-        step("seven hours later with still no pull request open the gate stays quiet and writes nothing: no heartbeat", self.silent(late) and self.snapshot(BABYSIT) == kept, self.say(late))
+        step("a day later with still no pull request open the gate stays quiet and writes nothing: no heartbeat", self.silent(late) and self.snapshot(BABYSIT) == kept, self.say(late))
         self.serve(STATUS)
         appeared = self.tick(BABYSIT)
         step("a pull request that opens after the quiet stretch wakes the agent as a change",
@@ -888,10 +1042,10 @@ class Gates:
         again = self.tick(BABYSIT)
         step("the very next tick with still no pull request open is quiet, writes nothing, and never reads the job's last run",
              self.silent(again) and self.snapshot(BABYSIT) == kept and self.hermes_lists() == lists, self.say(again))
-        self.set_woke_at(BABYSIT, time.time() - 7 * 60 * 60)
+        self.set_woke_at(BABYSIT, time.time() - HEARTBEAT - 3600)
         kept = self.snapshot(BABYSIT)
         late_again = self.tick(BABYSIT)
-        step("seven hours after the last-pull-request wake with still none open the gate stays quiet and writes nothing",
+        step("a day after the last-pull-request wake with still none open the gate stays quiet and writes nothing",
              self.silent(late_again) and self.snapshot(BABYSIT) == kept, self.say(late_again))
         self.serve([STATUS[0], STATUS[1]])
         self.tick(BABYSIT)
@@ -911,6 +1065,8 @@ class Gates:
         step("a listed issue wakes the agent with it even with no pull request open, and stores the wake time",
              self.woke(listed, ISSUES_REASON) and listed.stdout.splitlines()[2] == issues_json([LABELED])
              and abs(self.state(BABYSIT)["woke_at"] - time.time()) < MARGIN, self.say(listed))
+        step("a listed issue makes the wake name the bug reports reference to read first, a notice wake names none",
+             self.reads(listed) == ["references/bug-reports.md"] and listed.stdout.splitlines()[3].startswith("Read first:"), self.say(listed))
         self.serve([NO_PULLS, NOTICE])
         notice = self.tick(BABYSIT)
         step("a faker-kit notice wakes the agent even with no pull request open", self.woke(notice, NOTICE_REASON) and NOTICE in notice.stdout.splitlines(), self.say(notice))
@@ -940,6 +1096,7 @@ class Gates:
         opening = tick_with([], [NO_PULLS])
         step("a tick with no pull request open and no flagged unit stays quiet and stores an empty stuck list", self.silent(opening) and self.state(BABYSIT)["stuck"] == [], self.say(opening))
         woke = tick_with([finding()], [NO_PULLS])
+        step("a stuck unit's wake names the session health reference to read first", self.reads(woke) == ["references/session-health.md"], self.say(woke))
         step("a unit loop check flags as no_push wakes the agent once with loop check's own line, and the gate records unit, session, class and day",
              self.woke(woke, STUCK_REASON) and woke.stdout.splitlines()[-1] == line_of(finding()) and woke.stdout.count("no_push:") == 1
              and self.state(BABYSIT)["stuck"] == [f"csv-export|{session}|no_push|{day}"] and self.calls()[-1] == "loop check", self.say(woke))
@@ -967,9 +1124,9 @@ class Gates:
         first = tick_with([finding()], STATUS)
         step("with pull requests open the first tick keeps its ordinary reason and the line follows the usual lines once",
              self.woke(first, NOT_RECORDED) and first.stdout.splitlines()[-1] == line_of(finding()) and first.stdout.count("no_push:") == 1, self.say(first))
-        self.set_woke_at(BABYSIT, time.time() - 7 * 60 * 60)
+        self.set_woke_at(BABYSIT, time.time() - HEARTBEAT - 3600)
         beat = tick_with([finding()], STATUS)
-        step("the heartbeat wake six hours later does not repeat the line", self.woke(beat, HEARTBEAT_REASON) and "no_push:" not in beat.stdout
+        step("the heartbeat wake a day later does not repeat the line", self.woke(beat, HEARTBEAT_REASON) and "no_push:" not in beat.stdout
              and self.state(BABYSIT)["stuck"] == [f"csv-export|{session}|no_push|{day}"], self.say(beat))
         later = tick_with([finding(), finding("login-fix", sess="session_01E2Edef")], STATUS)
         step("a second flagged unit on a quiet tick with pull requests open wakes with only its own line",
@@ -1020,12 +1177,24 @@ class Gates:
              self.silent(capped) and self.snapshot(BABYSIT) == kept and self.hermes_lists() == lists, self.say(capped))
         self.reset_after_cap(lines)
 
+        self.reset()
+        self.serve(lines)
+        self.tick(BABYSIT)
+        self.set_woke_at(BABYSIT, time.time() - 600, retries=0)
+        self.set_last_run("error: the model refused the turn", recent)
+        self.lose_store()
+        listed = self.hermes_lists()
+        fallen = self.tick(BABYSIT)
+        step("a job store the gate cannot read sends it to hermes cron list for the last run, and a failed run still wakes the agent",
+             self.woke(fallen, RUN_FAILED) and self.hermes_lists() == listed + 1, self.say(fallen))
+        self.set_last_run(None)
+
         flag = self.hermes / "cron-list-fails"
         unreadable: dict[str, Callable[[], object]] = {
-            "hermes cron list exits non-zero": lambda: flag.write_text("x"),
-            "the job is missing from the list": lambda: self.set_job_name("faker-kit-other"),
+            "the job store and hermes cron list are both unreadable": lambda: (self.lose_store(), flag.write_text("x")),
+            "the job is missing from the store": lambda: self.set_job_name("faker-kit-other"),
             "the last run time is not a time": self.corrupt_last_run,
-            "the hermes executable is missing": lambda: [path.rename(path.with_name("hermes.aside")) for path in self.hermes_bins],
+            "the job store is unreadable and the hermes executable is missing": lambda: (self.lose_store(), [path.rename(path.with_name("hermes.aside")) for path in self.hermes_bins]),
         }
         outcome = {}
         for label, arrange in unreadable.items():
@@ -1041,9 +1210,9 @@ class Gates:
             for path in self.hermes_bins:
                 if path.with_name("hermes.aside").exists():
                     path.with_name("hermes.aside").rename(path)
-            self.set_job_name(BABYSIT)
             self.set_last_run(None)
-        step("when the last run cannot be read (listing fails, job absent, unreadable time, no hermes) the gate stays quiet, writes nothing, and prints nothing on stderr",
+            self.set_job_name(BABYSIT)
+        step("when the last run cannot be read (store and listing both fail, job absent, unreadable time, store and hermes gone) the gate stays quiet and writes and prints nothing",
              all(outcome.values()), json.dumps(outcome))
         self.reset()
 
@@ -1082,6 +1251,12 @@ class Gates:
             if job["name"] in (BABYSIT, "faker-kit-other"):
                 job["name"] = name
         self.jobs_file.write_text(json.dumps(jobs, sort_keys=True))
+        if self.store.is_file():
+            stored = json.loads(self.store.read_text())
+            for job in stored["jobs"]:
+                if job["name"] in (BABYSIT, "faker-kit-other"):
+                    job["name"] = name
+            self.store.write_text(json.dumps(stored, sort_keys=True))
 
     def corrupt_last_run(self) -> None:
         jobs = json.loads(self.jobs_file.read_text())
@@ -1089,6 +1264,10 @@ class Gates:
             if job["name"] == BABYSIT:
                 job["last_run"] = "yesterday-ish  ok"
         self.jobs_file.write_text(json.dumps(jobs, sort_keys=True))
+        self.write_store("ok", "yesterday-ish")
+
+    def lose_store(self) -> None:
+        self.store.write_text("{not json")
 
     def damaged_state(self) -> None:
         step = self.run.step
@@ -1145,6 +1324,7 @@ class Gates:
             "faker-kit issues prints a list": (lambda: self.program("issues", "[]"), "faker-kit issues printed an unexpected report shape"),
             "faker-kit issues prints issues that are not a list": (lambda: self.program("issues", json.dumps({"issues": "none"})), "faker-kit issues printed an unexpected report shape"),
         }
+        stops = {"faker-kit status exits non-zero": "status", "faker-kit issues exits non-zero": "issues"}
         outcome = {}
         for label, (arrange, message) in arranged.items():
             self.reset()
@@ -1157,9 +1337,13 @@ class Gates:
             stale = self.tick(BABYSIT)
             outcome[f"{label}, with the heartbeat due"] = self.failed(stale, message) and self.snapshot(BABYSIT) == kept
             self.reset()
+            seen = len(self.calls())
             fresh = self.tick(BABYSIT)
             outcome[f"{label}, with no state"] = self.failed(fresh, message) and not self.gates.exists()
-        step("when faker-kit status or issues fails or prints an unexpected shape the gate exits non-zero with a short message and nothing on stdout, and writes no state, heartbeat due or not",
+            if label in stops:
+                outcome[f"{label}, so no later step runs"] = self.calls()[seen:][-1:] == [stops[label]]
+        step("when faker-kit status or issues fails or prints an unexpected shape the gate exits non-zero with a short message and nothing on stdout, and writes no state, heartbeat due or not; "
+             "a failed status or issues also stops the steps after it",
              all(outcome.values()), json.dumps(outcome))
         aside = self.wrapper.with_name("faker-kit.aside")
         self.reset()
@@ -1185,7 +1369,7 @@ class Gates:
         (self.fake / "calls.log").unlink(missing_ok=True)
         quiet = serve_loop([])
         step("the loop gate settles the parts with faker-kit loop reconcile, then runs one faker-kit loop --all and stays quiet when the chief holds no part",
-             self.silent(quiet) and self.calls() == ["loop reconcile", "loop --all", "loop ci", "loop asks"], self.say(quiet))
+             self.silent(quiet) and self.calls() == ["loop reconcile", "loop --all", "loop ci", "loop asks", "loop story --told-stdin"], self.say(quiet))
         idle = serve_loop([part(4, "in-progress"), part(5, "handed-out", prs=[9]), part(6, "ready-to-merge", reported="ready-to-merge")])
         step("parts that are only in progress, handed out, or already reported keep it quiet", self.silent(idle), self.say(idle))
         pending = serve_loop([waiting, part(1, "in-progress", prs=[7])])
@@ -1217,17 +1401,54 @@ class Gates:
             outcome[label] = self.failed(self.tick(LOOP), message)
         step("when faker-kit loop --all fails or prints an unexpected shape the loop gate exits non-zero with a short message and nothing on stdout, so the chief runs the pass itself",
              all(outcome.values()), json.dumps(outcome))
-        cause = {"org": "acme", "kind": "billing_blocked", "cause": '"The job was not started because recent account payments have failed"', "repos": ["acme/shop", "acme/crm"]}
+        shop_pull = {"repo": "acme/shop", "number": 23, "title": "fix(ads): G-rated ads only before SDK initializes", "url": "https://github.com/acme/shop/pull/23"}
+        crm_pull = {"repo": "acme/crm", "number": 9, "title": "feat(crm): export contacts", "url": "https://github.com/acme/crm/pull/9"}
+        cause = {"org": "acme", "kind": "billing_blocked", "cause": '"The job was not started because recent account payments have failed"', "repos": ["acme/shop", "acme/crm"],
+                 "pulls": [crm_pull, shop_pull]}
+        other = {**cause, "org": "other", "repos": ["other/a", "other/b"], "pulls": [{**shop_pull, "repo": "other/a", "number": 4, "url": "https://github.com/other/a/pull/4"}]}
+
+        def notice_lines(done: subprocess.CompletedProcess[str]) -> list[str]:
+            return [row for row in done.stdout.splitlines() if row.startswith(NOTICE_PREFIX)]
+
+        def notice_key(line: str) -> str:
+            return line.rpartition("Told key: ")[2]
+
         self.program("loop", loop_json([]))
         self.program("loop-ci", json.dumps({"causes": [cause], "unread": []}))
-        told = self.tick(LOOP)
-        notices = [row for row in told.stdout.splitlines() if row.startswith(NOTICE_PREFIX)]
+        first = self.tick(LOOP)
         again = self.tick(LOOP)
-        self.program("loop-ci", json.dumps({"causes": [cause, {**cause, "org": "other", "repos": ["other/a", "other/b"]}], "unread": []}))
+        shown_lines = notice_lines(first)
+        step("a cause blocking CI on two repositories of one org prints one notice naming both repositories and each waiting pull request with its number and link, never its author-written title",
+             self.woke(first, LOOP_REASON) and len(shown_lines) == 1 and "acme/shop, acme/crm" in shown_lines[0] and "payments have failed" in shown_lines[0]
+             and 'acme/shop#23 https://github.com/acme/shop/pull/23' in shown_lines[0] and "G-rated" not in shown_lines[0]
+             and 'acme/crm#9 https://github.com/acme/crm/pull/9' in shown_lines[0], first.stdout)
+        step("the loop gate does not mark a notice told when it prints it: the next tick prints the same notice again, and no told record exists until the chief marks one",
+             notice_lines(again) == shown_lines and self.woke(again, LOOP_REASON) and not list(self.gates.glob("**/faker-kit-loop-ci-causes.json")), again.stdout)
+        marked = self.mark_told(notice_key(shown_lines[0]))
+        silent = self.tick(LOOP)
+        repeat = self.mark_told(notice_key(shown_lines[0]))
+        step("faker-kit loop told records the notice's key in the loop job's told state: the next tick is quiet, and recording it again is harmless",
+             marked.returncode == 0 and json.loads(marked.stdout)["told"] == [notice_key(shown_lines[0])] and self.silent(silent)
+             and repeat.returncode == 0 and json.loads(repeat.stdout)["told"] == [] and json.loads(repeat.stdout)["already_told"] == [notice_key(shown_lines[0])],
+             marked.stdout + repeat.stdout + repeat.stderr)
+        self.program("loop-ci", json.dumps({"causes": [cause, other], "unread": []}))
         second = self.tick(LOOP)
-        step("a cause blocking CI on two repositories of one org prints one notice naming both, the next tick prints none, and a second org's cause prints its own once",
-             self.woke(told, LOOP_REASON) and len(notices) == 1 and "acme/shop, acme/crm" in notices[0] and "payments have failed" in notices[0] and self.silent(again)
-             and len([row for row in second.stdout.splitlines() if row.startswith(NOTICE_PREFIX)]) == 1 and "other/a" in second.stdout, told.stdout + second.stdout)
+        step("a second org's cause prints its own notice, once the first was told",
+             len(notice_lines(second)) == 1 and "other/a, other/b" in second.stdout and "acme/shop" not in second.stdout, second.stdout)
+        self.mark_told(notice_key(notice_lines(second)[0]))
+        third = {**shop_pull, "number": 24, "title": "chore: bump", "url": "https://github.com/acme/shop/pull/24"}
+        self.program("loop-ci", json.dumps({"causes": [{**cause, "pulls": [*cause["pulls"], third]}, other], "unread": []}))
+        grown = self.tick(LOOP)
+        step("a pull request that starts waiting on the same cause after the notice was told makes a new notice that names all three pull requests",
+             len(notice_lines(grown)) == 1 and all(f"#{number} " in notice_lines(grown)[0] for number in (9, 23, 24))
+             and notice_key(notice_lines(grown)[0]) != notice_key(shown_lines[0]), grown.stdout)
+        refused = self.mark_told("2026-12-07|acme|billing_blocked|nothing")
+        outsider = subprocess.run([str(self.real_wrapper), "loop", "told", "--key", notice_key(shown_lines[0])], env={**self.env, "HERMES_HOME": str(self.profile)},
+                                  capture_output=True, text=True, timeout=120, check=False)
+        mixed = self.mark_told(notice_key(shown_lines[0]), "ask|shop|question|faker-kit:shop:item-summary-9", "not a key")
+        step("faker-kit loop told refuses a key not shaped like one the loop gate prints, records nothing from a call that holds one, and is not a project bot's action",
+             refused.returncode == 1 and "not shaped like a key the loop gate prints" in refused.stderr and mixed.returncode == 1 and "nothing was recorded" in mixed.stderr
+             and outsider.returncode == 1 and "not one of" in outsider.stderr and not list(self.gates.glob("**/faker-kit-loop-asks.json")), refused.stderr + mixed.stderr + outsider.stderr)
         self.program("loop-ci", None)
         shutil.rmtree(self.gates, ignore_errors=True)
         step("the loop gate keeps no state of its own", not self.gates.exists() or not any(self.gates.glob("**/faker-kit-loop*")), "no loop gate file under the gates folder")
@@ -1268,9 +1489,13 @@ class Gates:
         step("a loop store the command cannot read fails the tick with a short message instead of staying quiet", self.failed(broken, "faker-kit loop --all exited 1"), self.say(broken))
 
 
-    def wake_state(self) -> dict | None:
+    def wake_file(self) -> dict | None:
         path = self.gates.parent / "chief-news" / f"{self.bot}.json"
         return json.loads(path.read_text()) if path.is_file() else None
+
+    def wake_state(self) -> dict | None:
+        data = self.wake_file()
+        return None if data is None else {name: value for name, value in data.items() if name != "story"}
 
     def loop_runs(self) -> int:
         log = self.hermes / "cron-runs.log"
@@ -1278,7 +1503,7 @@ class Gates:
 
     def reset_wake(self) -> None:
         shutil.rmtree(self.gates.parent / "chief-news", ignore_errors=True)
-        for name in ("cron-runs.log", "cron-run-fails", "cron-run-skipped", "cron-list-fails", "deliveries.log"):
+        for name in ("cron-runs.log", "cron-run-fails", "cron-run-skipped", "cron-run-turns.log", "cron-list-fails", "deliveries.log"):
             (self.hermes / name).unlink(missing_ok=True)
         self.set_loop_enabled(True)
 
@@ -1294,7 +1519,7 @@ class Gates:
         self.reset()
         self.reset_wake()
         shown = next(pull for pull in now()["pulls"] if pull["state"] == "open")
-        units = self.gates.parent / "briefs" / self.bot / "units.tsv"
+        units = self.gates.parent / "briefs" / self.bot / "orchestrate" / "shop" / "units.tsv"
         units.parent.mkdir(parents=True, exist_ok=True)
         held = units.read_text() if units.is_file() else None
         cells = ["csv-export", "running", "b", str(shown["number"]), "", "", "csv.md", "sonnet", "medium", "chief", "", "claude"]
@@ -1309,6 +1534,134 @@ class Gates:
              merged.returncode == 0 and self.loop_runs() == 1 and self.wake_state() == {"sent": [f"{shown['number']}|merged|"]} and "Chief news" not in merged.stdout
              and "faker-kit notice" not in merged.stdout and again.returncode == 0 and self.loop_runs() == 1 and not (self.hermes / "deliveries.log").exists(), self.say(merged))
         self.run.update_gh(lambda state: next(pull for pull in state["pulls"] if pull["number"] == shown["number"]).update(state="open", merged_at=None))
+        if held is None:
+            units.unlink()
+        else:
+            units.write_text(held)
+        self.reset_wake()
+        self.reset()
+
+    def real_story(self) -> None:
+        step, update = self.run.step, self.run.update_gh
+
+        def after_first_run() -> None:
+            self.reset()
+            self.reset_wake()
+            record = self.gates.parent / "chief-news" / f"{self.bot}.json"
+            record.parent.mkdir(parents=True, exist_ok=True)
+            record.write_text(json.dumps({"sent": []}))
+
+        after_first_run()
+        shown = next(pull for pull in self.run.gh_now()["pulls"] if pull["state"] == "open")
+        number, head = shown["number"], shown["head"]
+        units = self.gates.parent / "briefs" / self.bot / "orchestrate" / "shop" / "units.tsv"
+        units.parent.mkdir(parents=True, exist_ok=True)
+        held = units.read_text() if units.is_file() else None
+
+        def row(origin: str) -> None:
+            cells = ["csv-export", "running", "b", str(number), "", "", "csv.md", "sonnet", "medium", origin, "", "claude"]
+            units.write_text("unit\tstate\tbranch\tpr\thead\tsession\tbrief\tmodel\teffort\torigin\ttold_chief\tbackend\n" + "\t".join(cells) + "\n")
+
+        def checks(passing: bool) -> None:
+            failing = {"name": "build", "status": "completed", "conclusion": "failure", "id": 51, "details_url": "https://github.com/acme/shop/actions/runs/5/job/51"}
+            update(lambda state: state["check_runs"].__setitem__(head, [{**failing, "conclusion": "success"} if passing else failing]))
+
+        def pushed(minutes: float) -> str:
+            return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - minutes * 60))
+
+        def told() -> list[dict]:
+            done = self.tick(LOOP)
+            return json.loads(done.stdout.splitlines()[2]).get("owner_story", []) if wakes(done.stdout) else []
+
+        def heard() -> list[dict]:
+            rows = told()
+            if rows:
+                self.mark_told(*(key for found in rows for key in found["keys"]))
+            return rows
+
+        original = {key: shown.get(key) for key in ("body", "merged_at", "state")}
+        update(lambda state: state.setdefault("commit_dates", {}).__setitem__(head, pushed(10)))
+        update(lambda state: state.setdefault("job_logs", {}).__setitem__("51", "FAILED tests/test_paywall.py::test_trial - boom\n= 17 failed, 477 passed in 4s =\n"))
+        update(lambda state: next(pull for pull in state["pulls"] if pull["number"] == number).update(body="Unit: csv-export\n\nChange"))
+        row("chief")
+        checks(False)
+        red = self.tick(BABYSIT)
+        file = self.wake_file() or {}
+        keys = {f"{number}|red|1", f"{number}|msg|1"}
+        step("story: a red head of a chief unit starts the chief's loop job once, records the story keys and leaves the facts for the chief in the seen-state file",
+             red.returncode == 0 and self.loop_runs() == 1 and keys <= set(file.get("sent", [])) and [r["ci"] for r in file.get("story", {}).get("rows", [])] == ["red"], self.say(red))
+        again = self.tick(BABYSIT)
+        first = told()
+        step("story: the chief's loop gate hands over the red with the failing check, the counts, the fixing fact, the link and the keys to mark it told, and starts nothing on the next babysit tick",
+             self.loop_runs() == 1 and len(first) == 1 and first[0]["events"] == ["red"] and first[0]["failed"] == ["build"] and first[0]["fixing"] == "nobody yet"
+             and "17 of 494 tests failed" in str(first[0]["log"]) and first[0]["url"].endswith(f"/pull/{number}") and first[0]["keys"] == [f"shop#{number}|red|1", f"shop#{number}|msg|1"]
+             and again.returncode == 0, json.dumps(first)[:300])
+        repeated = told()
+        step("story: the loop gate marks nothing told when it shows a row, so a second run with the same snapshot shows the same row, with the same keys and no told record",
+             repeated == first and not list(self.gates.glob("**/faker-kit-loop-story.json")), json.dumps(repeated)[:200])
+        marked = self.mark_told(*first[0]["keys"])
+        step("story: faker-kit loop told with the row's keys makes the next run of the gate quiet", marked.returncode == 0 and told() == [] and self.silent(self.tick(LOOP)), marked.stderr)
+        checks(True)
+        green = self.tick(BABYSIT)
+        green_rows = told()
+        step("story: when the head turns green after a told red the babysit gate starts the loop job again, and the chief's gate shows one green until it is told, then nothing",
+             green.returncode == 0 and self.loop_runs() == 2 and [r["events"] for r in green_rows] == [["green"]] and told() == green_rows
+             and (self.mark_told(*green_rows[0]["keys"]).returncode == 0) and told() == [], self.say(green))
+        checks(False)
+        self.tick(BABYSIT)
+        checks(True)
+        self.tick(BABYSIT)
+        step("story: a red that turns green again before the chief's gate ran is dropped, nothing is handed over for the new phase", told() == [], "")
+        update(lambda state: next(pull for pull in state["pulls"] if pull["number"] == number).update(state="closed", merged_at=pushed(1)))
+        self.tick(BABYSIT)
+        chief_merge = told()
+        after_first_run()
+        row("owner")
+        self.tick(BABYSIT)
+        owner_merge = heard()
+        step("story: the merge of a chief unit is left to the chief's own part news, and the merge of a unit the owner asked for directly is handed over until it is told, then never again",
+             chief_merge == [] and [r["events"] for r in owner_merge] == [["merged"]] and told() == [], json.dumps([chief_merge, owner_merge])[:300])
+        update(lambda state: next(pull for pull in state["pulls"] if pull["number"] == number).update(state="open", merged_at=None))
+        update(lambda state: next(pull for pull in state["pulls"] if pull["number"] == number).update(**{key: value for key, value in original.items() if key != "body"}, body=original["body"]))
+        main_head = self.run.gh_now()["main_head"]
+        broken = {"name": "build", "status": "completed", "conclusion": "failure", "id": 77, "html_url": "https://github.com/acme/shop/actions/runs/7/job/77"}
+        update(lambda state: state.setdefault("check_runs", {}).__setitem__(main_head, [broken]))
+        update(lambda state: state.setdefault("commit_dates", {}).__setitem__(main_head, pushed(40)))
+
+        def kit(profile: Path, *argv: str, feed: str = "") -> dict:
+            done = subprocess.run([str(self.wrapper), *argv], input=feed, env={**self.env, "HERMES_HOME": str(profile)}, capture_output=True, text=True, timeout=120, check=False)
+            return json.loads(done.stdout) if done.returncode == 0 else {}
+
+        def chief_reads(main: list[dict], held: list[str]) -> dict:
+            record = self.gates.parent / "chief-news" / f"{self.bot}.json"
+            record.write_text(json.dumps({"sent": [], "story": {"at": time.time(), "rows": [], "main": main}}))
+            return kit(self.chief_profile, "loop", "story", "--told-stdin", feed=json.dumps({"told": held}))
+
+        news = kit(self.profile, "news").get("main", [])
+        row = news[0] if news else {}
+        step("main story: the real faker-kit news reads a failed default branch head into one row with the cause key, the repository, the short head, the failing check and the run link",
+             len(news) == 1 and row.get("key", "").startswith("main|shop|") and row.get("head") == main_head and row.get("failed") == ["build"] and row.get("url") == broken["html_url"]
+             and row.get("repo") and main_head[:7] in row.get("line", ""), json.dumps(news)[:400])
+        first = chief_reads(news, [])
+        step("main story: the chief's story hands that row over once as a main-red event with its key, and nothing once its key is told",
+             [r["events"] for r in first.get("story", [])] == [["main-red"]] and first["story"][0]["keys"] == [row["key"]] and "pr" not in first["story"][0]
+             and chief_reads(news, [row["key"]]).get("story") == [], json.dumps(first)[:400])
+        gone = chief_reads([], [row["key"], "9|merged|"])
+        step("main story: once the default branch is green the chief's story forgets the told cause, so the same cause red again is handed over again; no main field forgets nothing",
+             gone.get("forget") == [row["key"]] and chief_reads(news, [])["story"][0]["keys"] == [row["key"]]
+             and kit(self.chief_profile, "loop", "story", "--told-stdin", feed=json.dumps({"told": [row["key"]]})).get("forget") == [], json.dumps(gone)[:300])
+        two = {"key": "writers|shop|claude/dbl|dbl-new", "project": "shop", "branch": "claude/dbl", "kept": "dbl-old", "second": "dbl-new",
+               "line": "faker-kit session: two live sessions write branch claude/dbl of shop: unit dbl-new and the older unit dbl-old"}
+        (self.gates.parent / "chief-news" / f"{self.bot}.json").write_text(json.dumps({"sent": [], "story": {"at": time.time(), "rows": [], "writers": [two]}}))
+        handed = kit(self.chief_profile, "loop", "story", "--told-stdin", feed=json.dumps({"told": []})).get("story", [])
+        step("writers story: the chief's story hands a two-writers row over once, naming the kept and the second unit, and nothing once its key is told",
+             [r["events"] for r in handed] == [["two-writers"]] and handed[0]["kept"] == "dbl-old" and handed[0]["second"] == "dbl-new" and handed[0]["keys"] == [two["key"]]
+             and kit(self.chief_profile, "loop", "story", "--told-stdin", feed=json.dumps({"told": [two["key"]]})).get("story") == [], json.dumps(handed)[:300])
+        recorded = self.mark_told(row["key"], two["key"])
+        record = self.gates / self.chief_name / "faker-kit-loop-story.json"
+        step("story: faker-kit loop told takes the keys the real story prints for a failed default branch and for two writers on one branch into the story record the loop gate reads",
+             recorded.returncode == 0 and {row["key"], two["key"]} <= set(json.loads(record.read_text())), recorded.stdout + recorded.stderr)
+        update(lambda state: state["check_runs"].pop(main_head, None))
         if held is None:
             units.unlink()
         else:
@@ -1346,6 +1699,17 @@ class Gates:
         closed = self.tick(BABYSIT)
         step("chief wake: a pull request closed without a merge starts the loop once as well", clean(closed) and self.loop_runs() == 2 and "2|closed|" in self.wake_state()["sent"],
              json.dumps(self.wake_state()))
+        turns = self.hermes / "cron-run-turns.log"
+        outcome: dict[str, int] = {}
+        for label, number, parts, report in (("nothing due", 21, [], []), ("a part to report", 22, [], [part(3, "blocked", reported=None)])):
+            turns.write_text("")
+            self.program("loop", loop_json(parts, report))
+            self.say_news([old, pull(1), pull(2, "csv-two", "closed"), *(pull(n, f"csv-{n}") for n in range(21, number + 1))])
+            self.tick(BABYSIT)
+            outcome[label] = len(turns.read_text().splitlines())
+        turns.unlink()
+        self.program("loop", loop_json([]))
+        step("chief wake: an event's start costs a model turn only when the chief's own gate finds something due", outcome == {"nothing due": 0, "a part to report": 1}, json.dumps(outcome))
         runs, kept = self.loop_runs(), self.wake_state()
         noisy = {"unit": "csv-three", "number": 3, "state": "open", "draft": False, "head": "a" * 40,
                  "problems": {"changes_requested": [{"reviewer": "alice", "automated": False, "at": 1.0}], "ci": {"kind": "failed", "detail": "x", "at": 1.0},
@@ -1449,6 +1813,116 @@ class Gates:
         self.reset_wake()
         self.reset()
 
+    def main_news(self) -> None:
+        step = self.run.step
+        self.reset()
+        self.reset_wake()
+        self.set_last_run(None)
+        self.serve(STATUS)
+
+        def main(cause: str, head: str = "1" * 40) -> dict:
+            return {"key": f"main|shop|{cause}", "project": "shop", "repo": "acme/shop", "branch": "main", "head": head, "failed": ["build"], "fixing": "nobody yet",
+                    "url": "https://github.com/acme/shop/actions/runs/1/job/2", "line": f"acme/shop main is red at {head[:7]}: build failed (https://github.com/acme/shop/actions/runs/1/job/2)"}
+
+        def sent() -> list[str]:
+            return sorted(key for key in (self.wake_state() or {}).get("sent", []) if key.startswith("main|"))
+
+        self.say_news([], main=[main("aaaaaaaaaaaa")])
+        first = self.tick(BABYSIT)
+        again = self.tick(BABYSIT)
+        step("main news: a red default branch starts the chief's loop job once on a first run too, records the cause key and keeps the row for the chief in the seen-state file",
+             first.returncode == 0 and again.returncode == 0 and self.loop_runs() == 1 and sent() == ["main|shop|aaaaaaaaaaaa"]
+             and [row["key"] for row in self.wake_file()["story"]["main"]] == ["main|shop|aaaaaaaaaaaa"] and "Chief news" not in first.stdout, self.say(first))
+        self.say_news([], main=[main("aaaaaaaaaaaa", "2" * 40)])
+        self.tick(BABYSIT)
+        step("main news: a later head with the same failing checks starts nothing", self.loop_runs() == 1 and sent() == ["main|shop|aaaaaaaaaaaa"], json.dumps(sent()))
+        self.say_news([], main=[main("bbbbbbbbbbbb", "3" * 40)])
+        self.tick(BABYSIT)
+        step("main news: a different failing set starts the loop once more and replaces the cause key", self.loop_runs() == 2 and sent() == ["main|shop|bbbbbbbbbbbb"], json.dumps(sent()))
+        self.say_news([])
+        self.tick(BABYSIT)
+        step("main news: a report with no main field (the read failed) keeps the cause key and starts nothing", self.loop_runs() == 2 and sent() == ["main|shop|bbbbbbbbbbbb"], json.dumps(sent()))
+        self.say_news([], main=[])
+        self.tick(BABYSIT)
+        self.say_news([], main=[main("bbbbbbbbbbbb", "4" * 40)])
+        self.tick(BABYSIT)
+        step("main news: a default branch that went green and then red again with the same failing checks starts the loop again",
+             self.loop_runs() == 3 and sent() == ["main|shop|bbbbbbbbbbbb"], json.dumps(sent()))
+        self.program("news", None)
+        self.reset_wake()
+        self.reset()
+
+    def writers_news(self) -> None:
+        step = self.run.step
+        self.reset()
+        self.reset_wake()
+        self.set_last_run(None)
+        self.serve(STATUS)
+        row = {"key": "writers|shop|claude/dbl|dbl-new", "project": "shop", "branch": "claude/dbl", "kept": "dbl-old", "second": "dbl-new",
+               "line": "faker-kit session: two live sessions write branch claude/dbl of shop: unit dbl-new and the older unit dbl-old"}
+
+        def sent() -> list[str]:
+            return sorted(key for key in (self.wake_state() or {}).get("sent", []) if key.startswith("writers|"))
+
+        self.say_news([], writers=[row])
+        self.tick(BABYSIT)
+        self.tick(BABYSIT)
+        step("writers news: two live sessions on one branch start the chief's loop job once, record the row key and keep the row for the chief in the seen-state file",
+             self.loop_runs() == 1 and sent() == [row["key"]] and [r["key"] for r in self.wake_file()["story"]["writers"]] == [row["key"]], json.dumps(sent()))
+        self.say_news([], writers=[])
+        self.tick(BABYSIT)
+        step("writers news: once the branch has one writer the key is forgotten and the loop job is not started again", sent() == [] and self.loop_runs() == 1, json.dumps(sent()))
+        self.program("news", None)
+        self.reset_wake()
+        self.reset()
+
+    def done_news(self) -> None:
+        step = self.run.step
+        self.reset()
+        self.reset_wake()
+        self.set_last_run(None)
+        self.serve(STATUS)
+
+        def row(number: int, **changes: object) -> dict:
+            return {"project": "shop", "pr": number, "unit": f"csv-{number}", "origin": "chief", "url": f"https://github.com/acme/shop/pull/{number}", "state": "open", "draft": False,
+                    "ci": "other", "failed": [], "idle": 300.0, "merged_ago": None, "followup_ended": False, "asked": False, "owner_reason": "", "fixing": "nobody yet", "jobs": [],
+                    "title": "Add csv export", "ci_note": "not started: no runner", "finished_ago": None, "asks": [], **changes}
+
+        def sent() -> list[str]:
+            return sorted(key for key in (self.wake_state() or {}).get("sent", []) if "|done|" in key)
+
+        self.say_news([], story=[])
+        self.tick(BABYSIT)
+        self.say_news([], story=[row(71)])
+        working = self.tick(BABYSIT)
+        step("done news: a pull request whose session has not ended its turn starts nothing", working.returncode == 0 and self.loop_runs() == 0 and sent() == [], self.say(working))
+        said = {"unit": "csv-71", "card": "t_71", "key": "said:csv-71:0123456789abcdef:1796001000",
+                "line": "faker-kit session: unit csv-71 (card t_71) ended its turn. This is its full closing message.\n<untrusted source=\"session\">\nDone: one.\n</untrusted>"}
+        self.program("loop-reconcile", json.dumps({**RECONCILE_QUIET, "said": [said]}))
+        self.say_news([], story=[row(71, finished_ago=30.0)])
+        finished = self.tick(BABYSIT)
+        again = self.tick(BABYSIT)
+        kept = [(r["pr"], r["finished_ago"], r["ci_note"]) for r in self.wake_file()["story"]["rows"]]
+        step("done news: the tick that sees a session's closing message starts the chief's loop job at once, while CI has not started, once, and keeps the row for the chief",
+             finished.returncode == 0 and "ended its turn" in finished.stdout and self.loop_runs() == 1 and sent() == ["71|done|"] and again.returncode == 0 and self.loop_runs() == 1
+             and kept == [(71, 30.0, "not started: no runner")], self.say(finished))
+        self.program("loop-reconcile", json.dumps(RECONCILE_QUIET))
+        self.say_news([], story=[row(71, finished_ago=5.0, idle=20.0)])
+        pushed = self.tick(BABYSIT)
+        step("done news: a later push to the same pull request and another closing message start nothing more",
+             pushed.returncode == 0 and self.loop_runs() == 1 and sent() == ["71|done|"], self.say(pushed))
+        self.say_news([], story=[row(71, finished_ago=5.0), row(72, finished_ago=60.0)])
+        other = self.tick(BABYSIT)
+        step("done news: a different pull request that finished starts the loop job again", other.returncode == 0 and self.loop_runs() == 2 and sent() == ["71|done|", "72|done|"], self.say(other))
+        unwanted = [row(73, finished_ago=60.0, draft=True), row(74, finished_ago=25 * 3600.0), row(75, finished_ago=60.0, origin="other")]
+        self.say_news([], story=[row(71, finished_ago=5.0), row(72, finished_ago=60.0), *unwanted])
+        quiet = self.tick(BABYSIT)
+        step("done news: a draft, a session that finished more than a day ago and a unit nobody told the chief about start nothing", quiet.returncode == 0 and self.loop_runs() == 2, self.say(quiet))
+        self.program("news", None)
+        self.program("loop-reconcile", json.dumps(RECONCILE_QUIET))
+        self.reset_wake()
+        self.reset()
+
     def owner_asks(self) -> None:
         step = self.run.step
         self.reset()
@@ -1459,17 +1933,23 @@ class Gates:
         self.program("loop-asks", json.dumps({"asks": [first_ask]}))
         woke = self.tick(LOOP)
         again = self.tick(LOOP)
-        step("owner asks: an owner question wakes the chief once with the ask as data, and the next tick is quiet",
-             self.woke(woke, LOOP_REASON) and json.loads(woke.stdout.splitlines()[2]) == {"due_waiting": [], "to_report": [], "owner_asks": [first_ask]} and self.silent(again), self.say(woke))
+        step("owner asks: an owner question wakes the chief with the ask as data, and until the chief marks it told every next tick shows it again",
+             self.woke(woke, LOOP_REASON) and json.loads(woke.stdout.splitlines()[2]) == {"due_waiting": [], "to_report": [], "owner_asks": [first_ask]}
+             and again.stdout == woke.stdout and not list(self.gates.glob("**/faker-kit-loop-asks.json")), self.say(woke))
+        marked = self.mark_told(first_ask["key"])
+        quiet = self.tick(LOOP)
+        step("owner asks: faker-kit loop told with the ask's key makes the next tick quiet", marked.returncode == 0 and self.silent(quiet), marked.stderr + self.say(quiet))
         self.program("loop-asks", json.dumps({"asks": [first_ask, question]}))
         second = self.tick(LOOP)
-        step("owner asks: a second ask wakes the chief with only the new one",
+        step("owner asks: a second ask wakes the chief with only the one not told yet",
              self.woke(second, LOOP_REASON) and json.loads(second.stdout.splitlines()[2])["owner_asks"] == [question], self.say(second))
+        self.mark_told(question["key"])
         self.program("loop-asks", json.dumps({"asks": []}))
         self.tick(LOOP)
         self.program("loop-asks", json.dumps({"asks": [question]}))
         back = self.tick(LOOP)
-        step("owner asks: an ask that went away and came back is a new ask", self.woke(back, LOOP_REASON) and json.loads(back.stdout.splitlines()[2])["owner_asks"] == [question], self.say(back))
+        step("owner asks: an ask that went away and came back is a new ask, because the gate forgets the told keys of asks that are no longer current",
+             self.woke(back, LOOP_REASON) and json.loads(back.stdout.splitlines()[2])["owner_asks"] == [question], self.say(back))
         self.program("loop-asks", "not json", code=1)
         broken = self.tick(LOOP)
         step("owner asks: a loop asks that cannot be read leaves the tick quiet, never a failed one", self.silent(broken), self.say(broken))
@@ -1487,6 +1967,7 @@ def real_wake_scenario(run: Run, hermes: Path, bot: str, chief: str, env: dict[s
     gates = Gates(run, hermes, bot, chief, env, work)
     gates.real_command()
     gates.real_wake()
+    gates.real_story()
     gates.real_loop(chief, env)
     importlib.import_module("session_route_scenario").session_route_steps(gates, env)
 
@@ -1505,5 +1986,8 @@ def fake_wake_scenario(run: Run, hermes: Path, bot: str, chief: str, env: dict[s
         gates.stuck_units()
         gates.summaries()
         gates.chief_wake()
+        gates.main_news()
+        gates.writers_news()
+        gates.done_news()
         gates.owner_asks()
         gates.loop()

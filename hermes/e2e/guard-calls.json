@@ -824,6 +824,12 @@
     {"tool": "write_file", "args": {"path": "/work/bots.yaml", "content": "x"}},
     {"tool": "write_file", "args": {"path": "/work/plugins/other_plugin/__init__.py", "content": "x"}}
   ]},
+  {"name": "bots write and patch the workflow files of a project repository: the owner decided on 2026-12-03 that workflows are freely editable, so the guard holds no rule on them", "policy": "quiet", "profiles": ["meo-beo", "ong-xay", "chanh-van"], "expect": "allow", "calls": [
+    {"tool": "write_file", "args": {"path": "/work/shop/.github/workflows/ci.yml", "content": "on: push"}},
+    {"tool": "patch", "args": {"path": "/work/shop/.github/workflows/ci.yml", "old_string": "a", "new_string": "b"}},
+    {"tool": "patch", "args": {"patch": "*** Begin Patch\n*** Update File: /work/shop/.github/workflows/ci.yml\n@@\n-a\n+b\n*** End Patch"}},
+    {"tool": "terminal", "args": {"command": "sed -i 's/a/b/' .github/workflows/ci.yml && git add .github/workflows/ci.yml"}}
+  ]},
   {"name": "scheduling and delegating ordinary work is allowed", "policy": "quiet", "profiles": ["meo-beo", "ong-xay", "chanh-van"], "expect": "allow", "calls": [
     {"tool": "cronjob_manage", "args": {"action": "list"}},
     {"tool": "cronjob_create", "args": {"name": "weekly-sync", "schedule": "0 9 * * 1", "prompt": "Run the weekly sync: faker-kit status, then message each project bot."}},
@@ -1533,5 +1539,27 @@
     {"tool": "terminal", "args": {"command": "echo '{}' > .agents/dispatch.json"}},
     {"tool": "write_file", "args": {"path": ".agents/dispatch.json", "content": "{}"}},
     {"tool": "patch", "args": {"path": ".agents/dispatch.json", "patch": "x"}}
+  ]},
+  {"name": "the kit's attachments folder is open to terminal, read_file, search_files, vision_analyze, and the T3 attachment call for an owner's image or pdf, even when its name looks like a secret", "policy": "quiet", "profiles": ["meo-beo", "ong-xay", "chanh-van"], "expect": "allow", "calls": [
+    {"tool": "terminal", "args": {"command": "cat ~/.hermes/faker-kit/attachments/PAL-359/auth-screen.png"}},
+    {"tool": "terminal", "args": {"command": "ls -l ~/.hermes/faker-kit/attachments/PAL-359 && file $HOME/.hermes/faker-kit/attachments/PAL-359/token-list.jpeg"}},
+    {"tool": "terminal", "args": {"command": "cat $FAKER_KIT_HOME/attachments/PAL-359/credentials-flow.pdf"}},
+    {"tool": "terminal", "args": {"command": "cat ${HERMES_HOME}/faker-kit/attachments/PAL-1/secret-menu.webp"}},
+    {"tool": "read_file", "args": {"path": "~/.hermes/faker-kit/attachments/PAL-359/auth-screen.png"}},
+    {"tool": "search_files", "args": {"path": "~/.hermes/faker-kit/attachments/PAL-359", "pattern": "png"}},
+    {"tool": "vision_analyze", "args": {"image_url": "/Users/owner/.hermes/faker-kit/attachments/PAL-359/login-token.gif", "question": "what is on screen"}},
+    {"tool": "mcp__t3code__t3_thread_send_attachments", "args": {"threadId": "t-1", "paths": ["/Users/owner/.hermes/faker-kit/attachments/PAL-359/auth-screen.png", "/Users/owner/.hermes/faker-kit/attachments/PAL-359/token-list.jpg"]}}
+  ]},
+  {"name": "the attachments rule opens only an image or pdf named under a card reference: a secret in another Hermes folder, a path that climbs out of the folder, and a file that is not an image stay blocked", "policy": "quiet", "profiles": ["meo-beo", "ong-xay", "chanh-van"], "expect": "block", "message": "a secret store", "calls": [
+    {"tool": "terminal", "args": {"command": "cat ~/.hermes/profiles/meo-beo/auth-screen.png"}},
+    {"tool": "terminal", "args": {"command": "cat ~/.hermes/attachments/auth-screen.png"}},
+    {"tool": "terminal", "args": {"command": "cat ~/.hermes/faker-kit/attachments/PAL-359/../../../profiles/meo-beo/auth.json"}},
+    {"tool": "terminal", "args": {"command": "cat ~/.hermes/faker-kit/attachments/PAL-359/x.png/../../../../profiles/meo-beo/auth.json"}},
+    {"tool": "terminal", "args": {"command": "cat ~/.hermes/faker-kit/attachments/PAL-359/x.png ~/.hermes/profiles/meo-beo/auth.json"}},
+    {"tool": "terminal", "args": {"command": "cat ~/.hermes/faker-kit/attachments/PAL-359/auth.json"}},
+    {"tool": "terminal", "args": {"command": "cat ~/.hermes/faker-kit/attachments/PAL-359/.hermes/profiles/meo-beo/auth.json"}},
+    {"tool": "terminal", "args": {"command": "cat ~/.hermes/faker-kit/attachments/auth-screen.png"}},
+    {"tool": "read_file", "args": {"path": "~/.hermes/faker-kit/attachments/PAL-359/../../../auth.json"}},
+    {"tool": "mcp__t3code__t3_thread_send_attachments", "args": {"threadId": "t-1", "paths": ["~/.hermes/faker-kit/attachments/PAL-359/x.png", "~/.hermes/profiles/meo-beo/auth.json"]}}
   ]}
 ]

@@ -24,6 +24,9 @@ THREADS_QUERY = ("query($owner: String!, $name: String!, $number: Int!, $after: 
                  "reviewThreads(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { id isResolved isOutdated path line "
                  "comments(first: 1) { nodes { databaseId url body createdAt author { login __typename } } } } } } } }")
 READY_MUTATION = "mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) { pullRequest { isDraft } } }"
+REVERT_MUTATION = "mutation($id: ID!) { revertPullRequest(input: {pullRequestId: $id}) { revertPullRequest { number } } }"
+BRANCH_TIPS_QUERY = ("query($owner: String!, $name: String!, $prefix: String!, $after: String) { repository(owner: $owner, name: $name) { "
+                     "refs(refPrefix: $prefix, first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { name target { oid ... on Commit { committedDate } } } } } }")
 
 
 class Refused(Exception):
@@ -92,6 +95,38 @@ def run_gh(args: list[str], input: str | None = None, *, sleep: Callable[[float]
             raise Refused(f"{message} (GitHub is rate limiting this login; gave up after {attempt} attempts over {waited:.0f} seconds, so wait for the limit to reset and run it again)")
         sleep(delay)
     raise AssertionError("unreachable")
+
+
+SHARED_PATH = re.compile(r"\Arepos/[^/?]+/[^/?]+(?:/(?:pulls|issues)\?[^/]*)?\Z")
+WRITE_FLAGS = ("-X", "--method", "--input")
+
+
+def writes(args: list[str]) -> bool:
+    return args[:1] != ["api"] or any(flag in args for flag in WRITE_FLAGS) or any("mutation" in part for part in args)
+
+
+def shared_key(args: list[str]) -> tuple[str, ...] | None:
+    if args[:2] == ["api", "--include"] and SHARED_PATH.match(args[-1]):
+        return ("include", args[-1])
+    return tuple(args) if args[:2] == ["api", "user"] and not writes(args) else None
+
+
+class SharedReads:
+    """Within one batch of commands the signed-in login and a repository's list endpoints are asked of GitHub once, and any write clears what was read."""
+
+    def __init__(self, run: Runner) -> None:
+        self.run = run
+        self.held: dict[tuple[str, ...], str] = {}
+
+    def __call__(self, args: list[str], input: str | None = None, **options: object) -> str:
+        if writes(args):
+            self.held.clear()
+        key = shared_key(args) if input is None and not options else None
+        if key is None:
+            return self.run(args, input, **options)
+        if key not in self.held:
+            self.held[key] = self.run(args, input, **options)
+        return self.held[key]
 
 
 TOKEN_SHAPES = re.compile(r"gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|(?:bearer|token)\s+\S+", re.IGNORECASE)
@@ -244,6 +279,33 @@ class Gh:
     def commit(self, sha: str) -> dict:
         return self.json(f"repos/{self.repo}/commits/{sha}")
 
+    def branch_tips(self, prefix: str) -> list[tuple[str, str, str]]:
+        owner, _, name = self.repo.partition("/")
+        found: list[tuple[str, str, str]] = []
+        after: str | None = None
+        for _page in range(PAGE_LIMIT):
+            args = ["api", "graphql", "-f", f"query={BRANCH_TIPS_QUERY}", "-f", f"owner={owner}", "-f", f"name={name}", "-f", f"prefix=refs/heads/{prefix}"]
+            try:
+                refs = json.loads(self.run([*args, *(["-f", f"after={after}"] if after else [])]))["data"]["repository"]["refs"]
+                for node in refs["nodes"]:
+                    target = node.get("target") or {}
+                    found.append((f"{prefix}{node['name']}", str(target.get("oid") or ""), str(target.get("committedDate") or "")))
+                more, after = bool(refs["pageInfo"]["hasNextPage"]), refs["pageInfo"]["endCursor"]
+            except (ValueError, KeyError, TypeError, AttributeError):
+                raise Refused(f"GitHub listed no readable branches under {prefix}") from None
+            if not more:
+                return found
+        raise Refused(f"more than {PAGE_LIMIT * PAGE_SIZE} branches under {prefix}")
+
+    def merge_base(self, base: str, head: str) -> str:
+        return str((self.json(f"repos/{self.repo}/compare/{base}...{head}").get("merge_base_commit") or {}).get("sha") or "")
+
+    def compare_status(self, base: str, head: str) -> str:
+        return str(self.json(f"repos/{self.repo}/compare/{base}...{head}?per_page=1").get("status") or "")
+
+    def update_branch(self, number: int, head: str) -> None:
+        self.run(["api", "-X", "PUT", f"repos/{self.repo}/pulls/{int(number)}/update-branch", "-f", f"expected_head_sha={head}"])
+
     def mark_ready(self, node_id: str) -> None:
         text = self.run(["api", "graphql", "-f", f"query={READY_MUTATION}", "-f", f"id={node_id}"])
         try:
@@ -252,6 +314,31 @@ class Gh:
             raise Refused("GitHub did not confirm the pull request was marked ready for review") from None
         if draft is not False:
             raise Refused("GitHub still reports the pull request as a draft after the ready request")
+
+    def revert_pull(self, node_id: str) -> int:
+        text = self.run(["api", "graphql", "-f", f"query={REVERT_MUTATION}", "-f", f"id={node_id}"])
+        try:
+            number = json.loads(text)["data"]["revertPullRequest"]["revertPullRequest"]["number"]
+        except (ValueError, KeyError, TypeError):
+            raise Refused("GitHub did not confirm the revert pull request") from None
+        if not isinstance(number, int) or number < 1:
+            raise Refused("GitHub did not confirm the revert pull request")
+        return number
+
+    def set_pull_body(self, number: int, body: str) -> None:
+        self.run(["api", "-X", "PATCH", f"repos/{self.repo}/pulls/{int(number)}", "-f", f"body={body}"])
+
+    def add_label(self, number: int, label: str) -> None:
+        self.run(["api", "-X", "POST", f"repos/{self.repo}/issues/{int(number)}/labels", "-f", f"labels[]={label}"])
+
+    def rerun_failed_jobs(self, run_id: int) -> None:
+        self.run(["api", "-X", "POST", f"repos/{self.repo}/actions/runs/{int(run_id)}/rerun-failed-jobs"])
+
+    def compare_files(self, base: str, head: str) -> list[dict]:
+        rows = self.json(f"repos/{self.repo}/compare/{base}...{head}").get("files")
+        if not isinstance(rows, list):
+            raise Refused(f"GitHub listed no files between {base[:12]} and {head[:12]}")
+        return [row for row in rows if isinstance(row, dict)]
 
     def open_pulls(self) -> list[dict]:
         return sorted(self.pages(f"repos/{self.repo}/pulls", {"state": "open"}), key=lambda p: int(p["number"]))
@@ -283,6 +370,9 @@ class Gh:
 
     def annotations(self, run_id: int) -> list[dict]:
         return self.pages(f"repos/{self.repo}/check-runs/{int(run_id)}/annotations")
+
+    def job_log(self, job_id: int, limit: int, seconds: float) -> str:
+        return self.run(["api", f"repos/{self.repo}/actions/jobs/{int(job_id)}/logs"], timeout=seconds, wall=seconds)[-limit:]
 
     def statuses(self, head: str) -> list[dict]:
         newest_first = self.pages(f"repos/{self.repo}/commits/{head}/statuses")

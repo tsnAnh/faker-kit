@@ -30,13 +30,18 @@ TOKEN_ENV = ("GH_TOKEN", "GITHUB_TOKEN")
 ROLE_SKILL_DIR = "kit-skills"
 KIT_SKILL_DIRS = ("skills", "external_dirs")
 KIT_SKILL_ENABLED = ("skills", "enabled")
-ROLE_SKILL = {"project": "dispatch", "bootstrap": "bootstrap", "chief": "chief"}
+CHIEF_PLAYBOOK_SKILLS = ("engineering-lead-onboard", "engineering-lead-decompose", "engineering-lead-chase", "engineering-lead-digest", "engineering-lead-pr-attribution")
+ROLE_SKILLS = {"project": ("dispatch",), "bootstrap": ("bootstrap",), "chief": ("chief", *CHIEF_PLAYBOOK_SKILLS)}
+LAUNCHING_ROLES = frozenset({"project"})
+CODING_RULE_ROLES = frozenset({"project", "chief"})
+HANDOFF_SECTION = re.compile(r"### Handing work to cloud sessions\n.*?\n\n(?=### )", re.S)
+ROLE_LINE_SENTENCES = 2
 SUBSCRIPTION_PLUGIN = "claude-subscription-directsdk"
 SUBSCRIPTION_DEFAULT_MODEL = "sonnet"
 PLUGIN_CLAUDE_DIR_ENV = "CLAUDE_SUBSCRIPTION_DIRECTSDK_CONFIG_DIR"
 KIT_OWNED_MARK = "\nKIT_OWNED = True\n"
 NO_AGENT_MODE = "no-agent"
-GATE_LIBRARIES = (("cron/scripts", "faker_kit_gate.py"), ("cron/scripts", "faker_kit_gate_chief.py"), ("lib", "faker_kit_cron_list.py"))
+GATE_LIBRARIES = (("cron/scripts", "faker_kit_gate.py"), ("cron/scripts", "faker_kit_gate_chief.py"), ("lib", "faker_kit_cron_list.py"), ("lib", "faker_kit_story.py"), ("lib", "faker_kit_told.py"))
 ROUTE_SCRIPTS = {"project-jobs.md": (SESSION_SCRIPT,)}
 RETIRED_LIBRARIES = ("faker_kit_gate_news.py",)
 RETIRED_JOBS = {"project-jobs.md": ("faker-kit-issues", "faker-kit-security", "faker-kit-incidents", "faker-kit-chief-news")}
@@ -120,19 +125,20 @@ class Profiles:
             return
         target.symlink_to(self.pkg / "skills" / name)
 
-    def expose_skill(self, bot: str, home: Path, name: str) -> None:
+    def expose_skills(self, bot: str, home: Path, names: tuple[str, ...]) -> None:
         folder = home / ROLE_SKILL_DIR
         folder.mkdir(parents=True, exist_ok=True)
         for stale in folder.iterdir():
-            if stale.name != name and stale.is_symlink():
+            if stale.name not in names and stale.is_symlink():
                 stale.unlink()
-        target = folder / name
-        if target.is_symlink() and target.readlink() != self.pkg / "skills" / name:
-            target.unlink()
-        if target.exists() and not target.is_symlink():
-            sys.stderr.write(f"conflict: {target} is a real directory; left as is\n")
-        elif not target.is_symlink():
-            target.symlink_to(self.pkg / "skills" / name)
+        for name in names:
+            target = folder / name
+            if target.is_symlink() and target.readlink() != self.pkg / "skills" / name:
+                target.unlink()
+            if target.exists() and not target.is_symlink():
+                sys.stderr.write(f"conflict: {target} is a real directory; left as is\n")
+            elif not target.is_symlink():
+                target.symlink_to(self.pkg / "skills" / name)
         current = value_at(mapping(home / "config.yaml"), KIT_SKILL_DIRS)
         listed = [current] if isinstance(current, str) else current
         if listed is not None and not isinstance(listed, list):
@@ -140,11 +146,12 @@ class Profiles:
         if str(folder) not in (listed or []):
             config_set(self.root, bot, KIT_SKILL_DIRS, [*(listed or []), str(folder)])
         enabled = self.enabled_skills(bot, home / "config.yaml")
-        if name not in enabled:
+        missing = [name for name in names if name not in enabled]
+        if missing:
             try:
-                config_set(self.root, bot, KIT_SKILL_ENABLED, [*enabled, name])
+                config_set(self.root, bot, KIT_SKILL_ENABLED, [*enabled, *missing])
             except UnknownKey:
-                sys.stderr.write(f"notice: {bot}: this Hermes does not recognize skills.enabled, so it was not required; the skill is exposed through skills.external_dirs\n")
+                sys.stderr.write(f"notice: {bot}: this Hermes does not recognize skills.enabled, so it was not required; the skills are exposed through skills.external_dirs\n")
 
     def refresh(self, bot: str, role: str, model: str | None, claude_config_dir: str | None, provider: str | None = None) -> Path:
         home = self.ensure(bot)
@@ -158,15 +165,20 @@ class Profiles:
         elif model:
             config_set(self.root, bot, ("model", "default"), model)
         self.write_soul(home, role)
+        self.describe(bot, home, role)
         plugin = home / "plugins" / PLUGIN
         shutil.rmtree(plugin, ignore_errors=True)
         shutil.copytree(self.pkg / "plugin" / PLUGIN, plugin, ignore=shutil.ignore_patterns("__pycache__"))
-        self.link_skill(home, ROLE_SKILL[role])
-        self.expose_skill(bot, home, ROLE_SKILL[role])
+        for name in ROLE_SKILLS[role]:
+            self.link_skill(home, name)
+        self.expose_skills(bot, home, ROLE_SKILLS[role])
         return home
 
     def write_soul(self, home: Path, role: str) -> None:
-        soul = (self.pkg / "profiles" / role / "SOUL.md").read_text().rstrip() + "\n\n" + (self.pkg / "profiles" / "OPERATING.md").read_text() + "\n" + BOT_CODING_RULE + "\n"
+        operating = (self.pkg / "profiles" / "OPERATING.md").read_text()
+        if role not in LAUNCHING_ROLES:
+            operating = HANDOFF_SECTION.sub("", operating)
+        soul = (self.pkg / "profiles" / role / "SOUL.md").read_text().rstrip() + "\n\n" + operating + ("\n" + BOT_CODING_RULE + "\n" if role in CODING_RULE_ROLES else "")
         current = (home / "SOUL.md").read_text() if (home / "SOUL.md").exists() else None
         if current == soul:
             return
@@ -174,11 +186,23 @@ class Profiles:
             shutil.copy2(home / "SOUL.md", home / "SOUL.md.bak")
         (home / "SOUL.md").write_text(soul)
 
+    def role_line(self, role: str) -> str:
+        first = (self.pkg / "profiles" / role / "SOUL.md").read_text().split("\n\n", 1)[0]
+        return " ".join(re.split(r"(?<=\.)\s+", " ".join(first.split()))[:ROLE_LINE_SENTENCES])
+
+    def describe(self, bot: str, home: Path, role: str) -> None:
+        try:
+            if str(mapping(home / "profile.yaml").get("description") or "").strip():
+                return
+            hermes("-p", "default", "profile", "describe", bot, "--text", self.role_line(role))
+        except InstallError as err:
+            sys.stderr.write(f"notice: {bot}: this Hermes could not set the profile description, so the roster lists it without one: {self.reason(err.detail)}\n")
+
     def reapply(self, bot: str, role: str) -> None:
         home = self.home(bot)
         apply_profile(self.root, bot, self.pkg / "profiles" / role / "config.yaml")
         self.write_soul(home, role)
-        self.expose_skill(bot, home, ROLE_SKILL[role])
+        self.expose_skills(bot, home, ROLE_SKILLS[role])
 
     def subscription_in_use(self, bot: str) -> bool:
         return value_at(mapping(self.home(bot) / "config.yaml"), ("model", "provider")) == SUBSCRIPTION_PROVIDER
@@ -232,9 +256,10 @@ class Profiles:
             fcntl.flock(handle, fcntl.LOCK_EX)
             yield
 
-    def ensure_jobs(self, bot: str, spec: str, intervals: dict[str, str], slack_channel: str | None, enabled: bool, chief: str | None = None) -> JobChanges:
+    def ensure_jobs(self, bot: str, spec: str, intervals: dict[str, str], slack_channel: str | None, enabled: bool, chief: str | None = None,
+                    features: frozenset[str] = frozenset()) -> JobChanges:
         with self.job_lock(bot):
-            return self.register_jobs(bot, spec, intervals, slack_channel, enabled, chief)
+            return self.register_jobs(bot, spec, intervals, slack_channel, enabled, chief, features)
 
     def keep_one(self, bot: str, copies: dict[str, list[dict]], wanted: set[str], records: dict[str, dict]) -> tuple[dict[str, dict], list[str]]:
         kept: dict[str, dict] = {}
@@ -261,8 +286,11 @@ class Profiles:
                 named.setdefault(kit_name, []).append({**copy, "misnamed": True} if kit_name != name else copy)
         return {name: sorted(found, key=lambda c: "misnamed" in c) for name, found in named.items()}
 
-    def register_jobs(self, bot: str, spec: str, intervals: dict[str, str], slack_channel: str | None, enabled: bool, chief: str | None = None) -> JobChanges:
-        jobs = cron_spec(self.pkg / "cron" / spec, bot, chief)
+    def register_jobs(self, bot: str, spec: str, intervals: dict[str, str], slack_channel: str | None, enabled: bool, chief: str | None = None,
+                      features: frozenset[str] = frozenset()) -> JobChanges:
+        listed = cron_spec(self.pkg / "cron" / spec, bot, chief)
+        jobs = [job for job in listed if job["needs"] is None or job["needs"] in features]
+        unwanted = tuple(job["name"] for job in listed if job not in jobs)
         records = self.job_records(bot)
         existing, duplicates = self.keep_one(bot, self.by_kit_name(cron_copies(hermes("-p", bot, "cron", "list", "--all")), jobs), {job["name"] for job in jobs}, records)
         scripts = {job["name"]: self.job_script(bot, self.pkg / "cron" / "scripts" / job["script"]) for job in jobs if job["script"]}
@@ -305,7 +333,7 @@ class Profiles:
             if enabled and not current["enabled"] and (records.get(job["name"]) or {}).get("awaiting_login") is True:
                 hermes("-p", bot, "cron", "resume", current["id"])
                 edited = True
-        removed = self.retire_jobs(bot, RETIRED_JOBS.get(spec, ()), existing, {target.name for target, _ in scripts.values()})
+        removed = self.retire_jobs(bot, (*RETIRED_JOBS.get(spec, ()), *unwanted), existing, {target.name for target, _ in scripts.values()})
         if created or edited or removed or duplicates:
             waiting = set() if enabled else {*created, *(name for name, record in records.items() if record.get("awaiting_login") is True)}
             self.record_jobs(bot, digests, waiting)

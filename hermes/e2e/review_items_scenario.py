@@ -5,6 +5,8 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import chief_skill
+import dispatch_skill
 from kanban_scenario import BOT, CHIEF, PROJECT, Board
 from session_summary_scenario import claude_calls, writes
 
@@ -232,10 +234,10 @@ def reviews_scenario(run: Run) -> None:
              after_first == asked + 1 and not any(r["action"] == "steer-failed" for r in second) and after_first == len(sent())
              and [r["action"] for r in first] == ["steer-failed"] and "is archived" in first[0]["line"] and "ready card" in first[0]["line"], json.dumps([first, second])[:400])
 
-    skill = (SKILLS / "dispatch" / "SKILL.md").read_text()
-    chief_skill = (SKILLS / "chief" / "SKILL.md").read_text()
+    skill = dispatch_skill.all_text()
+    chief_text = chief_skill.all_text()
     run.step("the dispatch skill describes the item commands in one table row and the gate's line once, and the chief skill has no review notice and waives only an owner question",
              skill.count("| `faker-kit item scan [--dry-run]`") == 1 and skill.count("a line starting `faker-kit item scan:`") == 1
-             and chief_skill.count("has an open review item") == 0 and chief_skill.count("faker-kit item waive <card>") == 1,
-             f"{skill.count('faker-kit item scan')} / {chief_skill.count('review item')}")
+             and chief_text.count("has an open review item") == 0 and chief_text.count("faker-kit item waive <card>") == 1,
+             f"{skill.count('faker-kit item scan')} / {chief_text.count('review item')}")
     run.step("review items: no pass above merged, replied, resolved, opened a session or wrote to GitHub", not run.merged() and len(writes(run)) == before_writes, "")

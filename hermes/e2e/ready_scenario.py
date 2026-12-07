@@ -113,6 +113,15 @@ def ready_scenario(run: Run, check_run: Callable[..., dict], workflow_run: Calla
     run.step("ready: a second run changes nothing and prints unchanged", twice.get("result") == "unchanged" and twice["marked"] == [] and twice["lines"] == [] and graphql() == calls
              and drafts() == after, again[1].strip()[:200])
 
+    unit_pull(34, "unit-wip")
+    unit_pull(35, "unit-slow")
+    gate = {**check_run("WIP", 3400, "", "in_progress"), "app": {"slug": "wip"}}
+    run.update_gh(lambda gh: (gh["check_runs"][head_of(34)].append(gate), gh["check_runs"][head_of(35)].append(check_run("e2e", 3500, "", "in_progress"))))
+    wip = json_of(project("loop", "ready", "--dry-run"))
+    run.step("ready: a draft whose only unfinished check is the WIP app's draft gate is marked ready, and a draft with a real check still running is not",
+             [r["pr"] for r in wip["would_mark"]] == [34] and "checks have not all passed (0 failed, 1 pending)" in reasons(wip).get(35, ""), json.dumps(wip)[:400])
+    run.update_gh(lambda gh: gh.update(pulls=[p for p in gh["pulls"] if p["number"] not in (34, 35)]))
+
     unit_pull(28, "unit-h", card="ready")
     run.update_gh(lambda gh: next(p for p in gh["pulls"] if p["number"] == 28).update(race_after_list=head_of(98)))
     moved = json_of(project("loop", "ready"))

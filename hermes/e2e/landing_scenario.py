@@ -130,7 +130,7 @@ def landing_scenario(run: Run, machine_yaml: str, check_run: Callable[..., dict]
     pr(4, "edge-files", files=rows_of(15), changed=15)
     pr(5, "big-lines", additions=300, deletions=101)
     pr(6, "many-files", files=rows_of(16), changed=16)
-    pr(7, "sensitive-path", files=rows_of(2, (".github/workflows/ci.yml",)), changed=2)
+    pr(7, "sensitive-path", files=rows_of(2, (".github/CODEOWNERS",)), changed=2)
     pr(8, "rename-out", files=[{"filename": "src/util.py", "previous_filename": "src/auth/login.py", "status": "renamed", "patch": PATCH, "changes": 2}], changed=1)
     pr(9, "incomplete-list", files=rows_of(3), changed=40, session=None)
     pr(10, "manifest", files=rows_of(1, ("web/package.json",)), changed=1, extra={"Backend": "t3code", "Thread": "thread-77"})
@@ -158,6 +158,9 @@ def landing_scenario(run: Run, machine_yaml: str, check_run: Callable[..., dict]
              entry.get("model") == "sonnet" and entry.get("effort") == "low" and "Do not push, commit, edit, approve, merge or review on GitHub" in prompt
              and "Verification: approved" in prompt and "Status rule" in prompt and token in prompt and HOOK_KEY not in prompt and not leaked,
              prompt[:200])
+    run.step("landing: the verification prompt has the verifier name what it could not run under `Not run:`, and never approve a big change from green CI that skips the changed behaviour",
+             "under `Not run:`, each build, test or run you could not do and why" in prompt and "A change over 400 changed lines or 15 files is never approved from green CI alone "
+             "when CI does not run the changed behaviour: answer `Verification: changes needed` and make the first finding what is unverified" in prompt, prompt[-900:])
 
     second = land()
     third = land()
@@ -233,7 +236,7 @@ def landing_scenario(run: Run, machine_yaml: str, check_run: Callable[..., dict]
              json.dumps(quiet)[:400])
 
     pr(6, "many-files", version=1, files=rows_of(16, patch=OTHER_PATCH), changed=16)
-    pr(7, "sensitive-path", version=1, files=rows_of(2, (".github/workflows/ci.yml",)), changed=2)
+    pr(7, "sensitive-path", version=1, files=rows_of(2, (".github/CODEOWNERS",)), changed=2)
     pushed = land()
     count_at = {unit: verify_of(unit)[2] for unit in ("many-files", "sensitive-path")}
     run.step("landing: a push that changes the diff after a rejection gets a new verification, which counts as the second; a push with the same diff keeps the rejection and starts none",
@@ -327,7 +330,7 @@ def landing_scenario(run: Run, machine_yaml: str, check_run: Callable[..., dict]
     }
     for number, (_, setup, _) in cases.items():
         version = 1 if number in (17, 18, 19) else 0
-        pr(number, f"approval-{number}", version=version, additions=500, **({"files": rows_of(1, (".github/workflows/ci.yml",))} if number == 22 else {}))
+        pr(number, f"approval-{number}", version=version, additions=500, **({"files": rows_of(1, (".github/CODEOWNERS",))} if number == 22 else {}))
         setup()
     outcomes = {number: project("merge", "--pr", str(number)) for number in cases}
     wrong = [f"{number} {label}: {outcomes[number][2].strip()[:100]}" for number, (label, _, lands) in cases.items() if (outcomes[number][0] == 0) != lands]
@@ -380,6 +383,25 @@ def landing_scenario(run: Run, machine_yaml: str, check_run: Callable[..., dict]
     assert report(57, "done")[0] == 0
     assert 57 in {row["pr"] for row in land()["merged"]}
 
+    pr(60, "owner-lines", additions=1400, deletions=101)
+    pr(61, "edge-owner", additions=1500, deletions=0, files=rows_of(50), changed=50)
+    assert {row["pr"] for row in land()["verifying"] if row.get("action") == "started"} == {60, 61}
+    for number in (60, 61):
+        comment(number, "Verification: approved")
+        assert report(number, "done")[0] == 0
+    pr(62, "owner-files", files=rows_of(51), changed=51)
+    run.update_gh(lambda gh: gh["reviews"].setdefault("62", []).append({"id": 9062, "user": {"login": "reviewer"}, "state": "APPROVED", "commit_id": head_of(62), "submitted_at": POSTED}))
+    count = len(starts())
+    big = land()
+    told = {row["pr"]: row for row in big["holds"]}
+    run.step("landing: a checked pull request over 1500 changed lines or 50 files is never merged by the kit and asks for the owner with one line each, while one exactly at the limits merges",
+             61 in merged() and not {60, 62} & set(merged()) and len(starts()) == count and all(told[n]["owner"] and "the owner merges big pull requests" in told[n]["reason"] for n in (60, 62))
+             and [sum(f"#{n} " in row["line"] and "ask the owner" in row["line"] for row in big["lines"]) for n in (60, 62)] == [1, 1], json.dumps(big)[:700])
+    refused_big = project("merge", "--pr", "60")
+    owner_merge = run.kit("merge", "--pr", "60", "--owner-approved", bot=BOT)
+    run.step("landing: the bot's own merge of that big pull request is refused with the owner named, and the owner's own request merges it",
+             refused_big[0] != 0 and "ask the owner" in refused_big[2] and owner_merge[0] == 0 and merged()[-1] == 60 and 62 not in merged(), refused_big[2][:300] + owner_merge[2][:200])
+
     pr(58, "silent-done", additions=500)
     pr(59, "lying-done", additions=500)
     assert len([row for row in land()["verifying"] if row.get("action") == "started"]) == 2
@@ -417,6 +439,26 @@ def landing_scenario(run: Run, machine_yaml: str, check_run: Callable[..., dict]
              not {29, 30, 31} & set(merged()) and not {29, 30, 31} & {row["pr"] for row in [*untouched["verifying"], *untouched["holds"], *untouched["waiting"]]} and all(d[0] != 0 for d in direct)
              and pulls()[29]["draft"] is True and "ready_calls" not in run.gh_now() and len(starts()) == count, json.dumps(untouched)[:300] + "".join(d[2][:80] for d in direct))
 
+    run.update_gh(lambda gh: [p.update(state="closed") for p in gh["pulls"] if p["state"] == "open"])
+    pr(36, "workflow-pass", files=rows_of(1, (".github/workflows/ci.yml",)), changed=1)
+    pr(37, "workflow-merge", files=rows_of(1, (".github/workflows/ci.yml",)), changed=1)
+    pr(38, "workflow-dispatch", files=rows_of(2, (".github/workflows/x.yml", ".agents/dispatch.json")), changed=2)
+    pr(39, "guard-path", files=rows_of(2, ("hermes/plugin/faker_kit_guard/policy.py",)), changed=2)
+    pr(35, "other-github", files=rows_of(1, (".github/actions/setup/action.yml",)), changed=1)
+    bot_merge = project("merge", "--pr", "37")
+    refused_workflow_dispatch = project("merge", "--pr", "38")
+    refused_guard = project("merge", "--pr", "39")
+    refused_other = project("merge", "--pr", "35")
+    workflows = land()
+    run.step("landing: a pull request that touches only .github/workflows/ci.yml lands as simple, by the bot's own merge and by the pass, on its exact head",
+             bot_merge[0] == 0 and 37 in merged() and 36 in merged() and 36 in {row["pr"] for row in workflows["merged"]}
+             and [m["sha"] for m in run.merged() if m["pr"] in (36, 37)] == [head_of(37), head_of(36)], bot_merge[1][:200] + bot_merge[2][:200] + json.dumps(workflows)[:300])
+    run.step("landing: a workflow file next to .agents/dispatch.json is refused for the dispatch file alone, and a guard path and another .github/ file still need an independent check",
+             not {38, 39, 35} & set(merged()) and all(r[0] != 0 for r in (refused_workflow_dispatch, refused_guard, refused_other))
+             and all("needs an independent check" in r[2] for r in (refused_guard, refused_other))
+             and "changes .agents/dispatch.json" in refused_workflow_dispatch[2] and "workflows" not in refused_workflow_dispatch[2]
+             and "hermes/plugin/faker_kit_guard/policy.py" in refused_guard[2] and ".github/actions/setup/action.yml" in refused_other[2],
+             " | ".join(r[2].strip()[:160] for r in (refused_workflow_dispatch, refused_guard, refused_other)))
     run.update_gh(lambda gh: [p.update(state="closed") for p in gh["pulls"] if p["state"] == "open"])
     pr(40, "bulk-big", additions=500)
     pr(41, "bulk-simple")
@@ -480,4 +522,32 @@ def landing_scenario(run: Run, machine_yaml: str, check_run: Callable[..., dict]
     secrets = [HOOK_KEY, token, *(found[2:3] if found else ())]
     run.step("landing: no webhook secret, token or key of any verification reached the GitHub or Hermes call logs or a card, and the nonce reached only cards, never GitHub",
              found is not None and not [s[:8] for s in secrets if s in logs + cards] and found[1] not in run.gh_log.read_text() and found[1] in cards, "")
+    pr(60, "needs-mac", additions=500, extra={"Verify": f"rejected {head_of(60)} 2 {run.clock - 60} - {'a' * 16} -"})
+    no_mac = land()
+    held_first = field("needs-mac", "Owner-hold")
+    guard = run.team / "guard.yaml"
+    kept_guard = guard.read_text()
+    guard.write_text(kept_guard + "\nt3code_projects:\n  acme/shop: proj-mac\n")
+    with_mac = land()
+    handoff = next((line["line"] for line in with_mac["lines"] if line["key"] == f"60:{head_of(60)}:mac"), "")
+    held_then, held_now = field("needs-mac", "Owner-hold"), [row["owner"] for row in with_mac["holds"] if row["pr"] == 60]
+    run.step("landing: a pull request the cloud rejected twice is kept for the owner on its card, and with a T3 project for the repository the bot hands it to the Mac and nobody asks the owner",
+             any(line["key"] == f"60:{head_of(60)}:owner" and "the chief ask the owner" in line["line"] for line in no_mac["lines"]) and held_now == [False] and held_then == ""
+             and held_first.startswith(f"{head_of(60)} the verification found problems twice")
+             and "NEEDS-MAC-TEST: yes" in handoff and "on its own branch dispatch/" in handoff and "loop close needs-mac --as superseded" in handoff and "loop unit needs-mac-2" in handoff
+             and "--pr 60" in handoff, json.dumps([held_first, held_then, held_now, handoff[:700]]))
+    closed = project("loop", "close", "needs-mac", "--as", "superseded", "--reason", "continued on the Mac by needs-mac-2")
+    opened = project("loop", "unit", "needs-mac-2", "--title", "Visitors search on the Mac", "--pr", "60")
+    again = land()
+    run.step("landing: the two card commands of that line work, the new unit owns the pull request, and its result is checked afresh",
+             closed[0] == 0 and opened[0] == 0 and any(row["pr"] == 60 and row["unit"] == "needs-mac-2" and row.get("action") == "started" for row in again["verifying"]),
+             closed[2] + opened[2] + json.dumps(again)[:500])
+    guard.write_text(kept_guard)
+    pr(61, "shared-branch")
+    mate = "b" * 16
+    board.add_card(key("shared-mate"), "FK-61 shared-mate", unit_body("shared-mate", 61, GOAL, None, {"Launch-nonce": mate}), status="ready")
+    SessionReports(run.team, BOT, lambda: run.clock).launch("shared-mate", mate)
+    shared = land("--dry-run")
+    run.step("landing: a simple green pull request waits while the session of another open unit on it still runs", 61 not in [row["pr"] for row in shared["would_merge"]]
+             and any(row["pr"] == 61 and "just started" in row["reason"] for row in shared["holds"]), json.dumps(shared)[:600])
     run.step("landing: no pull request merged twice", len(merged()) == len(set(merged())), json.dumps(merged()))
