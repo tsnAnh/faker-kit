@@ -6,24 +6,31 @@ from dataclasses import dataclass
 
 KIT_OWNED = True
 
-RED, STUCK, GREEN, MERGED = "red", "stuck", "green", "merged"
+RED, STUCK, GREEN, MERGED, DONE = "red", "stuck", "green", "merged", "done"
 OWNER_DECIDES = "owner-decides"
 MAIN_RED = "main-red"
 MAIN_KEY_PREFIX = "main|"
 TWO_WRITERS = "two-writers"
 WRITERS_KEY_PREFIX = "writers|"
-EVENTS = (RED, STUCK, GREEN, OWNER_DECIDES, MERGED)
+EVENTS = (RED, STUCK, GREEN, OWNER_DECIDES, MERGED, DONE)
+ONCE_PER_PULL = (MERGED, DONE)
 MESSAGE = "msg"
 MAX_MESSAGES = 4
 STUCK_IDLE_SECONDS = 90 * 60
 START_WINDOW_SECONDS = 24 * 3600
 MERGED_WINDOW_SECONDS = 24 * 3600
+DONE_WINDOW_SECONDS = 24 * 3600
+TITLE_CHARS = 80
 CHIEF_ORIGIN, OWNER_ORIGIN = "chief", "owner"
 TOLD_ORIGINS = (CHIEF_ORIGIN, OWNER_ORIGIN)
 OPEN, CLOSED, MERGED_STATE = "open", "closed", "merged"
 CI_RED, CI_GREEN, CI_OTHER = "red", "green", "other"
 CI_STATES = (CI_RED, CI_GREEN, CI_OTHER)
 PR_STATES = (OPEN, CLOSED, MERGED_STATE)
+CI_WORDS = {"passed": "passed", "pending": "running", "running_over_limit": "running", "failed": "failed", "billing_blocked": "not started: billing",
+            "never_started": "not started: no runner", "queued_over_threshold": "not started: no runner"}
+CI_UNREAD = ""
+CI_NOTES = (CI_UNREAD, *dict.fromkeys(CI_WORDS.values()))
 
 
 @dataclass(frozen=True)
@@ -46,32 +53,39 @@ class Seen:
     owner_reason: str
     fixing: str
     jobs: tuple[int, ...]
+    title: str
+    ci_note: str
+    finished_ago: float | None
+    asks: tuple[str, ...]
 
     def row(self) -> dict:
         return {"project": self.project, "pr": self.number, "unit": self.unit, "origin": self.origin, "url": self.url, "state": self.state, "draft": self.draft, "ci": self.ci,
                 "failed": list(self.failed), "idle": self.idle, "merged_ago": self.merged_ago, "followup_ended": self.followup_ended, "asked": self.asked,
-                "owner_reason": self.owner_reason, "fixing": self.fixing, "jobs": list(self.jobs)}
+                "owner_reason": self.owner_reason, "fixing": self.fixing, "jobs": list(self.jobs), "title": self.title, "ci_note": self.ci_note, "finished_ago": self.finished_ago,
+                "asks": list(self.asks)}
 
 
 def seen_of(row: object) -> Seen | None:
     if not isinstance(row, Mapping):
         return None
-    texts = [row.get(name) for name in ("project", "unit", "origin", "url", "state", "ci", "fixing", "owner_reason")]
+    texts = [row.get(name) for name in ("project", "unit", "origin", "url", "state", "ci", "fixing", "owner_reason", "title", "ci_note")]
     flags = [row.get(name) for name in ("draft", "followup_ended", "asked")]
-    seconds = [row.get(name) for name in ("idle", "merged_ago")]
-    failed, jobs = row.get("failed"), row.get("jobs")
+    seconds = [row.get(name) for name in ("idle", "merged_ago", "finished_ago")]
+    failed, jobs, asks = row.get("failed"), row.get("jobs"), row.get("asks")
     number = row.get("pr")
     if (not all(isinstance(text, str) for text in texts) or not all(isinstance(flag, bool) for flag in flags) or not isinstance(number, int) or isinstance(number, bool)
             or not all(value is None or (isinstance(value, int | float) and not isinstance(value, bool)) for value in seconds)
             or not isinstance(failed, list) or not all(isinstance(name, str) for name in failed)
-            or not isinstance(jobs, list) or not all(isinstance(job, int) and not isinstance(job, bool) for job in jobs)):
+            or not isinstance(jobs, list) or not all(isinstance(job, int) and not isinstance(job, bool) for job in jobs)
+            or not isinstance(asks, list) or not all(isinstance(name, str) for name in asks)):
         return None
-    project, unit, origin, url, state, ci, fixing, owner_reason = (str(text) for text in texts)
-    if state not in PR_STATES or ci not in CI_STATES:
+    project, unit, origin, url, state, ci, fixing, owner_reason, title, ci_note = (str(text) for text in texts)
+    if state not in PR_STATES or ci not in CI_STATES or ci_note not in CI_NOTES:
         return None
-    idle, merged_ago = (None if value is None else float(value) for value in seconds)
+    idle, merged_ago, finished_ago = (None if value is None else float(value) for value in seconds)
     draft, ended, asked = (bool(flag) for flag in flags)
-    return Seen(project, number, unit, origin, url, state, draft, ci, tuple(str(name) for name in failed), idle, merged_ago, ended, asked, owner_reason, fixing, tuple(jobs))
+    return Seen(project, number, unit, origin, url, state, draft, ci, tuple(str(name) for name in failed), idle, merged_ago, ended, asked, owner_reason, fixing, tuple(jobs),
+                title, ci_note, finished_ago, tuple(str(name) for name in asks))
 
 
 def key(scope: str, event: str, phase: int | None = None) -> str:
@@ -108,7 +122,20 @@ def merged_now(seen: Seen) -> bool:
     return seen.origin == OWNER_ORIGIN and seen.merged_ago is not None and seen.merged_ago <= MERGED_WINDOW_SECONDS
 
 
+def ci_words(kind: str, running: bool) -> str:
+    return CI_WORDS["pending"] if kind == "failed" and running else CI_WORDS.get(kind, CI_UNREAD)
+
+
+def done_now(seen: Seen) -> bool:
+    return seen.finished_ago is not None and seen.finished_ago <= DONE_WINDOW_SECONDS
+
+
 def open_events(seen: Seen, scope: str, told: Collection[str]) -> list[str]:
+    done = [DONE] if done_now(seen) and key(scope, DONE) not in told else []
+    return done + ci_events(seen, scope, told)
+
+
+def ci_events(seen: Seen, scope: str, told: Collection[str]) -> list[str]:
     phase = phase_of(scope, told)
     red_told = key(scope, RED, phase) in told
     if seen.ci == CI_RED:
@@ -136,5 +163,5 @@ def decide(seen: Seen, scope: str, told: Collection[str]) -> Story | None:
     if not events:
         return None
     phase = phase_of(scope, told)
-    keys = [owner_key(seen, scope) if event == OWNER_DECIDES else key(scope, event, None if event == MERGED else phase) for event in events]
+    keys = [owner_key(seen, scope) if event == OWNER_DECIDES else key(scope, event, None if event in ONCE_PER_PULL else phase) for event in events]
     return Story(tuple(events), (*keys, key(scope, MESSAGE, messages_of(scope, told) + 1)))
