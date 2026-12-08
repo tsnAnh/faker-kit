@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from faker_kit_item_scan import Scan, close_card, ended_pulls, pr_of
-from faker_kit_items import card_twin, is_item, open_item
+from faker_kit_items import card_twin, is_item, open_item, outlives_merge
 from faker_kit_kanban import Card
 
 KIT_OWNED = True
@@ -19,7 +19,7 @@ def added_of(card: Card) -> tuple[float, str]:
 
 
 def plan_closes(held: list[Card], ended: dict[int, str]) -> tuple[list[tuple[Card, str]], list[tuple[Card, str]]]:
-    gone = [(c, f"PR #{pr_of(c)} {ended[pr_of(c)]}") for c in sorted(held, key=added_of) if pr_of(c) in ended]
+    gone = [(c, f"PR #{pr_of(c)} {ended[pr_of(c)]}") for c in sorted(held, key=added_of) if pr_of(c) in ended and not outlives_merge(c, ended[pr_of(c)])]
     gone_ids = {c.id for c, _ in gone}
     kept: dict[str, Card] = {}
     duplicates: list[tuple[Card, str]] = []

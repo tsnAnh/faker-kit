@@ -434,5 +434,13 @@ def summary_scenario(run: Run) -> None:
              "archived orders" not in json.dumps(row) and "archived orders" not in lines[0] and "archived orders" not in task(gate_card[0]["card"])["title"]
              and "archived orders" in listed_ask["text"] and "<untrusted" in listed_ask["text"], json.dumps(row)[:200])
 
+    run.update_gh(lambda state: next(p for p in state["pulls"] if p["number"] == 38).update(state="closed", merged_at="2026-10-10T00:00:00Z", merge_commit_sha=commit_of(38)))
+    held_ask = [r["card"] for r in cards("sum-gate") if r["class"] == "owner_question"]
+    scanned()
+    deduped = json.loads(project("item", "dedupe")[1])
+    run.step("item scan and item dedupe: a merge is not the owner's answer, so the owner question of a merged pull request stays open with no close recorded",
+             len(held_ask) == 1 and [r["card"] for r in cards("sum-gate") if r["class"] == "owner_question"] == held_ask and not any("PR #38" in line for line in histories("sum-gate"))
+             and held_ask[0] not in {r["card"] for r in deduped["rows"]}, json.dumps(deduped)[:300])
+
     run.step("summary items: nothing above wrote to GitHub, started a session or merged", gh_writes() == written and claude_calls(run) == claude and not run.merged(),
              f"writes={gh_writes() - written} claude={claude_calls(run) - claude}")

@@ -21,6 +21,7 @@ from faker_kit_items import (
     item_twin,
     new_item_card,
     open_item,
+    outlives_merge,
     steer_message,
     steer_record,
     with_close,
@@ -233,7 +234,7 @@ def run_scan(scan: Scan, dry_run: bool, only_pr: int | None = None) -> dict:
     rows += unreadable
     for card in unlisted:
         number = pr_of(card)
-        if number not in ended:
+        if number not in ended or outlives_merge(card, ended[number]):
             continue
         reason = f"PR #{number} {ended[number]}"
         rows.append({"pr": number, "card": card.id, "action": "would close" if dry_run else "closed", "reason": reason})

@@ -169,6 +169,10 @@ def is_item(card: Card, project: str | None = None) -> bool:
     return fields.get("Kind") == ITEM_KIND and (project is None or fields.get("Project") == project)
 
 
+def outlives_merge(card: Card, ended: str) -> bool:
+    return ended == "merged" and card.header is not None and card.header.fields.get("Item") == OWNER_QUESTION
+
+
 def open_item(card: Card) -> bool:
     return card.header is not None and not card.archived and card.header.fields.get("State") == OPEN
 
