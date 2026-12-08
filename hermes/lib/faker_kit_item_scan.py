@@ -90,12 +90,13 @@ def pr_of(card: Card) -> int:
     return int(card.header.fields.get("PRs", "0") or 0) if card.header else 0
 
 
-def close_card(scan: Scan, card: Card, reason: str) -> None:
+def close_card(scan: Scan, card: Card, reason: str) -> bool:
     fresh = scan.kanban.find_card(card.key or "")
     if fresh is None or fresh.header is None or not open_item(fresh):
-        return
+        return False
     scan.kanban.edit_body(fresh.id, with_close(fresh.header, "closed", reason, scan.now()))
     scan.kanban.archive(fresh.id)
+    return True
 
 
 def send(scan: Scan, card: Card, item: Item, unit: str, session: str, row: dict) -> dict:

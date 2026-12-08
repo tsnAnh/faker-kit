@@ -39,11 +39,11 @@ def run_dedupe(scan: Scan, dry_run: bool) -> dict:
     gone, duplicates = plan_closes([c for c in held if pr_of(c) not in skipped], ended)
     planned = [*gone, *duplicates]
     batch = planned[:MAX_CLOSES]
+    closed = 0
     if batch and not dry_run:
         with scan.locked():
             scan.kanban.require_external()
-            for card, reason in batch:
-                close_card(scan, card, reason)
+            closed = sum(close_card(scan, card, reason) for card, reason in batch)
     return {"dry_run": dry_run, "examined": len(held), "pr_ended": len(gone), "duplicates": len(duplicates), "kept": len(held) - len(planned),
-            "closed": 0 if dry_run else len(batch), "remaining": len(planned) - len(batch), "unreadable_prs": sorted(skipped),
+            "closed": closed, "remaining": len(planned) - len(batch), "unreadable_prs": sorted(skipped),
             "rows": [{"card": c.id, "pr": pr_of(c), "reason": why} for c, why in batch[:MAX_ROWS]]}
