@@ -60,6 +60,13 @@ def flood_scenarios(run: Run, board: Board, project: Callable[..., tuple[int, st
     def claude_thread(ident: str, root: int, body: str, line: int, resolved: bool = False) -> dict:
         return {**thread(ident, root, "claude", body, stamp(run, 5), resolved, "Bot"), "line": line}
 
+    same_text = "Please name this better."
+    open_comments = len([c for c in cards("review-no-session") if c["class"] == "comment_open"])
+    feed(25, comments=[comment(9200, "carol", same_text, stamp(run, 30)), comment(9201, "carol", same_text, stamp(run, 29), line=9, original_line=9)])
+    scan()
+    run.step("review items: the same comment text at another line of the same file is a second finding, because only a re-raised thread folds by file",
+             len([c for c in cards("review-no-session") if c["class"] == "comment_open"]) == open_comments + 1, json.dumps(cards("review-no-session"))[:300])
+
     run.update_gh(lambda state: state["pulls"].append(pull(30, "review-flood")))
     assert project("loop", "unit", "review-flood", "--title", "Visitors see change 30", "--pr", "30")[0] == 0
     first = claude_thread("PRRT_flood1", 7101, finding, 12)

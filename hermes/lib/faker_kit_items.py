@@ -79,7 +79,7 @@ def item_key(project: str, source: str, pr: int, ident: str) -> str:
 
 
 def twin_ident(project: str, pr: int, source: str, cls: str, unit: str, reviewer: str, where: str, quote: str) -> str:
-    place = LINE_SUFFIX.sub("", where) if source == SOURCE_REVIEW else ""
+    place = "" if source != SOURCE_REVIEW else LINE_SUFFIX.sub("", where) if cls == THREAD_UNRESOLVED else where
     parts = (project, str(pr), source, cls, unit, reviewer.lower(), place, " ".join(quote.lower().split()))
     return hashlib.sha256("\0".join(parts).encode()).hexdigest()[:16]
 
