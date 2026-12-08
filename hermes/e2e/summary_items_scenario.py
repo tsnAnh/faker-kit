@@ -256,7 +256,7 @@ def summary_scenario(run: Run) -> None:
     run.step("item scan: an item whose pull request was closed without merging is closed with the pull request's own reason and never the review thread's, while it stays open as long as the "
              "pull request is open",
              actions(abandoned) == [("owner_question", "created")] and len(kept) == 1 and cards("sum-abandoned") == [] and len(cards("sum-abandoned", "archived")) == 1
-             and histories("sum-abandoned") == ["History: closed: the pull request is no longer open"], json.dumps(histories("sum-abandoned")))
+             and histories("sum-abandoned") == ["History: closed: PR #40 closed"], json.dumps(histories("sum-abandoned")))
 
     says(41, "Closing summary:\n\n**Done**\n- Added the timebox.\n\n**Open questions**\n- Say if the 3h timebox should be 8h\n\n**Owner decisions**\n- None\n\n"
              "**Defaults taken**\n- Kept the 3h timebox.\n")
@@ -315,10 +315,6 @@ def summary_scenario(run: Run) -> None:
              waiting.get("sum-land", {}).get("items") == [land_card] and "sum-land" not in held["entries"]["merged"] and state_of("sum-land") not in ("merged", "done")
              and board.by_key()[key("sum-land")]["status"] != "done" and part_row is not None and "sum-note" in held["entries"]["merged"], json.dumps(held["entries"]["waiting_on_units"])[:300])
 
-    scanned()
-    run.step("item scan: a merged pull request keeps its open items, because the unit waits for them and a merge is not an answer",
-             len(cards("sum-land")) == 1 and len(cards("sum-ask")) == 1 and len(cards("sum-all")) == 5 and histories("sum-land") == [], json.dumps(histories("sum-land")))
-
     closed = project("item", "close", land_card, "--resolution", "removed the legacy export path in the same release")
     done_card = task(land_card)
     run.step("item close: the project bot releases a follow-up item with its resolution, the card is archived and its history shows the resolution",
@@ -365,6 +361,12 @@ def summary_scenario(run: Run) -> None:
     run.step("loop check: once every item of a unit is closed or waived its unit no longer lists summary_item_open",
              not any(f["subject"] in ("unit sum-land", "unit sum-ask", "unit sum-note") for f in still),
              json.dumps(still)[:200])
+
+    open_before = len(cards("sum-all"))
+    scanned()
+    run.step("item scan: a merged pull request closes every item it left open with the plain reason `PR #N merged`, and a second scan changes nothing",
+             open_before == 4 and cards("sum-all") == [] and len(cards("sum-all", "archived")) == 5
+             and histories("sum-all").count("History: closed: PR #31 merged") == 4 and scanned()["items"] == [], json.dumps(histories("sum-all"))[:200])
 
     work = run.root / "gate"
     scripts = work / "scripts"
