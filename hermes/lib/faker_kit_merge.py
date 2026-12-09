@@ -501,7 +501,10 @@ def merge_verdict(snapshot: Snapshot) -> Verdict:
     findings, failed, pending = check_findings(evidence.check_runs, evidence.statuses, head_runs, head, repo, pr, default, evidence.head_ref, evidence.opened, evidence.workflows_match)
     stuck = evidence.ci if evidence.ci is not None and evidence.ci.stuck else None
     platform_failing, platform_waiting = platform_findings(snapshot)
-    if snapshot.override is not None or (snapshot.owner_approved and stuck and stuck.kind != NO_CHECKS_AT_ALL):
+    lifts_stuck = bool(snapshot.owner_approved and stuck and stuck.kind != NO_CHECKS_AT_ALL)
+    if lifts_stuck and snapshot.override is None and (failed or platform_failing):
+        return Block(platform_failing[0] if platform_failing else f"checks have not all passed ({failed} failed); the owner's request lifts only checks stuck queued, never a failed one")
+    if snapshot.override is not None or lifts_stuck:
         return Merge((*([stuck.text] if stuck else []), *findings, *platform_failing, *platform_waiting))
     if stuck:
         return Block(stuck.text)

@@ -76,6 +76,13 @@ def merge_flexible_scenario(run: Run, bed_type: Callable[[Run], OwnerBed], check
         run.step("merge flexible 6: a failed check is not a stuck one, and the owner's request without the override command still refuses it",
                  bed.refused(result, "1 failed"), result[2].strip())
 
+        bed.gates()
+        stale = (datetime.fromtimestamp(run.clock, UTC) - timedelta(hours=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        run.update_gh(lambda state: state["check_runs"].__setitem__(head, [{**check_run("check", 20100, "", "queued"), "created_at": stale}, check_run("lint", 20101, "failure")]))
+        result = asks("merge #1", **OWNER_HOOK)
+        run.step("merge flexible 6b: one check stuck queued next to one failed check still refuses on the owner's request, and merges nothing",
+                 bed.refused(result, "1 failed") and bed.landed == len(run.merged()), result[2].strip() or result[1].strip())
+
         chief_says = STAMP.format(name="chó đầu đàn", handle=CHIEF) + 'Owner said (verbatim): "merge #1"'
         bed.gates()
         refused_turns = (
