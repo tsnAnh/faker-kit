@@ -4,4 +4,4 @@ faker-kit is a kit of agent skills for Claude Code plus the Hermes bot module in
 
 ## Review guidelines
 
-REVIEW.md is the review checklist and its Blocking rules are P1; items 2 to 5 hold the merge-gate, secret and guard invariants. Do not comment on what CI enforces.
+REVIEW.md is the review checklist and its Blocking rules are P1; items 2 to 5 hold the merge-gate, secret and guard invariants. Do not comment on what CI enforces. A `DELIVERABLE: mockup` unit opens no pull request either: the session returns one self-contained HTML block in its final message, the unit closes the same way on that message, and the project bot returns the files on the surface the owner asked on.

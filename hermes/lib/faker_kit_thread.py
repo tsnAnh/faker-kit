@@ -13,7 +13,8 @@ THREAD_ID = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._:-]{0,99}\Z")
 USAGE = "faker-kit loop thread <unit-id> --state running|completed|failed|interrupted [--thread <threadId>]"
 NEEDS_VERDICT = ("thread completed, no PR: needs a verdict; read the thread, then faker-kit loop close <unit> --reason \"<what it delivered>\" --as folded, "
                  "or launch a follow-up unit with faker-kit loop unit <new-id> --title \"<phrase>\"")
-NEEDS_REPORT = ("session finished, no PR (an ops unit closes on its report): read what it reported, then printf '%s' \"<what changed and the evidence it verified with: logs, a check result>\" | "
+NEEDS_REPORT = ("session finished, no PR (an ops unit closes on its report, a mockup unit on its final message with the HTML): read what it reported, "
+                "then printf '%s' \"<what changed and the evidence it verified with: logs, a check result; a mockup's final message>\" | "
                 "faker-kit loop close <unit> --as verified --evidence -")
 NEEDS_DECISION = ("thread {state}: needs a decision; replace it once yourself with faker-kit loop close <unit> --as superseded --reason \"thread {state}\" and a new unit, "
                   "or tell the owner when it was already a replacement")

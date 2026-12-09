@@ -5,6 +5,8 @@ from dataclasses import dataclass
 
 from faker_kit_ci_rule import CI_FOOTER, CI_RULE
 from faker_kit_coding_rule import SESSION_CODING_FOOTER, SESSION_CODING_RULE
+from faker_kit_mockup import MOCKUP_FOOTER, MOCKUP_RULE, surface_footer
+from faker_kit_reports import MOCKUP_KIND, OPS_KIND
 
 BRIEF_NOTICE_CHARS = 6_000
 BRIEF_NOTICE = "brief is {chars} chars; the usual brief is under 3,000: cut recited rules and hypotheses"
@@ -59,6 +61,8 @@ STATUS_FOOTER = (
 )
 DONE_PULL = "done` once the pull request is open or updated, your summary is posted and each check ran or is named as not run"
 DONE_OPS = "done` once your report is written and every change you made is verified"
+DONE_MOCKUP = "done` once your final message holds the HTML block"
+DONE_BY_KIND = {OPS_KIND: DONE_OPS, MOCKUP_KIND: DONE_MOCKUP}
 STATUS_PLACEHOLDERS = {"token": "<token>", "nonce": "<launch>", "key": "<key>"}
 UNIT_PLACEHOLDER = "<unit-id>"
 ANY_UNIT = r"(?:<unit-id>|[a-z0-9][a-z0-9-]*)"
@@ -75,42 +79,47 @@ class Part:
     held_by_brief: bool = False
 
 
-def status_footer(url: str, unit: str, token: str, nonce: str, key: str, ops: bool = False) -> str:
-    return STATUS_FOOTER.format(command=STATUS_COMMAND.format(url=url, unit=unit, token=token, nonce=nonce, key=key), done=DONE_OPS if ops else DONE_PULL)
+def status_footer(url: str, unit: str, token: str, nonce: str, key: str, kind: str = "") -> str:
+    return STATUS_FOOTER.format(command=STATUS_COMMAND.format(url=url, unit=unit, token=token, nonce=nonce, key=key), done=DONE_BY_KIND.get(kind, DONE_PULL))
 
 
-def placeholder_status(url: str, unit: str, ops: bool = False) -> str:
-    return status_footer(url, unit, **STATUS_PLACEHOLDERS, ops=ops)
+def placeholder_status(url: str, unit: str, kind: str = "") -> str:
+    return status_footer(url, unit, **STATUS_PLACEHOLDERS, kind=kind)
 
 
-def parts_of(brief: str, repo: str, unit: str | None = None, previous: str | None = None, status: str = "", refs: str = "", ops: bool = False) -> list[Part]:
+def parts_of(brief: str, repo: str, unit: str | None = None, previous: str | None = None, status: str = "", refs: str = "", kind: str = "") -> list[Part]:
     def named(text: str) -> str:
         return text.replace(UNIT_PLACEHOLDER, unit) if unit else text
 
-    footers = (("ops rule", OPS_RULE, OPS_FOOTER),) if ops else (
+    footers = {
+        OPS_KIND: (("ops rule", OPS_RULE, OPS_FOOTER),),
+        MOCKUP_KIND: (("mockup rule", MOCKUP_RULE, MOCKUP_FOOTER),),
+    }.get(kind) or (
         ("closing summary", SUMMARY_RULE, SUMMARY_FOOTER),
         ("CI", CI_RULE, CI_FOOTER),
         ("faker-mode rule", FAKER_RULE, FAKER_FOOTER),
         ("coding rule", SESSION_CODING_RULE, SESSION_CODING_FOOTER),
     )
-    parts = [Part("brief", brief), *([Part("previous attempt", previous)] if previous else []), Part("andon", (OPS_ANDON_FOOTER if ops else ANDON_FOOTER).format(repo=repo))]
+    parts = [Part("brief", brief), *([Part("previous attempt", previous)] if previous else []), Part("andon", (OPS_ANDON_FOOTER if kind else ANDON_FOOTER).format(repo=repo))]
     for name, rule, footer in footers:
         held = re.search(re.escape(rule).replace(re.escape(UNIT_PLACEHOLDER), ANY_UNIT), brief) is not None
         parts.append(Part(name, "" if held else named(footer), held))
+    if kind == MOCKUP_KIND:
+        parts.append(Part("mockup surface", surface_footer(brief)))
     parts = [*parts, Part("reference images", refs)] if refs else parts
     return [*parts, Part("status", status)] if status else parts
 
 
-def prompt_of(brief: str, repo: str, unit: str | None = None, previous: str | None = None, status: str = "", refs: str = "", ops: bool = False) -> str:
-    return "".join(part.text for part in parts_of(brief, repo, unit, previous, status, refs, ops))
+def prompt_of(brief: str, repo: str, unit: str | None = None, previous: str | None = None, status: str = "", refs: str = "", kind: str = "") -> str:
+    return "".join(part.text for part in parts_of(brief, repo, unit, previous, status, refs, kind))
 
 
 def tokens_of(chars: int) -> int:
     return -(-chars // CHARS_PER_TOKEN)
 
 
-def describe(brief: str, repo: str, unit: str | None = None, previous: str | None = None, status: str = "", refs: str = "", ops: bool = False) -> dict[str, object]:
-    parts = parts_of(brief, repo, unit, previous, status, refs, ops)
+def describe(brief: str, repo: str, unit: str | None = None, previous: str | None = None, status: str = "", refs: str = "", kind: str = "") -> dict[str, object]:
+    parts = parts_of(brief, repo, unit, previous, status, refs, kind)
     total = sum(len(part.text) for part in parts)
     return {
         "prompt": "".join(part.text for part in parts),

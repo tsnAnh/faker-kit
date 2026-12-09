@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 from attach_refs_scenario import attach_refs_steps
 from kanban_scenario import BOT, CHIEF, PROJECT, Board, commit_of, head_of, json_of, ledger
+from mockup_scenario import mockup_steps
 from one_writer_scenario import one_writer_steps
 from requirements_packet_scenario import CHANGE, variant
 from t3code_scenario import GOOD, LAUNCH, claude_calls, dispatch, records, remove_dispatch
@@ -284,6 +285,7 @@ def launch_scenario(run: Run) -> None:
     one_writer_steps(run, board, unit_body)
     attach_refs_steps(run, board)
     ops_launch_steps(run, board)
+    mockup_steps(run, board)
 
 
 def ops_launch_steps(run: Run, board: Board) -> None:

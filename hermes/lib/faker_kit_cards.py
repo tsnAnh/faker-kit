@@ -792,7 +792,7 @@ def verified_unit(kanban: Kanban, home: Path, role: str, project: str | None, ta
         raise LoopError(f"card {card.id} is already closed; nothing was changed")
     if fields.get("Outcome", DEFAULT_OUTCOME) != "verified":
         raise LoopError(f"card {card.id} is done by {fields.get('Outcome', DEFAULT_OUTCOME)}, not by a verified report: "
-                        "only an ops unit of a part handed off with --outcome verified closes this way; nothing was changed")
+                        "only an ops or mockup unit of a part handed off with --outcome verified closes this way; nothing was changed")
     if not fields.get(OPS_FIELD):
         raise LoopError(f"card {card.id} was not launched from an owner-approved CHANGES: none brief, so it is not an ops unit and only a merged pull request completes it; nothing was changed")
     if fields.get("Thread-state") != "completed" and not fields.get("Finished"):

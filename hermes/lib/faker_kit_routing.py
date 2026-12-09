@@ -20,6 +20,7 @@ ANSWER = re.compile(r"(yes|no)\b[ \t]*(.*)\Z", re.I)
 CHANGES_LINE = re.compile(r"^CHANGES:[ \t]*(.*?)[ \t]*$", re.M)
 OWNER_DECISIONS_LINE = re.compile(r"^OWNER DECISIONS:[ \t]*(\S.*?)[ \t]*$", re.M)
 NONE_WORD = re.compile(r"none\b", re.I)
+REPOSITORY_CHANGE = re.compile(r"(?i:repository)[ \t]*:[ \t]*\S")
 OPS_NEEDS = ("`CHANGES: none: <reason>` and an `OWNER DECISIONS:` line that is not none (the owner approved the ops task in words); "
              "it opens no pull request, runs on the backend the NEEDS-MAC-TEST line picks, and closes verified on its report")
 BACKEND_PLACE = {DEFAULT_BACKEND: "Claude Code cloud", T3CODE_BACKEND: "T3 Code on the owner's Mac"}
