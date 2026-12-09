@@ -406,8 +406,8 @@ def summary_scenario(run: Run) -> None:
              [len(found) for found in heads] == [1, 0] and first_tick.stdout.count("Kept the old column order.") == 120 and "session followup sum-gate --text-file" in heads[0][0]
              and "<untrusted source=" in first_tick.stdout and len(told) == len(newer) == 1
              and told[0]["key"] != newer[0]["key"] and "Covered the follow-up." in newer[0]["line"], json.dumps(heads)[:400])
-    lines = [line for line in first_tick.stdout.splitlines() if line.startswith(GATE_LINE)]
-    again_lines = [line for line in second_tick.stdout.splitlines() if line.startswith(GATE_LINE)]
+    lines = [line for line in first_tick.stdout.splitlines() if line.startswith(GATE_LINE) and "unit sum-gate" in line]
+    again_lines = [line for line in second_tick.stdout.splitlines() if line.startswith(GATE_LINE) and "unit sum-gate" in line]
     gate_card = cards("sum-gate")
     run.step("babysit gate: a fresh summary item prints one faker-kit item summaries line that names the card and the close or waive commands, and the next tick prints none",
              first_tick.returncode == 0 and len(lines) == 1 and len(gate_card) == 1 and gate_card[0]["card"] in lines[0] and "owner question" in lines[0]

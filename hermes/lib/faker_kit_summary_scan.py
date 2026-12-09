@@ -4,7 +4,8 @@ import contextlib
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from faker_kit_items import BOT_DECISION, NOTE, OWNER_QUESTION, Item, new_item_card, summary_key
+from faker_kit_item_dispatch import DISPATCHED, dispatch_line, route_of, undispatched
+from faker_kit_items import BOT_DECISION, NOTE, OWNER_QUESTION, WORK_CLASSES, Item, new_item_card, owner_only_text, route_of_text, summary_key
 from faker_kit_kanban import Card, Kanban
 from faker_kit_session_card import with_notes
 from faker_kit_summary_items import extract
@@ -30,6 +31,7 @@ class Tally:
     repo: str
     now: Callable[[], float]
     locked: Callable[[], contextlib.AbstractContextManager[None]]
+    dispatch: bool = False
 
 
 def settle_summary(tally: Tally, unit_card: Card, read: Summary, dry_run: bool) -> dict:
@@ -49,13 +51,23 @@ def settle_item(tally: Tally, held: dict[str, Card], item: Item, read: Summary, 
     row = {"class": item.cls, "ident": item.ident, "where": item.where, "quote": item.quote[:160], "key": key, "claimed_resolved": bool(item.claimed)}
     found = held.get(key)
     if found is not None:
-        return {**row, "action": "exists", "card": found.id}
+        if not tally.dispatch or not undispatched(found):
+            return {**row, "action": "exists", "card": found.id}
+        if not dry_run:
+            with tally.locked():
+                tally.kanban.require_external()
+                fresh = tally.kanban.find_card(key)
+                if fresh is None or fresh.header is None or DISPATCHED in fresh.header.fields:
+                    return {**row, "action": "exists", "card": found.id}
+                tally.kanban.edit_body(fresh.id, fresh.header.with_fields({DISPATCHED: str(float(tally.now()))}))
+        return {**row, "action": "exists", "card": found.id, "dispatch": not dry_run, "route": route_of(found), "owner_only": False}
     if dry_run:
         return {**row, "action": "would create"}
     with tally.locked():
         tally.kanban.require_external()
-        card = tally.kanban.create(new_item_card(item, tally.project, tally.bot, tally.repo, read.unit, tally.now()))
-    return {**row, "action": "created", "card": card.id}
+        card = tally.kanban.create(new_item_card(item, tally.project, tally.bot, tally.repo, read.unit, tally.now(), tally.dispatch))
+    work = item.cls in WORK_CLASSES
+    return {**row, "action": "created", "card": card.id, **({"route": route_of_text(item.cls, item.quote), "owner_only": owner_only_text(item.cls, item.quote)} if work else {})}
 
 
 def settle_notes(tally: Tally, unit_card: Card, notes: list[tuple[str, str]], dry_run: bool) -> dict:
@@ -83,7 +95,7 @@ def summary_lines(units: list[dict]) -> list[dict]:
     lines = []
     for row in units:
         for item in row.get("items") or []:
-            if item.get("action") != "created":
+            if item.get("action") != "created" and not item.get("dispatch"):
                 continue
             where = f"unit {row['unit']} PR #{row['pr']} card {item['card']}"
             if item["class"] == OWNER_QUESTION:
@@ -97,6 +109,10 @@ def summary_lines(units: list[dict]) -> list[dict]:
                         "It is yours to decide, never the owner's: take the recommended or safest default, "
                         f"then run faker-kit item close {item['card']} --resolution \"<the decision and why>\"; the kit posts it on the pull request as Decided: <decision> (default). "
                         "The unit stays in progress until then")
+            elif item["class"] in WORK_CLASSES:
+                if item.get("owner_only") or not (item["action"] == "created" or item.get("dispatch")):
+                    continue
+                text = dispatch_line(item["card"], row["unit"], row["pr"], item["class"], item["route"], item["quote"], False, bool(item.get("claimed_resolved")))
             else:
                 claim = " The session claims it is already resolved: check the work yourself." if item.get("claimed_resolved") else ""
                 text = (f"{where}: the closing summary left {item['class'].replace('_', ' ')} open (read it with faker-kit item list).{claim} Handle it under your own rules, then run "
