@@ -99,7 +99,7 @@ def routing_scenario(run: Run, routing: ModuleType) -> None:
         notice = str(printed.get("notice", ""))
         assumed = "assumed no" in reason
         if (code != 0 or printed.get("backend") != backend or reason not in str(printed.get("routing"))
-                or (found is not None and found not in notice) or (assumed and not all(form in notice for form in forms[:2] + forms[2:4])) or (assumed and "incident-<key>.md" not in notice)
+                or (found is not None and found not in notice) or (assumed and not all(form in notice for form in forms[:2] + forms[2:4]))
                 or (not assumed and found is None and notice)):
             wrong.append(f"{name}: {err[:160] or json.dumps(printed)[:200]}")
     run.step("needs-mac-test routing: a missing, empty, malformed or doubled line goes on as no (or the first line) with the choice in routing and a notice with the form",
@@ -124,9 +124,10 @@ def routing_scenario(run: Run, routing: ModuleType) -> None:
              and "--backend t3code ignored" in str(report.get("notice")), out[:300] or err)
 
     dispatch(run, STALE_FILE)
-    code, printed, err = launch(run, "incident-main-red.md")
-    run.step("needs-mac-test routing: an incident-<key>.md brief needs no line and runs on cloud whatever the repository's dispatch.json says",
-             code == 0 and cloud(printed) and printed.get("routing") == "backend: claude (incident brief, the default)", err or json.dumps(printed)[:300])
+    code, printed, err = launch(run, "incident-main-red.md", "NEEDS-MAC-TEST: yes test the repository fix")
+    run.step("needs-mac-test routing: a repository fix for an incident follows the normal backend choice, regardless of the filename",
+             code == 0 and mac(printed, MAPPED_PROJECT)
+             and printed.get("routing") == "backend: t3code (NEEDS-MAC-TEST: yes, test the repository fix)", err or json.dumps(printed)[:300])
 
     checks = {}
     for name, line, expected in (("cloud", "NEEDS-MAC-TEST: no docs only", "claude"), ("mac", "NEEDS-MAC-TEST: yes preview in the iOS simulator", "t3code")):
