@@ -30,6 +30,7 @@ PR_STATES = (OPEN, CLOSED, MERGED_STATE)
 CI_WORDS = {"passed": "passed", "pending": "running", "running_over_limit": "running", "failed": "failed", "billing_blocked": "not started: billing",
             "never_started": "not started: no runner", "queued_over_threshold": "not started: no runner"}
 CI_UNREAD = ""
+DRAFT_REASON = "it is a draft waiting for the owner's review"
 CI_NOTES = (CI_UNREAD, *dict.fromkeys(CI_WORDS.values()))
 
 
@@ -135,6 +136,12 @@ def open_events(seen: Seen, scope: str, told: Collection[str]) -> list[str]:
     return done + ci_events(seen, scope, told)
 
 
+def draft_events(seen: Seen, scope: str, told: Collection[str]) -> list[str]:
+    if not done_now(seen):
+        return []
+    return ([DONE] if key(scope, DONE) not in told else []) + ([OWNER_DECIDES] if seen.owner_reason and owner_key(seen, scope) not in told else [])
+
+
 def ci_events(seen: Seen, scope: str, told: Collection[str]) -> list[str]:
     phase = phase_of(scope, told)
     red_told = key(scope, RED, phase) in told
@@ -154,8 +161,8 @@ def decide(seen: Seen, scope: str, told: Collection[str]) -> Story | None:
         return None
     if seen.state == MERGED_STATE:
         events = [MERGED] if merged_now(seen) and key(scope, MERGED) not in told else []
-    elif seen.state == OPEN and not seen.draft:
-        events = open_events(seen, scope, told)
+    elif seen.state == OPEN:
+        events = draft_events(seen, scope, told) if seen.draft else open_events(seen, scope, told)
     else:
         events = []
     if messages_of(scope, told) >= MAX_MESSAGES:
