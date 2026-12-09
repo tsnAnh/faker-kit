@@ -72,6 +72,7 @@ CHIEF_WORK_CONTEXT = {
     ),
 }
 WAKE_PLATFORMS = frozenset({"cron", "webhook", "subagent"})
+OWNER_SURFACES = frozenset({"desktop", "tui", "cli"})
 OWNER_MESSAGE_DIR = "owner-messages"
 OWNER_MESSAGE_KEY = "owner-message-key"
 OWNER_WORDS_CHARS = 300
@@ -104,11 +105,15 @@ def kit_skill_digest(policy: Policy, skill: str) -> str | None:
     return digest.hexdigest()
 
 
-def human_author(author: object) -> bool:
-    if not isinstance(author, dict):
+def human_author(author: object, platform: str = "") -> bool:
+    if not isinstance(author, dict) or author.get("is_bot") is True:
         return False
     identity = str(author.get("id") or "")
-    return bool(identity) and not identity.startswith("bot:") and (author.get("is_bot") is False or (identity == f"uid:{os.getuid()}" and author.get("is_bot") is not True))
+    if not identity or identity.startswith("bot:"):
+        return False
+    if author.get("is_bot") is False or identity == f"uid:{os.getuid()}":
+        return True
+    return platform in OWNER_SURFACES and not identity.startswith("uid:")
 
 
 class Guard:
@@ -183,7 +188,7 @@ class Guard:
                 kind = "relayed bot message"
             elif NOTICE_MARKER in text:
                 kind = "kit notice"
-            elif hook.get("turn_author") is not None and not human_author(hook.get("turn_author")):
+            elif hook.get("turn_author") is not None and not human_author(hook.get("turn_author"), platform):
                 kind = "bot author"
             elif hook.get("synthetic_turn") is not False or platform in WAKE_PLATFORMS:
                 kind = "scheduled, webhook or delegated turn"

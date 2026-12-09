@@ -142,6 +142,27 @@ def merge_flexible_scenario(run: Run, bed_type: Callable[[Run], OwnerBed], check
         run.step("merge flexible 8c: a relay of the answer, the answer text from a bot, from an author with no positive owner mark, and in a wake do not make the chief's merge request",
                  not wrong, "; ".join(wrong) or "eight refused")
 
+        for name, hook in (("a Desktop turn authored by the Desktop user with no bot flag", {"platform": "desktop", "turn_author": {"id": "desktop", "name": "owner"}, "synthetic_turn": False}),
+                           ("a Desktop turn authored by a named user id", {"platform": "desktop", "turn_author": {"id": "user:owner", "name": "Owner", "is_bot": None}, "synthetic_turn": False}),
+                           ("a terminal turn authored by an id with no bot flag", {"platform": "tui", "turn_author": {"id": "cli:owner"}, "synthetic_turn": False})):
+            bed.gates()
+            result = asks("merge #1", **hook)
+            run.step(f"merge flexible 8f: the owner's own typed Desktop turn passes: {name}", bed.landed_now(result, 1), result[1].strip() or result[2].strip())
+        wrong = []
+        for name, text, hook in (("an author with no bot flag in a chat that is not the owner's surface", "merge #1", {"platform": "slack", "turn_author": {"id": "U123"}, "synthetic_turn": False}),
+                                 ("a Desktop author that says it is a bot", "merge #1", {"platform": "desktop", "turn_author": {"id": "desktop", "is_bot": True}, "synthetic_turn": False}),
+                                 ("a Desktop author with a bot id", "merge #1", {"platform": "desktop", "turn_author": {"id": f"bot:{CHIEF}"}, "synthetic_turn": False}),
+                                 ("a Desktop author with another machine uid", "merge #1", {"platform": "desktop", "turn_author": {"id": f"uid:{os.getuid() + 1}"}, "synthetic_turn": False}),
+                                 ("a Desktop author with no id", "merge #1", {"platform": "desktop", "turn_author": {"name": "owner"}, "synthetic_turn": False}),
+                                 ("a Desktop-shaped author inside a scheduled wake", "merge #1", {"platform": "cron", "turn_author": {"id": "desktop"}, "synthetic_turn": True}),
+                                 ("a relay typed into a Desktop turn with a person's author", chief_says, {"platform": "desktop", "turn_author": {"id": "desktop"}, "synthetic_turn": False})):
+            bed.gates()
+            result = asks(text, **hook)
+            if not bed.refused(result, "owner's own"):
+                wrong.append(f"{name}: {result[0]} {(result[2] or result[1]).strip()[:100]}")
+        run.step("merge flexible 8g: a bot, another uid, no id, a wake, a relay and an author outside the owner's surfaces still cannot make a merge on a Desktop-shaped turn",
+                 not wrong, "; ".join(wrong) or "seven refused")
+
         bed.gates()
         run.update_gh(lambda state: (state["check_runs"].__setitem__(head, []), state["statuses"].__setitem__(head, [])))
         result = asks("merge #1", **OWNER_HOOK)
