@@ -160,6 +160,8 @@ def merge_flexible_scenario(run: Run, bed_type: Callable[[Run], OwnerBed], check
             result = asks(text, **hook)
             if not bed.refused(result, "owner's own"):
                 wrong.append(f"{name}: {result[0]} {(result[2] or result[1]).strip()[:100]}")
+            elif "bot flag" not in name and "bot author" in result[2] and "author id kind" not in result[2]:
+                wrong.append(f"{name}: the refusal does not say what shape the author had")
         run.step("merge flexible 8g: a bot, another uid, no id, a wake, a relay and an author outside the owner's surfaces still cannot make a merge on a Desktop-shaped turn",
                  not wrong, "; ".join(wrong) or "seven refused")
 

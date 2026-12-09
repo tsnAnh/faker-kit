@@ -116,6 +116,14 @@ def human_author(author: object, platform: str = "") -> bool:
     return platform in OWNER_SURFACES and not identity.startswith("uid:")
 
 
+def author_shape(author: object) -> str:
+    if not isinstance(author, dict):
+        return type(author).__name__
+    identity = str(author.get("id") or "")
+    kind = re.sub(r"[^a-z0-9_-]", "", identity.partition(":")[0].lower())[:16] if ":" in identity else ("id" if identity else "no id")
+    return f"author id kind {kind}, is_bot {author.get('is_bot')!r}"[:80]
+
+
 class Guard:
     def __init__(self, load: Callable[[], Policy], profile: Callable[[], str], timeout: float = DECISION_TIMEOUT_SECONDS,  # noqa: ANN204
                  skill_digest: Callable[[Policy, str], str | None] | None = None, now: Callable[[], float] = time.time):
@@ -198,6 +206,8 @@ class Guard:
                 kind = "owner"
             note = {"owner": kind == "owner", "kind": kind, "surface": platform, "message_id": turn, "at": self._now(),
                     "words": " ".join(text.split())[:OWNER_WORDS_CHARS] if kind == "owner" else ""}
+            if kind == "bot author":
+                note["shape"] = author_shape(hook.get("turn_author"))
             key = self._message_key(policy.home)
             note["sig"] = hmac.new(key, "\x1f".join(("owner-message", profile, json.dumps(note, sort_keys=True))).encode(), hashlib.sha256).hexdigest()
             path = policy.home / OWNER_MESSAGE_DIR / f"{profile}.json"

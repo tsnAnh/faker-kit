@@ -81,7 +81,8 @@ def read_owner_message(home: Path, bot: str, now: float) -> OwnerMessage:
     if not hmac.compare_digest(str(data.get("sig") or ""), sign(message_key(home), "owner-message", bot, json.dumps(unsigned, sort_keys=True))):
         raise Refused("the record of the owner's message does not carry the guard's signature, so it is not taken as the owner's message")
     if data.get("owner") is not True:
-        raise Refused(f"this turn is not the owner's own message ({str(data.get('kind') or 'unknown')[:40]}): a relay from another bot, a scheduled job, "
+        shape = f" on {str(data.get('surface') or 'no surface')[:20]}, {str(data['shape'])[:80]}" if isinstance(data.get("shape"), str) else ""
+        raise Refused(f"this turn is not the owner's own message ({str(data.get('kind') or 'unknown')[:40]}{shape}): a relay from another bot, a scheduled job, "
                       "a webhook wake or a notice never creates a pending merge request")
     surface, message_id, words, at = data.get("surface"), data.get("message_id"), data.get("words"), data.get("at")
     if not (isinstance(surface, str) and surface and isinstance(message_id, str) and message_id and isinstance(words, str) and isinstance(at, (int, float))):
