@@ -237,6 +237,20 @@ def install_owner_scenario(run: Run, bed_type: Callable[[Run], OwnerBed], machin
                  result[0] == 1 and "not valid YAML" in result[2] and "hunter2" not in result[1] + result[2] and guard.read_bytes() == before, result[2].strip()[:160])
         config.write_text(good)
 
+        config.unlink()
+        config.symlink_to(other)
+        result = install(BOT_NAME, "install my machine config", "--owner-approved", **OWNER_HOOK)
+        run.step("install --owner-approved refuses a machine.yaml that is a symlink, so a swapped link cannot feed the install another policy, and writes nothing",
+                 result[0] == 1 and "cannot read machine config" in result[2], result[2].strip()[:160])
+        step_ok = guard.read_bytes() == before
+        config.unlink()
+        config.write_text(good)
+        config.chmod(0o666)
+        result = install(BOT_NAME, "install my machine config", "--owner-approved", **OWNER_HOOK)
+        run.step("install --owner-approved refuses a machine.yaml that anyone but its owner can write, and writes nothing",
+                 result[0] == 1 and "no one else can write" in result[2] and step_ok and guard.read_bytes() == before, result[2].strip()[:160])
+        config.chmod(0o600)
+
         result = install(BOT_NAME, "install my machine config", "--owner-approved", **OWNER_HOOK)
         run.step("install --config --owner-approved from the owner's typed message in a project bot's chat writes guard.yaml from the machine config, and prints no secret",
                  result[0] == 0 and "max_in_flight_total: 77" in guard.read_text() and "host-secret" not in result[1], (result[2] or result[1]).strip()[:200])

@@ -183,6 +183,7 @@ from faker_kit_machine import (
     identity_event,
     load_machine,
     parse_machine_text,
+    read_kept_machine_text,
     read_machine_text,
     route_url,
     routes,
@@ -4200,9 +4201,9 @@ class Kit:
     def project_names(self) -> list[str]:
         return sorted(self.policy().projects())
 
-    def install(self, config: Path | None, bootstrap: str | None, model: str | None, subscription: bool, provider: str | None = None, reload_gateway: bool = False) -> dict:
+    def install(self, config: Path | None, bootstrap: str | None, model: str | None, subscription: bool, provider: str | None = None, reload_gateway: bool = False, kept: bool = False) -> dict:
         self.mint_host_secret()
-        text = read_machine_text(config) if config else None
+        text = (read_kept_machine_text if kept else read_machine_text)(config) if config else None
         machine = parse_machine_text(text) if text is not None else None
         if machine:
             self.kit_skill_dirs(machine)
@@ -4700,7 +4701,8 @@ def run_command(args: argparse.Namespace, kit: Kit, who: str, stdin: IO[bytes]) 
     if args.command == "status":
         return kit.status(caller, args.all)
     if args.command == "install":
-        return kit.install(args.config, args.bootstrap_bot, args.model, args.claude_subscription, args.provider, reload_gateway=caller is None)
+        config = (kit.home / "machine.yaml") if owner_install else args.config
+        return kit.install(config, args.bootstrap_bot, args.model, args.claude_subscription, args.provider, reload_gateway=caller is None, kept=owner_install)
     if args.command == "refresh":
         line = refresh(kit.home)
         return [line, *kit.rename_lines(), *(kit.reapply_profiles() if line.startswith(CURRENT_PREFIX) else [])]
