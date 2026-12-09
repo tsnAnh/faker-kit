@@ -5198,7 +5198,7 @@ def scenario_pickup(c: Ctx) -> None:
 
 def scenario_owner_story(c: Ctx) -> None:
     importlib.import_module("owner_story_scenario").owner_story_scenario(c.run(), check_run)
-    importlib.import_module("item_dispatch_scenario").item_dispatch_scenario(c.run("item-dispatch"))
+    importlib.import_module("item_dispatch_scenario").item_dispatch_scenario(c.run("item-dispatch"), check_run, workflow_run, CI_PATH)
 
 
 def scenario_guard(c: Ctx) -> None:

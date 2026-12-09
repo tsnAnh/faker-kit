@@ -22,7 +22,7 @@ SHA = re.compile(r"\A[0-9a-f]{40}\Z")
 NONCE = re.compile(r"\A[0-9a-f]{16}\Z")
 DIGEST = re.compile(r"\A[0-9a-f]{64}\Z")
 SESSION = re.compile(r"\A[A-Za-z0-9_.:/-]{1,120}\Z")
-KIT_REPO_NAME = "faker-kit"
+KIT_REPO = "tsnanh/faker-kit"
 SENSITIVE_WORDS = ("auth", "security", "crypto", "permission", "permissions", "secret", "secrets", "payment", "payments", "billing")
 SENSITIVE_GLOBS = (
     "**/migrations/**", "**/migration/**", "**/*.sql",
@@ -114,7 +114,7 @@ def parse_verification(value: str) -> Verification:
 
 
 def owner_merge_change(repo: str) -> bool:
-    return repo.rsplit("/", 1)[-1].lower() == KIT_REPO_NAME
+    return repo.lower() == KIT_REPO
 
 
 def sensitive_paths(files: tuple[str, ...]) -> list[str]:
