@@ -2846,6 +2846,8 @@ class Kit:
                 given = delivered(given)
             except ValueError as err:
                 raise Refused(str(err)) from None
+        else:
+            given = " ".join(given.split())
         parse_card_evidence([f"verified={given}"])
         report = without_secrets(given, self.secrets_known())
         recorded = [f"verified={report}"]
@@ -4805,7 +4807,7 @@ def run_command(args: argparse.Namespace, kit: Kit, who: str, stdin: IO[bytes]) 
             if args.reason is None and evidence != ["-"]:
                 raise Refused("loop close --as verified takes the report only on stdin, so it never shows in a process list: "
                               "printf '%s' \"<what changed, what was verified and how>\" | faker-kit loop close <unit> --as verified --evidence -; nothing was changed")
-            evidence = [" ".join(stdin.read(REPORT_STDIN_BYTES).decode("utf-8", "replace").split())] if evidence == ["-"] else evidence
+            evidence = [stdin.read(REPORT_STDIN_BYTES).decode("utf-8", "replace")] if evidence == ["-"] else evidence
         return kit.loop(caller, args.action, args.id, args.state, args.pr, args.waits_on, args.reported, args.all, evidence, args.dry_run, args.apply, args.part,
                         args.reason, args.close_as, args.title, args.text, args.refs, args.thread)
     if args.command == "handoff":

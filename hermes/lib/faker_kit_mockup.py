@@ -41,7 +41,7 @@ TOO_LONG = (
     f"the html block is {{chars}} characters, over the {MAX_INLINE_CHARS:,} the mockup may take, so the mockup is not delivered and nothing was changed; "
     "ask the session to trim it and end with the full HTML again"
 )
-HTML_BLOCK = re.compile(r"```html\s+(<.*?>)\s*```", re.I | re.S)
+HTML_BLOCK = re.compile(r"^```html[ \t]*\n(<.*?)\n```[ \t]*$", re.I | re.M | re.S)
 
 
 def is_mockup_brief(text: str) -> bool:

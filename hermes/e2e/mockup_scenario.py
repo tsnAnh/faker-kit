@@ -11,8 +11,8 @@ from t3code_scenario import LAUNCH, claude_calls
 if TYPE_CHECKING:
     from run_dispatch_e2e import Run
 
-HTML = "<!doctype html>\n<html><body><style>.menu{color:#333}</style><div class=menu>@ menu</div><script>const t = `a ${1}`;</script></body></html>"
-FINAL = f"Here is the mockup.\n\n```html\n{HTML}\n```\n\nIt shows the @ menu."
+HTML = "<!doctype html>\n<html><body><style>.menu{color:#333}</style><div class=menu>@ menu</div><script>const t = `a ${1}`; const fence = '```';</script></body></html>"
+FINAL = f"Here is the mockup.\n\n```text\nnotes\n```\n\n```html\n{HTML}\n```\n\nIt shows the @ menu."
 PR_RULES = ("Label rule:", "Closing summary rule:", "CI rule:", "Faker-mode rule:", "Reuse before build:", "Ops rule:")
 HANDOFF = "copy its one ```html block to a file <unit>.html in your working directory; send the chief that file's path and the brief's SURFACE line with message_agent"
 
