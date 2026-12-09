@@ -24,6 +24,7 @@ from faker_kit_story import (
     CI_RED,
     CI_UNREAD,
     CLOSED,
+    DRAFT_REASON,
     MERGED_STATE,
     MERGED_WINDOW_SECONDS,
     OPEN,
@@ -154,8 +155,10 @@ class Reader:
         quiet = Seen(self.project, number, item.unit, item.origin, str(detail.get("html_url") or f"https://github.com/{self.gh.repo}/pull/{number}"), state, bool(detail.get("draft")),
                      CI_OTHER, (), None, None if merged is None else max(0.0, self.now - merged), False, bool(asks), "", NOBODY, (),
                      clean_text(str(detail.get("title") or ""), TITLE_CHARS), CI_UNREAD, self.finished_ago(item.unit, number), asks)
-        if state != OPEN or quiet.draft or not head:
+        if state != OPEN or not head:
             return quiet
+        if quiet.draft:
+            return replace(quiet, owner_reason=DRAFT_REASON)
         runs, statuses = self.gh.check_runs(head), self.gh.statuses(head)
         kind = self.ci_state(head, runs, statuses).kind
         pending = any(check.outcome is Outcome.PENDING for check in parse_checks(runs, statuses))
