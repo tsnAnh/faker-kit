@@ -266,9 +266,9 @@ def merged_gates_scenario(run: Run, open_gates: Callable[[Run, int, str], None])
     bad = project("launch", "--brief-file", str(run.brief("check-bad.md", "/faker-mode\nNEEDS-MAC-TEST: no e2e fixture\nbuild it\n", decided=False)), "--check")
     report = json_of(bad)
     problems = " | ".join(report.get("problems", []))
-    run.step("merged gates 4: launch --check on a brief with no OWNER DECISIONS or CHANGES line and every slot taken prints both refusals and the CHANGES notice, writes nothing",
+    run.step("merged gates 4: launch --check on a brief with no OWNER DECISIONS or CHANGES line and every slot taken lists all three refusals and writes nothing",
              bad[0] == 0 and report.get("ok") is False and report.get("started") is False and "OWNER DECISIONS" in problems and "pickup limits" in problems
-             and "no CHANGES: line; launched as a repository change" in str(report.get("notice")) and len(report.get("problems", [])) == 2 and sessions() == marks and
+             and "coding sessions require a repository change" in problems and len(report.get("problems", [])) == 3 and sessions() == marks and
              board.mutations() == mutations and card("check-bad")["status"] == "ready"
              and not [v for v in board.verbs()[calls:] if v[0] in ("claim", "edit", "create", "complete")], bad[1].strip()[:240])
     board.edit_card(key("check-busy"), status="done")

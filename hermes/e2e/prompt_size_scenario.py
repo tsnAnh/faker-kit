@@ -20,6 +20,7 @@ LONG_BRIEF = (HERE / "fixtures" / "bot-brief.md").read_text().strip()
 TEMPLATE = (HERE.parent / "templates" / "fix-issue-brief.md").read_text()
 ONCE = {
     "andon": ("Stop rule:", "Label rule:", "Never read or print a secret or merge"),
+    "scope": ("Scope rule:", "No standalone mockups"),
     "closing summary": ("Closing summary rule:", "starting `Closing summary:`", "Never ask on a technical or implementation question", "under Defaults taken", "Owner decisions is only for"),
     "CI": ("CI rule:", "never wait for CI"),
     "faker-mode rule": ("Faker-mode rule:",),
