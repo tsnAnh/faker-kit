@@ -143,6 +143,10 @@ def mockup_steps(run: Run, board: Board) -> None:
     run.step("mockup close: a final message with no html block, an unclosed or empty block, an ops-style report, or a typed raw URL is refused with the one fix and changes nothing",
              all(r[0] != 0 and "holds no complete ```html block" in r[2] for r in refusals.values()) and status("mockup-cloud") not in ("done", "archived"),
              " | ".join(f"{k}: {v[2].strip()[:60]}" for k, v in refusals.items()))
+    long = piped_close("mockup-cloud", f"```html\n<p>{'a' * 40_001}</p>\n```")
+    run.step("mockup close: an html block over 40,000 characters is refused with its size and the way out, and changes nothing",
+             long[0] != 0 and "over the 40,000 the mockup may take" in long[2] and "ask the session to trim it" in long[2]
+             and status("mockup-cloud") not in ("done", "archived"), long[2].strip()[:200])
     closed = piped_close("mockup-cloud", FINAL)
     card = board.by_key()[f"faker-kit:{PROJECT}:mockup-cloud"]
     rows = [e for e in board.state()["evidence"] if e["task_id"] == card["id"] and e["kind"] == "other_result"]

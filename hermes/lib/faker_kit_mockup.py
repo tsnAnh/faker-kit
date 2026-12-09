@@ -36,6 +36,10 @@ NO_HTML = (
     "the final message holds no complete ```html block, so the mockup is not delivered and nothing was changed; the session must write the full HTML in one fenced ```html block "
     f"of at most {MAX_INLINE_CHARS:,} characters in its final message"
 )
+TOO_LONG = (
+    f"the html block is {{chars}} characters, over the {MAX_INLINE_CHARS:,} the mockup may take, so the mockup is not delivered and nothing was changed; "
+    "ask the session to trim it and end with the full HTML again"
+)
 HTML_BLOCK = re.compile(r"```html\s+(<.*?>)\s*```", re.I | re.S)
 
 
@@ -71,4 +75,6 @@ def delivered(message: str) -> str:
     block = HTML_BLOCK.search(message)
     if block is None:
         raise ValueError(NO_HTML)
+    if len(block.group(1)) > MAX_INLINE_CHARS:
+        raise ValueError(TOO_LONG.format(chars=len(block.group(1))))
     return f"mockup-delivered: {len(block.group(1))} characters of HTML"
