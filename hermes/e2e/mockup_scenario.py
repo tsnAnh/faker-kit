@@ -55,6 +55,7 @@ def mockup_steps(run: Run, board: Board) -> None:
         unit(name)
     unit("mockup-bot-part", str(int(bot_made["id"])))
     unit("mockup-no-part", None)
+    unit("mockup-no-changes")
     before = claude_calls(run)
     cloud = launch("mockup-cloud", mockup)
     sent = last_prompt() if claude_calls(run) == before + 1 else ""
@@ -100,6 +101,12 @@ def mockup_steps(run: Run, board: Board) -> None:
              and asks_pr[2].count("\n") <= 2 and any("opens no pull request" in p for p in checked.get("problems", [])) and claude_calls(run) == sessions and status("mockup-with-pr") == "ready",
              asks_pr[2].strip()[:300])
 
+    sessions = claude_calls(run)
+    bare = launch("mockup-no-changes", "DELIVERABLE: mockup\n")
+    run.step("mockup launch: a mockup brief with no CHANGES: line is fixed and logged, not refused: it launches as a mockup with the no-pull-request footer and a notice naming the line to use",
+             bare[0] == 0 and claude_calls(run) == sessions + 1 and "Mockup rule:" in last_prompt() and "Closing summary rule:" not in last_prompt()
+             and "found: no CHANGES: line; launched as a mockup, which opens no pull request; the line to use: `CHANGES: none: a mockup returned as one HTML file`" in json_of(bare).get("notice", ""),
+             bare[2] or json_of(bare).get("notice", "")[:200])
     before_refusals = claude_calls(run)
     ungated = {name: launch(name, placed) for name in ("mockup-bot-part", "mockup-no-part")}
     shell_text = f"/faker-mode\n\nGOAL: a mockup.\nOWNER DECISIONS: none: a mockup\n{placed}NEEDS-MAC-TEST: no x\n"

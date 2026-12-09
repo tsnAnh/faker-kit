@@ -244,7 +244,7 @@ from faker_kit_merge_request import (
 from faker_kit_metrics import Options as MetricsOptions
 from faker_kit_metrics import metrics_summary, parse_moment, run_metrics
 from faker_kit_migrate import chief_parts, migrate_chief, migrate_project, read_units
-from faker_kit_mockup import MOCKUP_HANDOFF, delivered, is_mockup_brief, mockup_problem, with_surface
+from faker_kit_mockup import MOCKUP_HANDOFF, changes_notice, delivered, is_mockup_brief, mockup_problem, with_surface
 from faker_kit_packet import PacketError, answered, owner_decisions_line, packet_of, parse_packet, with_answer
 from faker_kit_passes import CLAIMS_SHARE, WATCH_SHARE, Budget, Checkpoint, out_of_time
 from faker_kit_pickup import BACKEND_FIELD, DEFAULT_T3CODE, T3CODE_BACKEND, Slots, abandoned_after_steer, pickup_candidates, read_pickup, running_units, slots, t3code_slots, write_pickup
@@ -865,6 +865,8 @@ class Kit:
         if is_mockup_brief(text) and not Path(brief_file).name.startswith(TRIAGE_BRIEF_PREFIX):
             if problem := mockup_problem(text):
                 found.append(problem)
+            elif notice := changes_notice(text):
+                checks.note(notice)
         elif not Path(brief_file).name.startswith(TRIAGE_BRIEF_PREFIX):
             declared = CHANGES_LINE.search(text)
             value = declared.group(1) if declared else ""

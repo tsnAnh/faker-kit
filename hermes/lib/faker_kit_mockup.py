@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 
-from faker_kit_routing import CHANGES_LINE, REPOSITORY_CHANGE
+from faker_kit_routing import CHANGES_LINE, NONE_WORD, REPOSITORY_CHANGE
 
 DELIVERABLE_MOCKUP = re.compile(r"^DELIVERABLE:[ \t]*mockup\b.*$", re.M | re.I)
 SURFACE_LINE = re.compile(r"^SURFACE:[ \t]*(\S.*?)[ \t]*$", re.M)
@@ -57,6 +57,14 @@ def surface_footer(brief: str) -> str:
 def mockup_problem(text: str) -> str | None:
     declared = CHANGES_LINE.search(text)
     return MOCKUP_WITH_PR if declared is not None and REPOSITORY_CHANGE.match(declared.group(1)) else None
+
+
+def changes_notice(text: str) -> str | None:
+    declared = CHANGES_LINE.search(text)
+    if declared is not None and NONE_WORD.match(declared.group(1)):
+        return None
+    seen = re.sub(r"[\x00-\x1f\x7f]", " ", declared.group(0))[:80] if declared else "no CHANGES: line"
+    return f"found: {seen}; launched as a mockup, which opens no pull request; the line to use: `CHANGES: none: a mockup returned as one HTML file`"
 
 
 def delivered(message: str) -> str:
