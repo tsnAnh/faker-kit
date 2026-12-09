@@ -669,7 +669,7 @@ class Kit:
         history = self.previous_attempts(caller, target, session_unit, text, checks)
         held = self.held_t3_launch(caller, target, session_unit, dispatch)
         unit_card_found = held or self.launch_card(caller, target, brief_file, dispatch, checks, touches)
-        if kind == OPS_KIND:
+        if kind:
             checks.run(partial(self.require_ops_approval, unit_card_found))
         branches, heads = self.launch_branches(target, session_unit, unit_card_found if held is None else None, text, checks)
         files = self.unit_attachments(unit_card_found)
@@ -736,7 +736,7 @@ class Kit:
         parent = found[0].find_card(part_key(int(part)), archived=True) if found is not None and part.isdigit() else None
         packet = packet_of(parent.header) if parent is not None and parent.header is not None else None
         if packet is None or not any(d["source"]["who"].lower() == "owner" for d in packet["decisions"]):
-            raise Refused("an ops unit that changes no repository needs the owner's decision recorded by the chief of staff on its part, not written in the brief: the unit's card "
+            raise Refused("an ops or mockup unit that changes no repository needs the owner's decision recorded by the chief of staff on its part, not written in the brief: the unit's card "
                           "must serve a part handed out with faker-kit handoff --packet whose decisions name the owner as their source (a bot's own OWNER DECISIONS line is not approval); "
                           "faker-kit loop unit <unit-id> --part <id> links the unit to it; a launch with no project bot has no unit card, so it is refused too")
 
@@ -2862,7 +2862,7 @@ class Kit:
         mockup = card.header is not None and card.header.fields.get(OPS_FIELD) == MOCKUP_KIND
         if mockup:
             try:
-                given = delivered(given, repos.get(str(caller.project), ""))
+                given = delivered(given)
             except ValueError as err:
                 raise Refused(str(err)) from None
         parse_card_evidence([f"verified={given}"])

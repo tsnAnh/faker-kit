@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING
 
 import dispatch_skill
 from kanban_scenario import BOT, CHIEF, PROJECT, Board, json_of
-from requirements_packet_scenario import CHANGE
+from requirements_packet_scenario import CHANGE, variant
 from t3code_scenario import LAUNCH, claude_calls
 
 if TYPE_CHECKING:
@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 HTML = "<!doctype html>\n<html><body><style>.menu{color:#333}</style><div class=menu>@ menu</div><script>const t = `a ${1}`;</script></body></html>"
 FINAL = f"Here is the mockup.\n\n```html\n{HTML}\n```\n\nIt shows the @ menu."
 PR_RULES = ("Label rule:", "Closing summary rule:", "CI rule:", "Faker-mode rule:", "Reuse before build:", "Ops rule:")
-HANDOFF = "write the one ```html block of its final message to a file under your scratch directory and message the chief to display it inline"
+HANDOFF = "copy its one ```html block to a file <unit>.html in your working directory; send the chief that file's path and the brief's SURFACE line with message_agent"
 
 
 def mockup_steps(run: Run, board: Board) -> None:
@@ -28,8 +28,13 @@ def mockup_steps(run: Run, board: Board) -> None:
     made = json_of(run.kit("handoff", "--project", PROJECT, "--part", "The @ menu mockup", "--title", "The @ menu mockup", "--packet", str(packet), "--outcome", "verified", bot=CHIEF))
     serves = str(int(made["id"]))
 
-    def unit(name: str) -> None:
-        assert project("loop", "unit", name, "--title", f"The @ menu {name}", "--part", serves)[0] == 0
+    bot_part = folder / "mockup-bot-part.json"
+    bot_part.write_text(json.dumps(variant(CHANGE, decisions=[{**CHANGE["decisions"][0], "source": {"surface": "desktop", "message_id": "m9", "who": "meo-beo"}}])))
+    bot_made = json_of(run.kit("handoff", "--project", PROJECT, "--part", "The @ menu mockup by the bot", "--title", "The @ menu mockup by the bot", "--packet", str(bot_part),
+                               "--outcome", "verified", bot=CHIEF))
+
+    def unit(name: str, part: str | None = serves) -> None:
+        assert project("loop", "unit", name, "--title", f"The @ menu {name}", *(["--part", part] if part else []))[0] == 0
 
     def status(name: str) -> str:
         return board.by_key()[f"faker-kit:{PROJECT}:{name}"]["status"]
@@ -48,6 +53,8 @@ def mockup_steps(run: Run, board: Board) -> None:
     placed = f"{mockup}SURFACE: Slack thread C123/1700000000.1\n"
     for name in ("mockup-cloud", "mockup-t3", "mockup-with-pr", "code-unit"):
         unit(name)
+    unit("mockup-bot-part", str(int(bot_made["id"])))
+    unit("mockup-no-part", None)
     before = claude_calls(run)
     cloud = launch("mockup-cloud", mockup)
     sent = last_prompt() if claude_calls(run) == before + 1 else ""
@@ -93,6 +100,14 @@ def mockup_steps(run: Run, board: Board) -> None:
              and asks_pr[2].count("\n") <= 2 and any("opens no pull request" in p for p in checked.get("problems", [])) and claude_calls(run) == sessions and status("mockup-with-pr") == "ready",
              asks_pr[2].strip()[:300])
 
+    before_refusals = claude_calls(run)
+    ungated = {name: launch(name, placed) for name in ("mockup-bot-part", "mockup-no-part")}
+    shell_text = f"/faker-mode\n\nGOAL: a mockup.\nOWNER DECISIONS: none: a mockup\n{placed}NEEDS-MAC-TEST: no x\n"
+    shell = run.kit("launch", "--project", PROJECT, "--brief-file", str(run.brief_for("default", "mockup-shell.md", shell_text, decided=False, routed=False)), bot=None)
+    run.step("mockup launch: a mockup unit whose part holds only a decision the bot is the source of, a unit with no part, and a launch from the owner's shell are refused like an ops unit: "
+             "no owner decision recorded by the chief, so nothing starts and the cards stay ready",
+             all(r[0] == 1 and "recorded by the chief of staff on its part" in r[2] for r in (*ungated.values(), shell)) and claude_calls(run) == before_refusals
+             and all(status(n) == "ready" for n in ungated), " | ".join(f"{k}: {v[2].strip()[:80]}" for k, v in ungated.items()))
     code = launch("code-unit", "CHANGES: repository: a visible change\n")
     code_sent = last_prompt()
     run.step("mockup launch: a normal code unit is unchanged: it gets the pull request rules, no mockup footer and no Ops field",
@@ -116,8 +131,9 @@ def mockup_steps(run: Run, board: Board) -> None:
         "an html block that never closes": piped_close("mockup-cloud", f"```html\n{HTML}\n"),
         "an empty html block": piped_close("mockup-cloud", "```html\n\n```"),
         "a one-line ops report": piped_close("mockup-cloud", "set the flag; rollout ready 2/2"),
+        "a raw url the closer typed": piped_close("mockup-cloud", "done: https://raw.githubusercontent.com/acme/shop/claude/x/mockup.html"),
     }
-    run.step("mockup close: a final message with no html block, an unclosed or empty block, or an ops-style report is refused with the one fix and changes nothing",
+    run.step("mockup close: a final message with no html block, an unclosed or empty block, an ops-style report, or a typed raw URL is refused with the one fix and changes nothing",
              all(r[0] != 0 and "holds no complete ```html block" in r[2] for r in refusals.values()) and status("mockup-cloud") not in ("done", "archived"),
              " | ".join(f"{k}: {v[2].strip()[:60]}" for k, v in refusals.items()))
     closed = piped_close("mockup-cloud", FINAL)

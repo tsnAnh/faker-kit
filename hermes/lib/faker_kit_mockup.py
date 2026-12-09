@@ -16,7 +16,7 @@ MOCKUP_FOOTER = (
     "\nMockup rule: this unit's deliverable is one mockup, not a pull request. Build it as a single self-contained HTML file: inline CSS and JS, no network, no build step. "
     "Do NOT open a pull request, push a branch for review or post a pull request comment. "
     "End by writing the full HTML in your final message inside one fenced ```html block, then one sentence on what it shows. "
-    f"Only if the HTML would exceed {MAX_INLINE_CHARS:,} characters, commit the one file on the unit branch (never a pull request) and end with its raw.githubusercontent.com URL instead. "
+    f"The HTML must fit in {MAX_INLINE_CHARS:,} characters: trim the mockup rather than commit a file. "
     "Never print a secret value.\n"
 )
 MOCKUP_RULE = MOCKUP_FOOTER.strip().removeprefix("Mockup rule: ")
@@ -26,16 +26,17 @@ MOCKUP_WITH_PR = (
     "or delete `DELIVERABLE: mockup` if the unit really changes the repository"
 )
 MOCKUP_HANDOFF = (
-    "mockup unit: when its session ends, write the one ```html block of its final message to a file under your scratch directory and message the chief to display it inline "
-    "(the chief renders HTML previews), then close the unit with printf '%s' \"<its final message>\" | faker-kit loop close <unit> --as verified --evidence -; "
+    "mockup unit: when its session ends, read its final message at the `session` link launch printed and copy its one ```html block to a file <unit>.html in your working directory; "
+    "send the chief that file's path and the brief's SURFACE line with message_agent so it displays the mockup inline (the chief renders HTML previews), "
+    "return the file on that surface (Slack: upload it and a browser screenshot of it to the thread), then close the unit with "
+    "printf '%s' \"<its final message>\" | faker-kit loop close <unit> --as verified --evidence -; "
     "never ask the owner to open a pull request for a mockup"
 )
 NO_HTML = (
-    "the final message holds no complete ```html block, so the mockup is not delivered and nothing was changed; write the full HTML in one fenced ```html block "
-    f"(at most {MAX_INLINE_CHARS:,} characters), or commit the one file on the unit branch and give its raw.githubusercontent.com URL"
+    "the final message holds no complete ```html block, so the mockup is not delivered and nothing was changed; the session must write the full HTML in one fenced ```html block "
+    f"of at most {MAX_INLINE_CHARS:,} characters in its final message"
 )
 HTML_BLOCK = re.compile(r"```html\s+(<.*?>)\s*```", re.I | re.S)
-RAW_FILE = r"https://raw\.githubusercontent\.com/{repo}/[^\s`]+\.html\b"
 
 
 def is_mockup_brief(text: str) -> bool:
@@ -58,11 +59,8 @@ def mockup_problem(text: str) -> str | None:
     return MOCKUP_WITH_PR if declared is not None and REPOSITORY_CHANGE.match(declared.group(1)) else None
 
 
-def delivered(message: str, repo: str) -> str:
+def delivered(message: str) -> str:
     block = HTML_BLOCK.search(message)
-    if block is not None:
-        return f"mockup-delivered: {len(block.group(1))} characters of HTML"
-    raw = re.search(RAW_FILE.format(repo=re.escape(repo)), message)
-    if raw is not None:
-        return f"mockup-delivered: {raw.group(0)}"
-    raise ValueError(NO_HTML)
+    if block is None:
+        raise ValueError(NO_HTML)
+    return f"mockup-delivered: {len(block.group(1))} characters of HTML"
