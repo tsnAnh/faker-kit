@@ -265,7 +265,6 @@ from faker_kit_reports import (
     NONCE_FIELD,
     NOTE_FIELD,
     OPS_FIELD,
-    OPS_KIND,
     STATE_FIELD,
     WORKING,
     Reporting,
@@ -281,7 +280,7 @@ from faker_kit_reports import (
 from faker_kit_reports import (
     MAX_PAYLOAD_BYTES as REPORT_STDIN_BYTES,
 )
-from faker_kit_routing import CHANGES_LINE, OPS_NEEDS, OWNER_DECISIONS_LINE, REPOSITORY_CHANGE, is_ops_brief, ops_gaps, route_brief
+from faker_kit_routing import CHANGES_LINE, OWNER_DECISIONS_LINE, REPOSITORY_CHANGE, route_brief
 from faker_kit_runner import RunnerError, Services, Slot, build_image, check_slot, up
 from faker_kit_session_card import (
     ci_followups,
@@ -335,15 +334,11 @@ VERIFIED_CLOSE = "verified"
 NOT_COMPLETED = ("the report is on the card but Kanban has not accepted the completion, so no evidence row exists yet; "
                  "loop reconcile adds it and completes the card once Kanban accepts it")
 BRIEF_START = "/faker-mode"
-NO_CHANGE = re.compile(r"(?i:none|no|n/a|nothing|no changes?|research|read-only|report|analysis|investigation)\b")
-TRIAGE_BRIEF_PREFIX = "incident-"
 NOT_A_CHANGE = (
-    "this unit changes no repository, so it is not for a cloud session: do the research, analysis or report in your own turn with your own tools "
-    "and tell the owner in chat; start a session only after the owner approves a code plan"
+    "coding sessions require a repository change, except a unit whose brief says `DELIVERABLE: mockup`. Keep research, incident triage, reports and ops outside coding sessions"
 )
 CHANGES_FORMAT = (
-    "the brief needs one line `CHANGES: repository: <what the pull request changes>` (the word repository in any case, a colon, then the change), "
-    'for example "CHANGES: repository: a CSV export button"; a read-only triage brief is named incident-<key>.md and needs no CHANGES line'
+    'the brief needs exactly one `CHANGES: repository: <what the pull request changes>` line, for example "CHANGES: repository: a CSV export button"'
 )
 MAX_BRIEF_CHARS = 60_000
 MAX_PACKET_FILE = 30_000
@@ -401,12 +396,6 @@ BOT_TURN_NO_RESTART = "a bot's turn never restarts the gateway"
 Poster = Callable[[str, dict[str, str], bytes], "int | str"]
 Refresher = Callable[[Path], str]
 Spawner = Callable[[list[str]], None]
-
-
-def launch_kind(text: str | None, triage: bool) -> str:
-    if text is None or triage:
-        return ""
-    return MOCKUP_KIND if is_mockup_brief(text) else OPS_KIND if is_ops_brief(text) else ""
 
 
 def spawn_detached(argv: list[str]) -> None:
@@ -628,25 +617,25 @@ class Kit:
         backend = self.launch_override(caller, project, target, backend, checks)
         text = checks.run(lambda: self.brief_text(caller.name if caller else "default", brief_file))
         route = None
-        triage = Path(brief_file).name.startswith(TRIAGE_BRIEF_PREFIX)
         if text is not None:
             text = text.strip()
             if not text.startswith(BRIEF_START):
                 text = f"{BRIEF_START}\n\n{text}"
                 checks.note(f"the brief did not start with {BRIEF_START}; it was added, so the session works in faker-mode")
-            if is_mockup_brief(text) and not triage:
+            if is_mockup_brief(text):
                 text, added = with_surface(text)
-                if added:
-                    checks.note(added)
-            for problem in self.brief_problems(text, brief_file, checks):
+                for notice in (added, None if mockup_problem(text) else changes_notice(text)):
+                    if notice:
+                        checks.note(notice)
+            for problem in self.brief_problems(text):
                 checks.run(partial(self.refuse, problem))
             for notice in (brief_notice(text), ci_wait_notice(text)):
                 if notice:
                     checks.note(notice)
-            route = checks.run(partial(route_brief, text, triage, backend))
-            for note in route.notices if route is not None else ():
+            route = route_brief(text, backend)
+            for note in route.notices:
                 checks.note(note)
-        kind = launch_kind(text, triage)
+        mockup = text is not None and is_mockup_brief(text)
         touches: tuple[str, ...] = ()
         if text is not None:
             touches, touch_notes = parse_touches(text)
@@ -669,8 +658,8 @@ class Kit:
         history = self.previous_attempts(caller, target, session_unit, text, checks)
         held = self.held_t3_launch(caller, target, session_unit, dispatch)
         unit_card_found = held or self.launch_card(caller, target, brief_file, dispatch, checks, touches)
-        if kind:
-            checks.run(partial(self.require_ops_approval, unit_card_found))
+        if mockup:
+            checks.run(partial(self.require_owner_decision, unit_card_found))
         branches, heads = self.launch_branches(target, session_unit, unit_card_found if held is None else None, text, checks)
         files = self.unit_attachments(unit_card_found)
         refs = (thread_text(files) if dispatch is not None and dispatch.backend == T3CODE_BACKEND else cloud_text(str(session_unit), files)) if files and session_unit else ""
@@ -681,8 +670,8 @@ class Kit:
                 report.update(backend=route.backend, routing=route.line)
             if show_prompt and text is not None:
                 report.setdefault("backend", None)
-                status = placeholder_status(reporting.url, session_unit, kind) if reporting is not None and session_unit and unit_card_found is not None else ""
-                report.update(describe(text, repo, session_unit, history.paragraph if history else None, status, refs, kind))
+                status = placeholder_status(reporting.url, session_unit, mockup) if reporting is not None and session_unit and unit_card_found is not None else ""
+                report.update(describe(text, repo, session_unit, history.paragraph if history else None, status, refs, mockup))
             if history is not None and history.previous:
                 report["previous"] = list(history.previous)
             if refs:
@@ -690,14 +679,14 @@ class Kit:
             return report
         launcher = pick_factory(dispatch, self.backends(caller.name if caller else "default", brief_file))(dispatch)
         nonce = self.launch_nonce(held, reporting, session_unit, unit_card_found is not None)
-        status = status_footer(reporting.url, str(session_unit), reporting.token, nonce, reporting.key(str(session_unit), nonce), kind) if nonce and reporting is not None else ""
-        prompt = prompt_of(text, repo, session_unit, history.paragraph if history else None, status, refs, kind)
+        status = status_footer(reporting.url, str(session_unit), reporting.token, nonce, reporting.key(str(session_unit), nonce), mockup) if nonce and reporting is not None else ""
+        prompt = prompt_of(text, repo, session_unit, history.paragraph if history else None, status, refs, mockup)
         digest = hashlib.sha256(prompt.encode()).hexdigest()[:8]
         owner, name = repo.split("/")
         workdir = self.home / "checkouts" / f"{owner}__{name}" / f"launch-{int(self.now())}-{digest}"
         unit = Path(brief_file).name.removesuffix(".md")
         extra = {BACKEND_FIELD: dispatch.backend if dispatch.backend == T3CODE_BACKEND else None, TOUCHES_FIELD: ", ".join(touches or ()) or None,
-                 NONCE_FIELD: nonce or None, OPS_FIELD: kind or None, STATE_FIELD: None, NOTE_FIELD: None, WRITES_FIELD: ",".join(branches) or None}
+                 NONCE_FIELD: nonce or None, OPS_FIELD: MOCKUP_KIND if mockup else None, STATE_FIELD: None, NOTE_FIELD: None, WRITES_FIELD: ",".join(branches) or None}
         claim = self.claim_for_launch(target, unit_card_found[0], unit_card_found[1], f"{dispatch.backend} launch {digest}", extra, heads) if unit_card_found is not None and held is None else None
         reports = SessionReports(self.home, target.name, self.now)
         earlier = reports.launch(str(session_unit), nonce) if nonce and claim is not None else None
@@ -716,7 +705,7 @@ class Kit:
         out = {"repo": repo, "backend": dispatch.backend, "routing": route.line, "brief": digest, **result.fields}
         if history is not None and history.previous:
             out["previous"] = list(history.previous)
-        if kind == MOCKUP_KIND:
+        if mockup:
             out["handoff"] = MOCKUP_HANDOFF
         if checks.notice:
             out["notice"] = checks.notice
@@ -731,12 +720,12 @@ class Kit:
         return out
 
     @staticmethod
-    def require_ops_approval(found: tuple[Kanban, Card] | None) -> None:
+    def require_owner_decision(found: tuple[Kanban, Card] | None) -> None:
         part = found[1].header.fields.get("Part", "") if found is not None and found[1].header else ""
         parent = found[0].find_card(part_key(int(part)), archived=True) if found is not None and part.isdigit() else None
         packet = packet_of(parent.header) if parent is not None and parent.header is not None else None
         if packet is None or not any(d["source"]["who"].lower() == "owner" for d in packet["decisions"]):
-            raise Refused("an ops or mockup unit that changes no repository needs the owner's decision recorded by the chief of staff on its part, not written in the brief: the unit's card "
+            raise Refused("a mockup unit needs the owner's decision recorded by the chief of staff on its part, not written in the brief: the unit's card "
                           "must serve a part handed out with faker-kit handoff --packet whose decisions name the owner as their source (a bot's own OWNER DECISIONS line is not approval); "
                           "faker-kit loop unit <unit-id> --part <id> links the unit to it; a launch with no project bot has no unit card, so it is refused too")
 
@@ -858,26 +847,16 @@ class Kit:
         raise Refused("name the project: launch --project P --brief-file F")
 
     @staticmethod
-    def brief_problems(text: str, brief_file: str, checks: Checks) -> list[str]:
+    def brief_problems(text: str) -> list[str]:
         found: list[str] = []
         if not OWNER_DECISIONS_LINE.search(text):
             found.append('the brief must list the owner\'s decisions on an OWNER DECISIONS: line; write "none: <why>" when there are none')
-        if is_mockup_brief(text) and not Path(brief_file).name.startswith(TRIAGE_BRIEF_PREFIX):
+        declared = CHANGES_LINE.findall(text)
+        if is_mockup_brief(text):
             if problem := mockup_problem(text):
                 found.append(problem)
-            elif notice := changes_notice(text):
-                checks.note(notice)
-        elif not Path(brief_file).name.startswith(TRIAGE_BRIEF_PREFIX):
-            declared = CHANGES_LINE.search(text)
-            value = declared.group(1) if declared else ""
-            if declared is not None and NO_CHANGE.match(value):
-                if gaps := ops_gaps(text):
-                    found.append(f"{NOT_A_CHANGE}; {CHANGES_FORMAT}; found: {re.sub(r'[\x00-\x1f\x7f]', ' ', declared.group(0))[:80]}; "
-                                 f"an ops task that changes no repository needs {OPS_NEEDS}; this brief lacks: {', '.join(gaps)}")
-            elif declared is None or not REPOSITORY_CHANGE.match(value):
-                seen = re.sub(r"[\x00-\x1f\x7f]", " ", declared.group(0))[:80] if declared else "no CHANGES: line"
-                fix = f"; the line to use: `CHANGES: repository: {re.sub(r'[\x00-\x1f\x7f]', ' ', value)[:80].strip() or '<what the pull request changes>'}`"
-                checks.note(f"found: {seen}; launched as a repository change{fix}; {CHANGES_FORMAT}")
+        elif len(declared) != 1 or REPOSITORY_CHANGE.match(declared[0]) is None:
+            found.append(f"{NOT_A_CHANGE}. {CHANGES_FORMAT} (found {len(declared)} CHANGES lines)")
         if len(text) > MAX_BRIEF_CHARS:
             found.append(f"the brief is longer than {MAX_BRIEF_CHARS} characters; write the detail into a file in the repository and point to it")
         if SECRET_SHAPES.search(text):
@@ -3133,6 +3112,8 @@ class Kit:
         if card is None or card.header is None or not open_card(card):
             raise Refused(f"no open unit card for {unit} in {caller.project}; a finished unit gets a new unit, not a follow-up")
         fields = card.header.fields
+        if fields.get(OPS_FIELD):
+            raise Refused("this is an existing ops unit, not a repository change; keep further work outside coding sessions and close the existing unit on its report")
         reports = SessionReports(self.home, caller.name, self.now)
         report = reports.read(unit)
         if report is not None and report.nonce == fields.get(NONCE_FIELD) and report.asking(self.now()):

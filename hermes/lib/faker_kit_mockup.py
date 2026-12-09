@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 
-from faker_kit_routing import CHANGES_LINE, NONE_WORD, REPOSITORY_CHANGE
+from faker_kit_routing import CHANGES_LINE, REPOSITORY_CHANGE
 
 DELIVERABLE_MOCKUP = re.compile(r"^DELIVERABLE:[ \t]*mockup\b.*$", re.M | re.I)
 SURFACE_LINE = re.compile(r"^SURFACE:[ \t]*(\S.*?)[ \t]*$", re.M)
@@ -12,6 +12,7 @@ SURFACE_NOTICE = (
     "name the exact surface the owner asked on (for example `SURFACE: Slack thread C123/1700000000.1`) so the result goes back there"
 )
 MAX_INLINE_CHARS = 40_000
+NONE_WORD = re.compile(r"none\b", re.I)
 MOCKUP_FOOTER = (
     "\nMockup rule: this unit's deliverable is one mockup, not a pull request. Build it as a single self-contained HTML file: inline CSS and JS, no network, no build step. "
     "Do NOT open a pull request, push a branch for review or post a pull request comment. "

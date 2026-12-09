@@ -1,11 +1,11 @@
 ---
 name: triage-incident
-description: Investigate one incident a Hermes project bot brought to you (the default branch's checks went red, a health URL fails, or an alert source such as Sentry, PagerDuty, Datadog, or Grafana reports a failure), without changing anything. Reads the failing checks' logs, finds the commit that broke it between the last green commit and the head, proves it by running the failing check at both, and posts one diagnosis (suspect commit, confidence, evidence, smallest safe fix) as a comment on the head commit for the owner. Never edits, pushes, reverts, or opens a pull request. Use when the brief says "/triage-incident Investigate ... in OWNER/REPO".
+description: Investigate one incident in the current session (a red default branch, failing health URL, or alert from Sentry, PagerDuty, Datadog, or Grafana). Read the evidence, identify the suspect commit when possible, and report the smallest safe fix without making it. Use for "/triage-incident Investigate ... in OWNER/REPO". Do not start a Faker Kit coding session for read-only incident triage.
 ---
 
 # Triage an incident
 
-A Hermes project bot found something failing on the project's default branch or one of its health URLs and started you. Your brief names what failed, the branch's head, and its last commit with passing checks (or `unknown`). Nobody is watching this session; the bot reads your comment on the head commit.
+Investigate in the session where the incident was raised. Start with what failed, the default branch's head, and its last commit with passing checks (or `unknown`). A Hermes project bot follows its incident guide in its own turn and does not dispatch a session.
 
 You find the cause; you never fix it. Never edit a tracked file, commit, push, revert, re-run a workflow, or open a pull request or an issue. The owner decides the fix and asks the project bot to brief it. You may run while the andon cord is pulled: diagnosing is what the stopped line waits for.
 
@@ -53,10 +53,8 @@ When the last green commit is `unknown`, look at the most recent commits that to
 
 ## 4. Post the diagnosis
 
-Write the diagnosis with `templates/dispatch/diagnosis.md` filled in, then comment on the head commit. The first line is exact: `triage: suspect <full commit or none>, confidence <high|medium|low>`. Then the sections What is failing, Evidence, Smallest safe fix, and Not checked. A revert of the suspect is often the smallest safe fix; say so when it is, and what the revert would undo.
+Report the diagnosis in the current chat. Use `templates/dispatch/diagnosis.md` for the suspect, confidence, evidence, smallest safe fix, and checks you could not run. A revert of the suspect is often the smallest safe fix; say so when it is, and what the revert would undo. Comment on the head commit only if explicitly asked.
 
 ```bash
 gh api repos/OWNER/REPO/commits/<head>/comments -F body=@diagnosis.md --jq .html_url
 ```
-
-Post once.
