@@ -151,7 +151,7 @@ from faker_kit_item_dispatch import owner_only, stall_pass, stalled_rows
 from faker_kit_item_scan import Scan, find_item, item_listing, run_scan
 from faker_kit_items import BOT_DECISION, OWNER_QUESTION, SOURCE_SUMMARY, blocking, quoted, with_close
 from faker_kit_kanban import CLAIM_TTL, EXTERNAL, Card, Kanban, KanbanError, KanbanRunner, Visible, cutover, hermes_runner
-from faker_kit_landing import APPROVED, REJECTED, VERIFICATION_LIMIT, Land, ReviewFact, Verification, Verify, landing_verdict, owner_merge_change, refusal_text, standing_approvals
+from faker_kit_landing import APPROVED, REJECTED, VERIFICATION_LIMIT, Land, ReviewFact, Verification, Verify, landing_verdict, refusal_text, standing_approvals
 from faker_kit_landing import Facts as LandingFacts
 from faker_kit_landing import Hold as LandingHold
 from faker_kit_launch import (
@@ -1457,7 +1457,7 @@ class Kit:
         facts = LandingFacts(head, author, machine, pull.get("additions") if isinstance(pull.get("additions"), int) else None,
                       pull.get("deletions") if isinstance(pull.get("deletions"), int) else None, pull.get("changed_files") if isinstance(pull.get("changed_files"), int) else None,
                       files, patch, reviews, patches, items, held, card is not None and self.reporting(bot) is not None, "; ".join(problems), busy,
-                      owner_merge_change(gh.repo))
+                      gh.repo.lower() in self.policy().owner_merge_repos)
         return facts, card
 
     def landing_gate(self, bot: Bot, gh: Gh, pr: int, head: str, default: str, pull: dict) -> None:

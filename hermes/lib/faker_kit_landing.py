@@ -22,7 +22,6 @@ SHA = re.compile(r"\A[0-9a-f]{40}\Z")
 NONCE = re.compile(r"\A[0-9a-f]{16}\Z")
 DIGEST = re.compile(r"\A[0-9a-f]{64}\Z")
 SESSION = re.compile(r"\A[A-Za-z0-9_.:/-]{1,120}\Z")
-KIT_REPO = "tsnanh/faker-kit"
 SENSITIVE_WORDS = ("auth", "security", "crypto", "permission", "permissions", "secret", "secrets", "payment", "payments", "billing")
 SENSITIVE_GLOBS = (
     "**/migrations/**", "**/migration/**", "**/*.sql",
@@ -113,10 +112,6 @@ def parse_verification(value: str) -> Verification:
     return Verification(state, head, int(count), moment, "" if session == "-" else session, nonce, "" if patch == "-" else patch)
 
 
-def owner_merge_change(repo: str) -> bool:
-    return repo.lower() == KIT_REPO
-
-
 def sensitive_paths(files: tuple[str, ...]) -> list[str]:
     return sorted({name for name in files if any(rule.match(name) for rule in SENSITIVE)})
 
@@ -200,7 +195,7 @@ def landing_verdict(facts: Facts) -> Landing:
     if facts.open_items:
         return Hold(f"{facts.open_items} item(s) of the closing summary are still open on its unit card")
     if facts.owner_merge:
-        return Hold("every item is closed and the checks are green, and it changes the kit itself, which only the owner merges: it is ready to merge", True)
+        return Hold("every item is closed and the checks are green, and the owner merges pull requests of this repository: it is ready to merge", True)
     why = simple_problem(facts)
     if why is None:
         return Land("simple: small, no sensitive path, complete file list")

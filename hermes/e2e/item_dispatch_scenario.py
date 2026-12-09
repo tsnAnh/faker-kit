@@ -210,10 +210,14 @@ def item_dispatch_scenario(run: Run, check_run: Callable[..., dict], workflow_ru
     bots_file.write_text(bots_file.read_text().replace("acme/shop", "tsnAnh/faker-kit"))
     run.update_gh(lambda gh: gh.update(repo="tsnAnh/faker-kit", repo_aliases={"acme/shop": "tsnAnh/faker-kit", "tsnAnh/faker-kit": "tsnAnh/faker-kit"}))
     make_landable("tsnAnh/faker-kit")
+    unlisted = land_rows()
+    guard_file = run.team / "guard.yaml"
+    guard_file.write_text(guard_file.read_text().rstrip("\n") + "\nowner_merge_repos:\n  - tsnAnh/faker-kit\n")
     owned = land_rows()
-    run.step("landing: open items hold the pull request, closed items on a green one let the existing path land it, and in the kit's own repository it is only held ready to merge for the owner",
+    run.step("landing: open items hold the pull request and closed items on a green one land it, but a repository listed under owner_merge_repos only gets it held ready to merge",
              open_items == 2 and [r["pr"] for r in held_open["would_merge"]] == [] and any("still open" in r["reason"] for r in holds_of(held_open))
-             and closed_items == 0 and [r["pr"] for r in closed["would_merge"]] == [51] and [r["pr"] for r in owned["would_merge"]] == []
+             and closed_items == 0 and [r["pr"] for r in closed["would_merge"]] == [51] and [r["pr"] for r in unlisted["would_merge"]] == [51]
+             and [r["pr"] for r in owned["would_merge"]] == []
              and any(r["owner"] and "ready to merge" in r["reason"] for r in holds_of(owned)), json.dumps([holds_of(o) for o in (held_open, closed, owned)])[:600])
 
     run.step("dispatch: nothing above wrote to GitHub, started a session or merged", len(writes(run)) == written and claude_calls(run) == started and not run.merged(),
