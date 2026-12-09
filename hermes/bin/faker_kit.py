@@ -146,6 +146,7 @@ from faker_kit_import import verify as verify_import
 from faker_kit_incident_sources import FetchJson, fetch_json
 from faker_kit_incidents import FetchStatus, IncidentStore, Watch, fetch_status
 from faker_kit_issues import LABELS, IssueStore, Reports
+from faker_kit_item_dedupe import run_dedupe
 from faker_kit_item_scan import Scan, find_item, item_listing, run_scan
 from faker_kit_items import BOT_DECISION, OWNER_QUESTION, SOURCE_SUMMARY, blocking, quoted, with_close
 from faker_kit_kanban import CLAIM_TTL, EXTERNAL, Card, Kanban, KanbanError, KanbanRunner, Visible, cutover, hermes_runner
@@ -3437,6 +3438,8 @@ class Kit:
             raise Refused(f"item {action} runs in a project bot's chat or job")
         if action == "summaries":
             return self.item_summaries(caller, kanban, dry_run)
+        if action == "dedupe":
+            return run_dedupe(self.item_scan_deps(caller, kanban), dry_run)
         if action == "close":
             if not ref:
                 raise Refused("item close takes an item: faker-kit item close <card>")
@@ -4629,11 +4632,11 @@ def parser() -> argparse.ArgumentParser:
     cmd.add_argument("--dry-run", action="store_true", help="summary: show what would be read and stored; conflicts: show which pull requests would get a follow-up; writes and sends nothing")
     cmd.add_argument("--session", help="steer: the session id or link to ask once for its closing summary")
     cmd = sub.add_parser("item")
-    cmd.add_argument("action", choices=["scan", "summaries", "list", "close", "waive"])
+    cmd.add_argument("action", choices=["scan", "summaries", "dedupe", "list", "close", "waive"])
     cmd.add_argument("ref", nargs="?", metavar="ITEM", help="close, waive: the item's card id or key")
     cmd.add_argument("--reason", help="waive: the owner's reason, from the chief of staff only")
     cmd.add_argument("--resolution", help="close: what was done or decided, for an item a closing summary left open")
-    cmd.add_argument("--dry-run", action="store_true", help="scan: show what would be created, closed or steered; writes and sends nothing")
+    cmd.add_argument("--dry-run", action="store_true", help="scan, dedupe: show what would be created, closed or steered; writes and sends nothing")
     sub.add_parser("batch")
     cmd = sub.add_parser("pickup")
     cmd.add_argument("action", nargs="?", choices=["status", "on", "off"], default="status")
