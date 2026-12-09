@@ -42,7 +42,7 @@ CODE = """Closing summary:
 - Added the retry.
 
 **Follow-ups**
-- TODO: add a retry to the upload step.
+- TODO: add a retry to the production server upload on iOS.
 """
 
 

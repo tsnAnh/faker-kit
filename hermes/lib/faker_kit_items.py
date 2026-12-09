@@ -74,6 +74,8 @@ class Item:
 def route_of_text(cls: str, text: str) -> str:
     if cls not in WORK_CLASSES:
         return ""
+    if cls == FOLLOW_UP_WORK:
+        return ROUTE_CODE
     return ROUTE_DEVICE if DEVICE_WORDS.search(text) else ROUTE_HOST if HOST_WORDS.search(text) else ROUTE_CODE
 
 
