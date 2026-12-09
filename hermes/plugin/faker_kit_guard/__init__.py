@@ -72,6 +72,7 @@ CHIEF_WORK_CONTEXT = {
     ),
 }
 WAKE_PLATFORMS = frozenset({"cron", "webhook", "subagent"})
+OWNER_SURFACES = frozenset({"desktop", "tui", "cli"})
 OWNER_MESSAGE_DIR = "owner-messages"
 OWNER_MESSAGE_KEY = "owner-message-key"
 OWNER_WORDS_CHARS = 300
@@ -102,6 +103,25 @@ def kit_skill_digest(policy: Policy, skill: str) -> str | None:
     except OSError:
         return None
     return digest.hexdigest()
+
+
+def human_author(author: object, platform: str = "") -> bool:
+    if not isinstance(author, dict) or author.get("is_bot") is True:
+        return False
+    identity = str(author.get("id") or "")
+    if not identity or identity.startswith("bot:"):
+        return False
+    if author.get("is_bot") is False or identity == f"uid:{os.getuid()}":
+        return True
+    return platform in OWNER_SURFACES and not identity.startswith("uid:")
+
+
+def author_shape(author: object) -> str:
+    if not isinstance(author, dict):
+        return type(author).__name__
+    identity = str(author.get("id") or "")
+    kind = re.sub(r"[^a-z0-9_-]", "", identity.partition(":")[0].lower())[:16] if ":" in identity else ("id" if identity else "no id")
+    return f"author id kind {kind}, is_bot {author.get('is_bot')!r}"[:80]
 
 
 class Guard:
@@ -176,7 +196,7 @@ class Guard:
                 kind = "relayed bot message"
             elif NOTICE_MARKER in text:
                 kind = "kit notice"
-            elif hook.get("turn_author") is not None:
+            elif hook.get("turn_author") is not None and not human_author(hook.get("turn_author"), platform):
                 kind = "bot author"
             elif hook.get("synthetic_turn") is not False or platform in WAKE_PLATFORMS:
                 kind = "scheduled, webhook or delegated turn"
@@ -186,6 +206,8 @@ class Guard:
                 kind = "owner"
             note = {"owner": kind == "owner", "kind": kind, "surface": platform, "message_id": turn, "at": self._now(),
                     "words": " ".join(text.split())[:OWNER_WORDS_CHARS] if kind == "owner" else ""}
+            if kind == "bot author":
+                note["shape"] = author_shape(hook.get("turn_author"))
             key = self._message_key(policy.home)
             note["sig"] = hmac.new(key, "\x1f".join(("owner-message", profile, json.dumps(note, sort_keys=True))).encode(), hashlib.sha256).hexdigest()
             path = policy.home / OWNER_MESSAGE_DIR / f"{profile}.json"

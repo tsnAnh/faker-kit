@@ -3,7 +3,9 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import os
 import re
+import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TypedDict
@@ -312,11 +314,38 @@ def parse_machine(data: object) -> Machine:
                    t3code_projects=t3_projects, incident_settings=incident_settings, platform_checks=platform_checks, ssh_allow=ssh_allow, canary=canary)
 
 
-def load_machine(path: Path) -> Machine:
+def read_machine_text(path: Path) -> str:
     try:
-        return parse_machine(yaml.safe_load(path.read_text()))
+        return path.read_text()
     except OSError as err:
         raise MachineError(f"cannot read machine config {path}: {err.strerror}") from None
+
+
+def read_kept_machine_text(path: Path) -> str:
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError as err:
+        raise MachineError(f"cannot read machine config {path}: {err.strerror}") from None
+    with os.fdopen(descriptor, "r") as handle:
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+            raise MachineError(f"the kept machine config {path} must be a regular file this machine's user owns that no one else can write; nothing was installed")
+        try:
+            return handle.read()
+        except (OSError, UnicodeDecodeError) as err:
+            raise MachineError(f"cannot read machine config {path}: {err}") from None
+
+
+def parse_machine_text(text: str) -> Machine:
+    try:
+        return parse_machine(yaml.safe_load(text))
+    except yaml.YAMLError as err:
+        mark = getattr(err, "problem_mark", None)
+        raise MachineError(f"the machine config is not valid YAML{f' (line {mark.line + 1})' if mark is not None else ''}; nothing was installed") from None
+
+
+def load_machine(path: Path) -> Machine:
+    return parse_machine_text(read_machine_text(path))
 
 
 def secret_env(bot: str) -> str:

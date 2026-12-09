@@ -183,6 +183,9 @@ from faker_kit_machine import (
     github_events,
     identity_event,
     load_machine,
+    parse_machine_text,
+    read_kept_machine_text,
+    read_machine_text,
     route_url,
     routes,
     secret_env,
@@ -356,6 +359,7 @@ MERGEABLE_READS = 5
 MERGEABLE_PAUSE_SECONDS = 5.0
 MERGE_WAIT_POLL_SECONDS = 30.0
 MERGE_WAIT_MAX_SECONDS = 1800
+BYPASSED_NOTE_CHARS = 300
 OPEN_WAIT_DEFAULT_SECONDS = 600
 EXIT_REFUSED = 1
 EXIT_AMBIGUOUS = 3
@@ -1090,9 +1094,10 @@ class Kit:
         except ValueError as err:
             raise Refused(str(err)) from err
 
-    def snapshot(self, gh: Gh, pr: int, head: str, default: str, pull: dict, override: Override | None = None) -> Snapshot:
+    def snapshot(self, gh: Gh, pr: int, head: str, default: str, pull: dict, override: Override | None = None, owner_approved: bool = False) -> Snapshot:
         platforms = self.platforms_of(gh.repo)
-        return Snapshot(pr, head, gh.repo, default, self.evidence(gh, pr, head, default, pull, platforms), platforms, override)
+        base = str((pull.get("base") or {}).get("ref") or default) if owner_approved else default
+        return Snapshot(pr, head, gh.repo, base, self.evidence(gh, pr, head, base, pull, platforms), platforms, override, owner_approved)
 
     def ci_state(self, gh: Gh, head: str, runs: list[dict], statuses: list[dict]) -> CiState:
         quotes: dict[int, str] = {}
@@ -1167,7 +1172,7 @@ class Kit:
             if data.get("state") != "open" or data.get("merged_at"):
                 raise Refused(f"#{pr} is already {'merged' if data.get('merged_at') else str(data.get('state'))}")
             default = gh.default_branch()
-            if (data.get("base") or {}).get("ref") != default:
+            if (data.get("base") or {}).get("ref") != default and not owner_approved:
                 raise Refused(f"#{pr} {WRONG_BASE} {default}; only the owner merges it on GitHub")
             if data.get("draft") and not may_ready:
                 raise Refused((BULK_DRAFT_HOLD if owner_approved else DRAFT_HOLD).format(number=pr))
@@ -1234,6 +1239,18 @@ class Kit:
             return read_owner_message(self.home, caller.name, self.now())
         except Refused as err:
             raise Refused(f"--owner-approved is the owner's own request, and only a turn that carries the owner's own message may make it: {err}") from err
+
+    def owner_install_gate(self, who: str, args: argparse.Namespace) -> None:
+        if who == "default":
+            raise Refused("--owner-approved is for a bot's turn; the owner's own shell runs install with the owner's credential")
+        bot = self.policy().bot(who)
+        if bot.role not in ("project", "chief"):
+            raise Refused(f"{bot.name} is a {bot.role} bot; only a project bot or the chief of staff runs install --owner-approved")
+        if args.config is None or args.bootstrap_bot or args.model or args.provider or args.claude_subscription:
+            raise Refused("install --owner-approved takes only --config <machine.yaml>")
+        if args.config.resolve() != (self.home / "machine.yaml").resolve():
+            raise Refused("install --owner-approved applies only the kept machine config, machine.yaml in the faker-kit home, which the owner edits; another file needs the owner's shell")
+        self.owner_message(bot)
 
     def acting_login(self, bot: Bot) -> str:
         try:
@@ -1395,7 +1412,7 @@ class Kit:
                         raise Refused(refused)
                     marked = True
                     data = {**data, "draft": False}
-                snapshot = self.snapshot(gh, pr, head, default, data, override)
+                snapshot = self.snapshot(gh, pr, head, default, data, override, owner_approved)
                 probe = merge_verdict(replace(snapshot, override=None)) if wait else None
                 elapsed = int(self.now() - started)
                 if waited is not None:
@@ -1666,8 +1683,9 @@ class Kit:
                 current = request_of(fresh.header) if fresh is not None else None
                 if fresh is None or fresh.header is None or current is None or current.state != PENDING or current.at != request.at:
                     return {"status": "pending", "reason": "the request changed while it was read"}, None
-                landed, _bypassed, _marked = self.land(bot, pr, True, 0, None, False, override_in(request.words, pr, request.source))
-                kanban.edit_body(fresh.id, fresh.header.with_fields({**request_changes(replace(request, state=MERGED, note="merged")), "Merged-by": merger_text(request.source, request.head, landed)}))
+                landed, bypassed, _marked = self.land(bot, pr, True, 0, None, False, override_in(request.words, pr, request.source))
+                kanban.edit_body(fresh.id, fresh.header.with_fields({**request_changes(replace(request, state=MERGED, note="merged")), "Merged-by": merger_text(request.source, request.head, landed),
+                                                                     "Merge-bypassed": " ".join(scrub("; ".join(bypassed)).split())[:BYPASSED_NOTE_CHARS] or None}))
         except Refused as err:
             return self.waiting(request, now, str(err))
         return {"status": MERGED, "head": landed, "approved_head": request.head, "source": request.source}, {"key": f"merged:{tag}", "line": (
@@ -4212,8 +4230,7 @@ class Kit:
         parse_policy(yaml.safe_load(text), self.bots_file(), self.home)
         self.write_private(self.home / "guard.yaml", text)
 
-    def keep_machine(self, config: Path) -> None:
-        text = config.read_text()
+    def keep_machine(self, text: str) -> None:
         kept = self.home / "machine.yaml"
         if not kept.exists() or kept.read_text() != text:
             self.write_private(kept, text)
@@ -4221,9 +4238,10 @@ class Kit:
     def project_names(self) -> list[str]:
         return sorted(self.policy().projects())
 
-    def install(self, config: Path | None, bootstrap: str | None, model: str | None, subscription: bool, provider: str | None = None, reload_gateway: bool = False) -> dict:
+    def install(self, config: Path | None, bootstrap: str | None, model: str | None, subscription: bool, provider: str | None = None, reload_gateway: bool = False, kept: bool = False) -> dict:
         self.mint_host_secret()
-        machine = load_machine(config) if config else None
+        text = (read_kept_machine_text if kept else read_machine_text)(config) if config else None
+        machine = parse_machine_text(text) if text is not None else None
         if machine:
             self.kit_skill_dirs(machine)
         use_subscription = subscription or bool(machine and machine.claude_subscription)
@@ -4291,8 +4309,8 @@ class Kit:
             verified = self.verify_hooks(item.bot, item.repo, mine, base, secret, reload_gateway, self.profiles.github_login(self.profiles.home(item.bot), self.machine_login()))
             layers[item.project] = verified.layers
             held = held or verified.held
-        if config:
-            self.keep_machine(config)
+        if text is not None:
+            self.keep_machine(text)
         self.profiles.register_update_step()
         broken = [f"{project} {line}; {repair_step(line)}" for project, found in layers.items() for line in self.hook_failures(found)]
         unverified = [f"{p.project} gateway: not answering, so no hook was verified; step left: the owner starts the gateway (`hermes -p default gateway restart`), then `faker-kit refresh`"
@@ -4519,6 +4537,7 @@ def parser() -> argparse.ArgumentParser:
     cmd.add_argument("--model")
     cmd.add_argument("--provider")
     cmd.add_argument("--claude-subscription", action="store_true")
+    cmd.add_argument("--owner-approved", action="store_true")
     secret_flag(cmd)
     cmd = sub.add_parser("refresh")
     cmd = sub.add_parser("webhooks", description="Check every project bot's GitHub webhooks and repair what can be repaired: the hook on GitHub, the gateway's stored route, lost deliveries, "
@@ -4699,7 +4718,10 @@ def metrics_command(args: argparse.Namespace, kit: Kit) -> object:
 
 
 def run_command(args: argparse.Namespace, kit: Kit, who: str, stdin: IO[bytes]) -> object:
-    if args.command == "host" and who != "default" and kit.policy().bot(who).role in HOST_BOT_ROLES:
+    owner_install = args.command == "install" and args.owner_approved
+    if owner_install:
+        kit.owner_install_gate(who, args)
+    elif args.command == "host" and who != "default" and kit.policy().bot(who).role in HOST_BOT_ROLES:
         pass
     elif args.command in SECRET_COMMANDS or (args.command == "runner" and args.step != "slot"):
         if kit.authorize_owner(who, args.secret_stdin, stdin):
@@ -4707,7 +4729,7 @@ def run_command(args: argparse.Namespace, kit: Kit, who: str, stdin: IO[bytes]) 
     elif args.command in OWNER_SHELL_ONLY and who != "default":
         raise Refused(f"{args.command} runs only from the owner's own shell, never from a bot")
     caller = None if who == "default" else kit.policy().bot(who)
-    if caller is not None and args.command not in ROLE_COMMANDS[caller.role]:
+    if caller is not None and not owner_install and args.command not in ROLE_COMMANDS[caller.role]:
         raise Refused(f"{caller.name} is a {caller.role} bot; faker-kit {args.command} is not one of its commands")
     if args.command == "add-project" and caller is not None and caller.role == "chief" and not args.check:
         raise Refused(f"{caller.name} is a chief bot; it may run faker-kit add-project only with --check, and the bootstrap bot sets the project up")
@@ -4716,7 +4738,8 @@ def run_command(args: argparse.Namespace, kit: Kit, who: str, stdin: IO[bytes]) 
     if args.command == "status":
         return kit.status(caller, args.all)
     if args.command == "install":
-        return kit.install(args.config, args.bootstrap_bot, args.model, args.claude_subscription, args.provider, reload_gateway=caller is None)
+        config = (kit.home / "machine.yaml") if owner_install else args.config
+        return kit.install(config, args.bootstrap_bot, args.model, args.claude_subscription, args.provider, reload_gateway=caller is None, kept=owner_install)
     if args.command == "refresh":
         line = refresh(kit.home)
         return [line, *kit.rename_lines(), *(kit.reapply_profiles() if line.startswith(CURRENT_PREFIX) else [])]
