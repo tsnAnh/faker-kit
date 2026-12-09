@@ -245,7 +245,8 @@ from faker_kit_merge_request import (
 from faker_kit_metrics import Options as MetricsOptions
 from faker_kit_metrics import metrics_summary, parse_moment, run_metrics
 from faker_kit_migrate import chief_parts, migrate_chief, migrate_project, read_units
-from faker_kit_packet import PacketError, answered, owner_decisions_line, parse_packet, with_answer
+from faker_kit_mockup import MOCKUP_HANDOFF, changes_notice, delivered, is_mockup_brief, mockup_problem, with_surface
+from faker_kit_packet import PacketError, answered, owner_decisions_line, packet_of, parse_packet, with_answer
 from faker_kit_passes import CLAIMS_SHARE, WATCH_SHARE, Budget, Checkpoint, out_of_time
 from faker_kit_pickup import BACKEND_FIELD, DEFAULT_T3CODE, T3CODE_BACKEND, Slots, abandoned_after_steer, pickup_candidates, read_pickup, running_units, slots, t3code_slots, write_pickup
 from faker_kit_profiles import Profiles
@@ -261,6 +262,7 @@ from faker_kit_reports import (
     DONE,
     FAILED,
     FOLLOWUP_CHARS,
+    MOCKUP_KIND,
     NONCE_FIELD,
     NOTE_FIELD,
     OPS_FIELD,
@@ -334,7 +336,7 @@ NOT_COMPLETED = ("the report is on the card but Kanban has not accepted the comp
                  "loop reconcile adds it and completes the card once Kanban accepts it")
 BRIEF_START = "/faker-mode"
 NOT_A_CHANGE = (
-    "coding sessions require a repository change. Keep standalone mockups, research, incident triage, reports and ops outside coding sessions"
+    "coding sessions require a repository change, except a unit whose brief says `DELIVERABLE: mockup`. Keep research, incident triage, reports and ops outside coding sessions"
 )
 CHANGES_FORMAT = (
     'the brief needs exactly one `CHANGES: repository: <what the pull request changes>` line, for example "CHANGES: repository: a CSV export button"'
@@ -621,6 +623,11 @@ class Kit:
             if not text.startswith(BRIEF_START):
                 text = f"{BRIEF_START}\n\n{text}"
                 checks.note(f"the brief did not start with {BRIEF_START}; it was added, so the session works in faker-mode")
+            if is_mockup_brief(text):
+                text, added = with_surface(text)
+                for notice in (added, None if mockup_problem(text) else changes_notice(text)):
+                    if notice:
+                        checks.note(notice)
             for problem in self.brief_problems(text):
                 checks.run(partial(self.refuse, problem))
             for notice in (brief_notice(text), ci_wait_notice(text)):
@@ -629,6 +636,7 @@ class Kit:
             route = route_brief(text, backend)
             for note in route.notices:
                 checks.note(note)
+        mockup = text is not None and is_mockup_brief(text)
         touches: tuple[str, ...] = ()
         if text is not None:
             touches, touch_notes = parse_touches(text)
@@ -651,6 +659,8 @@ class Kit:
         history = self.previous_attempts(caller, target, session_unit, text, checks)
         held = self.held_t3_launch(caller, target, session_unit, dispatch)
         unit_card_found = held or self.launch_card(caller, target, brief_file, dispatch, checks, touches)
+        if mockup:
+            checks.run(partial(self.require_owner_decision, unit_card_found))
         branches, heads = self.launch_branches(target, session_unit, unit_card_found if held is None else None, text, checks)
         files = self.unit_attachments(unit_card_found)
         refs = (thread_text(files) if dispatch is not None and dispatch.backend == T3CODE_BACKEND else cloud_text(str(session_unit), files)) if files and session_unit else ""
@@ -661,8 +671,8 @@ class Kit:
                 report.update(backend=route.backend, routing=route.line)
             if show_prompt and text is not None:
                 report.setdefault("backend", None)
-                status = placeholder_status(reporting.url, session_unit) if reporting is not None and session_unit and unit_card_found is not None else ""
-                report.update(describe(text, repo, session_unit, history.paragraph if history else None, status, refs))
+                status = placeholder_status(reporting.url, session_unit, mockup) if reporting is not None and session_unit and unit_card_found is not None else ""
+                report.update(describe(text, repo, session_unit, history.paragraph if history else None, status, refs, mockup))
             if history is not None and history.previous:
                 report["previous"] = list(history.previous)
             if refs:
@@ -670,14 +680,14 @@ class Kit:
             return report
         launcher = pick_factory(dispatch, self.backends(caller.name if caller else "default", brief_file))(dispatch)
         nonce = self.launch_nonce(held, reporting, session_unit, unit_card_found is not None)
-        status = status_footer(reporting.url, str(session_unit), reporting.token, nonce, reporting.key(str(session_unit), nonce)) if nonce and reporting is not None else ""
-        prompt = prompt_of(text, repo, session_unit, history.paragraph if history else None, status, refs)
+        status = status_footer(reporting.url, str(session_unit), reporting.token, nonce, reporting.key(str(session_unit), nonce), mockup) if nonce and reporting is not None else ""
+        prompt = prompt_of(text, repo, session_unit, history.paragraph if history else None, status, refs, mockup)
         digest = hashlib.sha256(prompt.encode()).hexdigest()[:8]
         owner, name = repo.split("/")
         workdir = self.home / "checkouts" / f"{owner}__{name}" / f"launch-{int(self.now())}-{digest}"
         unit = Path(brief_file).name.removesuffix(".md")
         extra = {BACKEND_FIELD: dispatch.backend if dispatch.backend == T3CODE_BACKEND else None, TOUCHES_FIELD: ", ".join(touches or ()) or None,
-                 NONCE_FIELD: nonce or None, OPS_FIELD: None, STATE_FIELD: None, NOTE_FIELD: None, WRITES_FIELD: ",".join(branches) or None}
+                 NONCE_FIELD: nonce or None, OPS_FIELD: MOCKUP_KIND if mockup else None, STATE_FIELD: None, NOTE_FIELD: None, WRITES_FIELD: ",".join(branches) or None}
         claim = self.claim_for_launch(target, unit_card_found[0], unit_card_found[1], f"{dispatch.backend} launch {digest}", extra, heads) if unit_card_found is not None and held is None else None
         reports = SessionReports(self.home, target.name, self.now)
         earlier = reports.launch(str(session_unit), nonce) if nonce and claim is not None else None
@@ -696,6 +706,8 @@ class Kit:
         out = {"repo": repo, "backend": dispatch.backend, "routing": route.line, "brief": digest, **result.fields}
         if history is not None and history.previous:
             out["previous"] = list(history.previous)
+        if mockup:
+            out["handoff"] = MOCKUP_HANDOFF
         if checks.notice:
             out["notice"] = checks.notice
         if held is not None:
@@ -707,6 +719,16 @@ class Kit:
                 out["notice"] = self.joined(out.get("notice"), f"{running} unit cards of {target.project} are running; each babysit tick reads GitHub about ten times per open pull request, "
                                             f"so above {BUSY_NOTICE_UNITS} running units the hourly GitHub request limit can run out")
         return out
+
+    @staticmethod
+    def require_owner_decision(found: tuple[Kanban, Card] | None) -> None:
+        part = found[1].header.fields.get("Part", "") if found is not None and found[1].header else ""
+        parent = found[0].find_card(part_key(int(part)), archived=True) if found is not None and part.isdigit() else None
+        packet = packet_of(parent.header) if parent is not None and parent.header is not None else None
+        if packet is None or not any(d["source"]["who"].lower() == "owner" for d in packet["decisions"]):
+            raise Refused("a mockup unit needs the owner's decision recorded by the chief of staff on its part, not written in the brief: the unit's card "
+                          "must serve a part handed out with faker-kit handoff --packet whose decisions name the owner as their source (a bot's own OWNER DECISIONS line is not approval); "
+                          "faker-kit loop unit <unit-id> --part <id> links the unit to it; a launch with no project bot has no unit card, so it is refused too")
 
     def unit_attachments(self, found: tuple[Kanban, Card] | None) -> tuple[Attachment, ...]:
         if found is None or found[1].header is None:
@@ -831,7 +853,10 @@ class Kit:
         if not OWNER_DECISIONS_LINE.search(text):
             found.append('the brief must list the owner\'s decisions on an OWNER DECISIONS: line; write "none: <why>" when there are none')
         declared = CHANGES_LINE.findall(text)
-        if len(declared) != 1 or REPOSITORY_CHANGE.match(declared[0]) is None:
+        if is_mockup_brief(text):
+            if problem := mockup_problem(text):
+                found.append(problem)
+        elif len(declared) != 1 or REPOSITORY_CHANGE.match(declared[0]) is None:
             found.append(f"{NOT_A_CHANGE}. {CHANGES_FORMAT} (found {len(declared)} CHANGES lines)")
         if len(text) > MAX_BRIEF_CHARS:
             found.append(f"the brief is longer than {MAX_BRIEF_CHARS} characters; write the detail into a file in the repository and point to it")
@@ -2815,11 +2840,19 @@ class Kit:
         if reason is not None:
             raise Refused("loop close --as verified takes the thread's report on stdin with --evidence -, not --reason")
         given = verified_report(evidence)
-        parse_card_evidence([f"verified={given}"])
-        report = without_secrets(given, self.secrets_known())
         kanban = self.kanban(caller)
         card = verified_unit(kanban, self.home, caller.role, caller.project, target)
         repos = self.role_repos(caller)
+        mockup = card.header is not None and card.header.fields.get(OPS_FIELD) == MOCKUP_KIND
+        if mockup:
+            try:
+                given = delivered(given)
+            except ValueError as err:
+                raise Refused(str(err)) from None
+        else:
+            given = " ".join(given.split())
+        parse_card_evidence([f"verified={given}"])
+        report = without_secrets(given, self.secrets_known())
         recorded = [f"verified={report}"]
         parse_card_evidence(recorded)
         out: dict = {"unit": card.slug, "card": card.id, "kind": "verified", "closed": False,
@@ -2836,7 +2869,7 @@ class Kit:
         found = reconcile([item], self.pull_reader(caller), CardSettler(kanban, loop, cards, self.now(), self.repo_id)) if item is not None else None
         closed = found is not None and bool(found.merged)
         entries = {k: v for k, v in render(found, "apply")["entries"].items() if v} if found is not None else {}
-        return {**out, "closed": closed, "entries": entries, **({} if closed else {"notice": NOT_COMPLETED})}
+        return {**out, "closed": closed, "entries": entries, **({"handoff": MOCKUP_HANDOFF} if mockup else {}), **({} if closed else {"notice": NOT_COMPLETED})}
 
     def merged_before_close(self, caller: Bot, dry_run: bool, card: Card) -> MergedCheck:
         fields = card.header.fields if card.header else {}
@@ -4778,7 +4811,7 @@ def run_command(args: argparse.Namespace, kit: Kit, who: str, stdin: IO[bytes]) 
             if args.reason is None and evidence != ["-"]:
                 raise Refused("loop close --as verified takes the report only on stdin, so it never shows in a process list: "
                               "printf '%s' \"<what changed, what was verified and how>\" | faker-kit loop close <unit> --as verified --evidence -; nothing was changed")
-            evidence = [" ".join(stdin.read(REPORT_STDIN_BYTES).decode("utf-8", "replace").split())] if evidence == ["-"] else evidence
+            evidence = [stdin.read(REPORT_STDIN_BYTES).decode("utf-8", "replace")] if evidence == ["-"] else evidence
         return kit.loop(caller, args.action, args.id, args.state, args.pr, args.waits_on, args.reported, args.all, evidence, args.dry_run, args.apply, args.part,
                         args.reason, args.close_as, args.title, args.text, args.refs, args.thread)
     if args.command == "handoff":
