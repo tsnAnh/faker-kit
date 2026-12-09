@@ -112,8 +112,9 @@ def flag_of(fields: dict[str, str], steer_at: float | None, now: float, open_pr:
 
 def fix_text(flag: Flag, unit: str, session: str, steered: bool, has_pr: bool = False, t3code: bool = False, ops: bool = False) -> str:
     if ops and flag.cls == SILENT:
-        return (f"an ops unit has no pull request to wait for: read its session ({session}); when it finished, record faker-kit loop thread {unit} --state completed, then close it with "
-                f"printf '%s' \"<its report>\" | faker-kit loop close {unit} --as verified --evidence -; when it is stuck or gone, faker-kit loop close {unit} --as abandoned --reason \"<why>\"")
+        return (f"an ops or mockup unit has no pull request to wait for: read its session ({session}); when it finished, record faker-kit loop thread {unit} --state completed, then close it with "
+                f"printf '%s' \"<its report, or a mockup's final message>\" | faker-kit loop close {unit} --as verified --evidence -; "
+                f"when it is stuck or gone, faker-kit loop close {unit} --as abandoned --reason \"<why>\"")
     if flag.cls == FINISHED_NO_OUTPUT:
         return (f"session unresponsive and nothing readable on GitHub; replace with a fresh brief: write a new brief, run faker-kit loop close {unit} --as superseded --reason TEXT, "
                 "then launch it as a new unit; never a second session while the first can still push")
