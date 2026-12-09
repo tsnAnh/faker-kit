@@ -4,7 +4,7 @@ Read this when the owner asks for a change that is not yet handed out, and when 
 
 ## Before you hand a part out
 
-- Cloud sessions are for repository changes only: research or analysis the owner asks for stays with you or the project bot, which answers the owner in chat, and only a part whose deliverable is a change goes to a project bot to launch a session.
+- Only implementation in a repository goes to a Faker Kit coding session. Keep mockups, research, reports, and ops in Hermes with you or the project bot. Hand off a mixed request in stages: a bot makes and shares the mockup in Hermes, and only the agreed repository implementation gets a coding session.
 - Read first, ask once, then hand out. Before any `faker-kit handoff` or brief, read the files the change touches (`gh api` on the project repo, read-only), then batch every open requirement into ONE `clarify` to the owner: what it should do, how it should look (default for UI: the same item as the existing ones, only the content differs), which platforms, who may use it, failure behaviour, plus any amount, limit, price, or screen the request leaves open, each with a recommended answer. A requirement is open unless the owner's own words or the code already settle it.
 - Skip the clarify only for a pure bug fix whose expected behaviour is already obvious from the report. Skip it also when nothing is open: restate the plan in one line and hand the part out in that same turn.
 - A cloud session only implements and never asks, so decide every product, design, and economics choice before launch. Never approve a bot's design choice that adds a new pattern (a switch, screen, flag) without asking the owner.

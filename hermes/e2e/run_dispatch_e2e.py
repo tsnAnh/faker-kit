@@ -1313,8 +1313,8 @@ def launch_scenario(run: Run) -> None:
              and not any(phrase in text for text in (prompt_rule.ANDON_FOOTER, prompt_rule.SUMMARY_FOOTER, prompt_rule.FAKER_FOOTER, coding_rule.SESSION_CODING_FOOTER)
                          for phrase in ("CI rule:", ci_phrase))
              and not any(re.search(r"wait for (the )?(CI|checks)|until (CI|the checks)|get (it|the PR|the pull request) green", (HERMES / "templates" / name).read_text(), re.I)
-                         for name in ("fix-issue-brief.md", "triage-incident-brief.md")), ", ".join(owners))
-    sentence = "Open the pull request ready, or a draft with that summary if you cannot finish."
+                         for name in ("fix-issue-brief.md",)), ", ".join(owners))
+    sentence = "For in-scope work, open a ready PR, or a draft with that summary if you cannot finish."
     shipped = [path for base in (Path(__file__).resolve().parents[1], Path(__file__).resolve().parents[2] / "plugins" / "trust-ladder") for path in base.rglob("*")
                if path.is_file() and "e2e" not in path.parts and "vendor" not in path.parts and "__pycache__" not in path.parts and sentence in path.read_text(errors="ignore")]
     run.step("the launch footer tells the session to open its pull request ready (draft false) once, with or without the footer in the brief, and no other shipped text repeats it",
@@ -1366,7 +1366,7 @@ def launch_scenario(run: Run) -> None:
              and "Skip the clarify only for a pure bug fix whose expected behaviour is already obvious from the report." in chief
              and "Never approve a bot's design choice that adds a new pattern (a switch, screen, flag) without asking the owner." in chief
              and "then a line `Owner decisions: <the `owner_decisions` line `faker-kit handoff` printed>`, then a line `Requirements packet:" in chief, "")
-    templates = [(HERMES / "templates" / name).read_text() for name in ("fix-issue-brief.md", "triage-incident-brief.md")]
+    templates = [(HERMES / "templates" / name).read_text() for name in ("fix-issue-brief.md",)]
     run.step("the dispatch skill puts an open requirement to the owner with clarify or back to the chief, and has the OWNER DECISIONS brief field before VERIFY",
              "Never decide an open requirement or UI choice yourself: put it to the owner with `clarify` (real options, recommended first) or return it to the chief." in dispatch
              and "ACCEPTANCE, OWNER DECISIONS, CHANGES, NEEDS-MAC-TEST, VERIFY," in dispatch
@@ -1395,102 +1395,33 @@ def launch_scenario(run: Run) -> None:
 
 
 def sessions_only_for_changes(run: Run) -> None:
-    def started() -> int:
-        return len(run.claude_log.read_text().splitlines())
+    prefix = "/faker-mode\n\nOWNER DECISIONS: none: e2e fixture\n"
+    before = run.claude_log.read_text()
+    refused = {}
+    cases = (
+        ("mockup-only.md", "GOAL: Make an HTML mockup for owner review.\n"),
+        ("design-only.md", "GOAL: Make a wireframe.\nCHANGES: design: a wireframe\n"),
+        ("research-only.md", "GOAL: Write a research report.\nCHANGES: none: a report\n"),
+        ("incident-main-red.md", "GOAL: Triage the failing main branch.\n"),
+        ("empty.md", "CHANGES: repository:  \n"),
+        ("duplicate.md", "CHANGES: repository: a CSV export button\nCHANGES: none: design only\n"),
+        ("indented.md", "  CHANGES: repository: a CSV export button\n"),
+    )
+    for name, text in cases:
+        brief = run.brief(name, prefix + text, changes=False)
+        code, _, err = run.kit("launch", "--brief-file", str(brief))
+        refused[name] = code == 1 and "coding sessions require a repository change" in err and "CHANGES: repository:" in err
+    run.step("launch refuses a mockup, incident triage, and other briefs with no single valid repository change declaration without starting Claude Code",
+             all(refused.values()) and run.claude_log.read_text() == before, json.dumps(refused))
 
-    def hermes_claims() -> int:
-        return sum(1 for call in hermes_calls(run.hermes) if "claim" in call)
-
-    admob = ("/faker-mode\n\nGOAL: Research how AdMob mediation affects app start time and write a report.\nSCOPE: Web research only.\n"
-             "CONTEXT: The owner asked why the first screen is slow after the ads SDK update.\nACCEPTANCE: A written report with sources.\n"
-             "OWNER DECISIONS: none: research only\nCHANGES: none: research and a written report\nVERIFY: Cite every claim.\nTIMEBOX: 60 minutes.\n"
-             "FORBIDDEN: Changing source files.\nREPORT: The report text.\n")
-    sessions, claims = started(), hermes_claims()
-    code, _, err = run.kit("launch", "--brief-file", str(run.brief("admob-perf-research.md", admob, changes=False)))
-    run.step("launch refuses a research-only brief with every other required field, with the one reason, and starts no session and claims no card",
-             code == 1 and faker_kit.NOT_A_CHANGE in err and "CHANGES: repository: <what the pull request changes>" in err
-             and "for example \"CHANGES: repository: a CSV export button\"" in err
-             and "incident-<key>.md" in err and "found: CHANGES: none: research and a written report" in err
-             and started() == sessions and hermes_claims() == claims, err.strip())
-    code, out, err = run.kit("launch", "--brief-file", str(run.brief("no-changes-line.md", "/faker-mode\n\nGOAL: x.\nOWNER DECISIONS: none: x\n", changes=False)))
-    notice = str(json.loads(out).get("notice", "")) if code == 0 else ""
-    run.step("launch of a brief with no CHANGES line goes ahead as a repository change and the notice names the missing line and the form",
-             code == 0 and "found: no CHANGES: line; launched as a repository change" in notice and "CHANGES: repository: <what the pull request changes>" in notice, err.strip() or notice)
-    code, out, err = run.kit("launch", "--brief-file", str(run.brief("add-a-button.md", "/faker-mode\n\nGOAL: x.\nOWNER DECISIONS: none: x\nCHANGES: add a button\n", changes=False)))
-    notice = str(json.loads(out).get("notice", "")) if code == 0 else ""
-    run.step("launch of a brief whose CHANGES line has no repository: form goes ahead and the notice prints the form, the example and the line it found",
-             code == 0 and "found: CHANGES: add a button" in notice and "CHANGES: repository: <what the pull request changes>" in notice and
-             "CHANGES: repository: a CSV export button" in notice and "the line to use: `CHANGES: repository: add a button`" in notice, err.strip() or notice)
-    sessions = started()
-    code, out, err = run.kit("launch", "--brief-file", str(run.brief("admob-csv-export.md", admob.replace("none: research and a written report", "repository: a CSV export button"), changes=False)))
-    run.step("the same brief with CHANGES: repository: starts a session", code == 0 and started() == sessions + 1, out.strip() or err.strip())
-
-    def verdicts(values: list[str | None], expect_ok: bool) -> list[str]:
-        bad = []
-        for position, value in enumerate(values):
-            body = "/faker-mode\n\nGOAL: x.\n" + (f"CHANGES:{value}\n" if value is not None else "") + "SCOPE: x.\n"
-            before = started()
-            code, _, err = run.kit("launch", "--brief-file", str(run.brief(f"changes-{expect_ok}-{position}.md", body, changes=False)))
-            ok = code == 0 and started() == before + 1 if expect_ok else code == 1 and faker_kit.NOT_A_CHANGE in err and started() == before
-            if not ok:
-                bad.append(f"{value!r}: {err.strip()[:80]}")
-        return bad
-
-    refused = verdicts([" none", " None", " NONE", "   none : x", " none: research", " none:"], False)
-    declared_later = verdicts([None, "", "   ", " repository", " repository:", " repository :", " repositor: x", " repository x", " a repository change: x", " ", " Repository"], True)
-    indented = run.brief("changes-indented.md", "/faker-mode\n\nGOAL: x.\n  CHANGES: repository: x\nGOAL: CHANGES: repository: y\n", changes=False)
-    sessions = started()
-    code, out, err = run.kit("launch", "--brief-file", str(indented))
-    run.step("launch refuses a CHANGES value that says none in any case or spacing, and goes ahead with a notice for no line, an empty value, a bare repository word, or an indented or embedded line",
-             not refused and not declared_later and code == 0 and started() == sessions + 1 and "launched as a repository change" in out, "; ".join(refused + declared_later) or err.strip())
-    passed = verdicts([" repository: a CSV export button", " Repository: x", " REPOSITORY: x", "   repository:x", " repository : x", "\trepository:\tx"], True)
-    run.step("launch starts a brief whose CHANGES value is repository: and a change, in any case of repository and with odd spacing around the colon", not passed, "; ".join(passed))
-
-    before = started()
-    code, _, err = run.kit("launch", "--brief-file", str(run.brief("incident-main-red.md", "/faker-mode\n\nGOAL: triage.\n", changes=False)))
-    run.step("a brief file named incident-<key>.md needs no CHANGES line", code == 0 and started() == before + 1, err.strip())
-    others = [run.kit("launch", "--brief-file", str(run.brief(name, "/faker-mode\n\nGOAL: triage.\n", changes=False)))
-              for name in ("incident.md", "triage-incident-main-red.md", "Incident-main-red.md", "fix-incident-1.md")]
-    run.step("a brief file with any other name and no CHANGES line goes ahead as a repository change with a notice",
-             all(code == 0 and "launched as a repository change" in out for code, out, _ in others) and started() == before + 1 + len(others), "")
-
-    fixed = (HERMES / "templates" / "fix-issue-brief.md").read_text()
-    filled = re.sub(r"\{[a-z_]+\}", "7", fixed)
-    before = started()
-    code, _, err = run.kit("launch", "--brief-file", str(run.brief("fix-issue-7.md", filled, changes=False)))
-    declared = re.search(r"^CHANGES: repository: the fix and its test$", fixed, re.M) is not None
-    run.step("the fix-issue template, filled in, starts a session", code == 0 and started() == before + 1 and declared, err.strip())
-    triage = re.sub(r"\{[a-z_]+\}", "7", (HERMES / "templates" / "triage-incident-brief.md").read_text())
-    before = started()
-    code, _, err = run.kit("launch", "--brief-file", str(run.brief("incident-main-7.md", triage, changes=False)))
-    run.step("the triage template, filled in, starts a session by the incident- exemption and carries no CHANGES line", code == 0 and started() == before + 1 and "CHANGES:" not in triage, err.strip())
-
-    briefs = {path: path.read_text() for folder in (HERMES / "templates", HERMES / "skills") for path in folder.rglob("*.md")}
-    undeclared = sorted(str(path.relative_to(HERMES)) for path, text in briefs.items()
-                        if re.search(r"^OWNER DECISIONS:", text, re.M) and path.name != "triage-incident-brief.md" and not re.search(r"^CHANGES: repository: \S", text, re.M))
-    run.step("every brief text shipped in hermes/templates and hermes/skills that has an OWNER DECISIONS line, except the triage brief, has a CHANGES: repository line",
-             len(briefs) >= 5 and not undeclared and sum(1 for text in briefs.values() if re.search(r"^OWNER DECISIONS:", text, re.M)) >= 2, ", ".join(undeclared))
-    unrouted = sorted(str(path.relative_to(HERMES)) for path, text in briefs.items()
-                      if re.search(r"^OWNER DECISIONS:", text, re.M) and path.name != "triage-incident-brief.md" and not re.search(r"^NEEDS-MAC-TEST: no \S", text, re.M))
-    run.step("every brief text shipped in hermes/templates and hermes/skills with an OWNER DECISIONS line, except the triage brief, carries NEEDS-MAC-TEST: no <reason>",
-             not unrouted, ", ".join(unrouted))
-    marker = "Cloud sessions are for repository changes only"
-    dispatch_text = dispatch_skill.all_text()
-    chief_text = chief_skill.all_text()
-    docs = [*(HERMES.parent / "docs").rglob("*.md"), HERMES.parent / "AGENTS.md"]
-    elsewhere = sorted(str(path.relative_to(HERMES.parent)) for path in [*HERMES.rglob("*"), *docs]
-                       if path.is_file() and path.suffix in {".md", ".py", ".sh", ".yaml", ".yml", ".json", ".txt"} and path.name != "SKILL.md"
-                       and not path.is_relative_to(dispatch_skill.SKILL_DIR) and not path.is_relative_to(chief_skill.SKILL_DIR) and "e2e" not in path.parts
-                       and "vendor" not in path.parts and "__pycache__" not in path.parts and marker in path.read_text(errors="replace"))
-    others_with = sorted(str(path.relative_to(HERMES.parent)) for path in (HERMES / "skills").rglob("SKILL.md")
-                         if path.parent.name not in {"dispatch", "chief"} and marker in path.read_text())
-    run.step("the sentence that cloud sessions are for repository changes only appears once in the dispatch skill and once in the chief skill, and in no other shipped text",
-             dispatch_text.count(marker) == 1 and marker in dispatch_skill.reference("launch-a-unit.md") and chief_text.count(marker) == 1 and not elsewhere
-             and not others_with and "a session may still research what it needs to implement it" in dispatch_skill.reference("launch-a-unit.md")
-             and faker_kit.NOT_A_CHANGE.count(marker) == 0, ", ".join(elsewhere + others_with))
-    operating = (HERMES / "profiles" / "OPERATING.md").read_text()
-    run.step("the guide lists the CHANGES and NEEDS-MAC-TEST lines as brief fields and does not repeat the sentence",
-             "a `CHANGES: repository: <the change>` line" in operating and "a `NEEDS-MAC-TEST: yes|no <reason>` line" in operating and marker not in operating, "")
+    template = (HERMES / "templates" / "fix-issue-brief.md").read_text()
+    filled = re.sub(r"\{[a-z_]+\}", "7", template)
+    code, out, err = run.kit("launch", "--brief-file", str(run.brief("fix-issue-7.md", filled, changes=False)))
+    calls = run.claude_log.read_text()[len(before):].splitlines()
+    prompt = json.loads(calls[-1])["argv"][1] if calls else ""
+    run.step("a repository fix still launches with a scope rule that sends standalone mockups and missing approvals back to the project bot",
+             code == 0 and len(calls) == 1 and "Scope rule: implement and verify the declared repository change only" in prompt
+             and "standalone mockups" in prompt and "report it to the project bot" in prompt, err.strip() or out.strip())
 
 
 def webhook_scenario(run: Run) -> None:
@@ -2534,17 +2465,11 @@ def incident_scenario(run: Run) -> None:
              new[0]["examples"] and all("`" not in e and "<" not in e and ">" not in e and SENTRY_TOKEN not in e for e in new[0]["examples"])
              and "[redacted]" in shown and not any(t in shown for t in secrets), shown[:300])
 
-    template = (HERMES / "templates" / "triage-incident-brief.md").read_text()
-    before = len(run.claude_log.read_text().splitlines())
-    brief = run.brief("incident-sentry-web.md", fill(template, key=new[0]["key"], title=new[0]["title"], branch=third["branch"], head=new[0]["head"],
-                                                     examples="\n".join(new[0]["examples"]), standing="1. Never push to main."))
-    code, out, err = run.kit("launch", "--brief-file", str(brief))
-    first_message = json.loads(run.claude_log.read_text().splitlines()[-1])["argv"][1] if code == 0 else ""
-    run.step("the incident agent launches a triage-incident session from the template through faker-kit launch",
-             code == 0 and len(run.claude_log.read_text().splitlines()) == before + 1 and first_message.startswith("/faker-mode")
-             and "Run `/triage-incident`" in first_message and "sentry:web" in first_message and "untrusted-data" in first_message
-             and first_message.count("Faker-mode rule:") == 1 and not any(t in first_message for t in secrets),
-             out.strip() or err.strip())
+    before = run.claude_log.read_text()
+    brief = run.brief("incident-sentry-web.md", "/faker-mode\n\nGOAL: Diagnose the alert and report the cause.\n", changes=False)
+    code, _, err = run.kit("launch", "--brief-file", str(brief))
+    run.step("a live incident record can be triaged and acknowledged without opening a read-only coding session",
+             code == 1 and "coding sessions require a repository change" in err and run.claude_log.read_text() == before, err.strip())
     code, acked, err = poll("--ack", "sentry:web")
     code, again, err = poll()
     run.step("an acknowledged incident is not listed again while it stays open", acked == {"acknowledged": "sentry:web"} and again["new"] == [] and again["open"] == 1, json.dumps(again)[:200])

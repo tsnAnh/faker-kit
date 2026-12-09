@@ -1916,6 +1916,7 @@ class Gates:
         self.reset_wake()
         self.set_last_run(None)
         self.serve(STATUS)
+        draft_reason = "it is a draft waiting for the owner's review"
 
         def row(number: int, **changes: object) -> dict:
             return {"project": "shop", "pr": number, "unit": f"csv-{number}", "origin": "chief", "url": f"https://github.com/acme/shop/pull/{number}", "state": "open", "draft": False,
@@ -1948,10 +1949,16 @@ class Gates:
         self.say_news([], story=[row(71, finished_ago=5.0), row(72, finished_ago=60.0)])
         other = self.tick(BABYSIT)
         step("done news: a different pull request that finished starts the loop job again", other.returncode == 0 and self.loop_runs() == 2 and sent() == ["71|done|", "72|done|"], self.say(other))
-        unwanted = [row(73, finished_ago=60.0, draft=True), row(74, finished_ago=25 * 3600.0), row(75, finished_ago=60.0, origin="other")]
+        unwanted = [row(73, draft=True, owner_reason=draft_reason), row(74, finished_ago=25 * 3600.0), row(75, finished_ago=60.0, origin="other")]
         self.say_news([], story=[row(71, finished_ago=5.0), row(72, finished_ago=60.0), *unwanted])
         quiet = self.tick(BABYSIT)
-        step("done news: a draft, a session that finished more than a day ago and a unit nobody told the chief about start nothing", quiet.returncode == 0 and self.loop_runs() == 2, self.say(quiet))
+        step("done news: a draft whose session has not finished, a session that finished more than a day ago and a unit nobody told the chief about start nothing",
+             quiet.returncode == 0 and self.loop_runs() == 2, self.say(quiet))
+        self.say_news([], story=[row(71, finished_ago=5.0), row(72, finished_ago=60.0), *unwanted[1:], row(73, finished_ago=60.0, draft=True, owner_reason=draft_reason)])
+        drafted = self.tick(BABYSIT)
+        again = self.tick(BABYSIT)
+        step("done news: a draft pull request whose session finished starts the loop job once, and the same draft on the next tick starts nothing",
+             drafted.returncode == 0 and self.loop_runs() == 3 and sent() == ["71|done|", "72|done|", "73|done|"] and again.returncode == 0 and self.loop_runs() == 3, self.say(drafted))
         self.program("news", None)
         self.program("loop-reconcile", json.dumps(RECONCILE_QUIET))
         self.reset_wake()

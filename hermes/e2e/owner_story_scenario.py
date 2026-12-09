@@ -165,7 +165,7 @@ def owner_story_scenario(run: Run, check_run: Callable[..., dict]) -> None:
     board.edit_card(key("green-owner"), body=board.body(key("green-owner")).replace("Kind: unit", f"Kind: unit\nOwner-hold: {sha(73)} it is over 1500 lines", 1))
     held = {row["pr"]: row for row in news().get("story", [])}
     asked = alone(held[73]).get(73, {})
-    run.step("loop story: a green head whose card says the kit cannot merge it asks the owner once for each reason; a draft or a head with a check still running never does",
+    run.step("loop story: a green head whose card says the kit cannot merge it asks the owner once for each reason; an unfinished draft or a head with a check still running never does",
              asked.get("events") == ["owner-decides"] and asked["owner_reason"] == "it is over 1500 lines" and alone(held[73], told=asked["keys"]) == {}
              and alone({**held[73], "owner_reason": "another"}, told=asked["keys"]).get(73, {}).get("events") == ["owner-decides"]
              and alone(row_of(73, owner_reason="x", draft=True)) == {} and alone(row_of(73, owner_reason="x", ci="other")) == {}, json.dumps(asked)[:300])
@@ -247,10 +247,15 @@ def owner_story_scenario(run: Run, check_run: Callable[..., dict]) -> None:
     code, report, err = told_story([], "--told-stdin")
     done = by_pr(report)
     run.step("loop story: a finished session's pull request is told at once while CI has not started, with its title, the CI state in plain words and no session text; "
-             "a quiet unit, a draft and a unit with nothing to say give no row",
-             code == 0 and sorted(done) == [84, 85, 86, 87] and all(row["events"] == ["done"] for row in done.values()) and done[84]["ci_state"] == "not started: no runner"
+             "a quiet unit and a unit with nothing to say give no row",
+             code == 0 and sorted(done) == [84, 85, 86, 87, 89] and all(done[n]["events"] == ["done"] for n in (84, 85, 86, 87)) and done[84]["ci_state"] == "not started: no runner"
              and done[85]["ci_state"] == "not started: billing" and done[86]["ci_state"] == "passed" and done[87]["ci_state"] == "running"
              and done[84]["title"] == "Change 84 for visitors" and done[84]["log"] is None and "Closing summary" not in json.dumps(report), err + json.dumps(done)[:600])
+    drafted = done[89]
+    run.step("loop story: a finished unit's draft pull request is told once with its link, done and a question for the owner in the fixed wording that it is a draft waiting for their review, "
+             "and a draft its session has not finished says nothing",
+             drafted["events"] == ["done", "owner-decides"] and drafted["url"].endswith("/pull/89") and drafted["owner_reason"] == "it is a draft waiting for the owner's review"
+             and drafted["title"] == "Change 89 for visitors" and alone(row_of(75, finished_ago=None, owner_reason="it is a draft waiting for the owner's review")) == {}, json.dumps(drafted)[:400])
     run.step("loop story: the row lists the keys of the open owner questions for that pull request so the chief puts them in the same item",
              done[86]["asks"] == finished[86]["asks"] and done[84]["asks"] == [], json.dumps(done[86])[:300])
     run.step("loop story: done is one key for the pull request and one message key, with no phase",
@@ -260,6 +265,16 @@ def owner_story_scenario(run: Run, check_run: Callable[..., dict]) -> None:
     later = alone({**finished[84], "idle": 30.0, "finished_ago": 30.0, "ci_note": "running"}, told=keys_done)
     run.step("loop story: once its keys are told a pull request is not told done again, not on the next run and not when the session pushes again and ends another turn",
              again == {} and later == {}, json.dumps([again, later])[:300])
+    on_ready = {**finished[89], "draft": False, "owner_reason": ""}
+    run.step("loop story: a told draft is told nothing again on the next delivery, nor when it turns ready; the ready pull request then says only what is new, and a closed draft says nothing",
+             alone(finished[89], told=keys_done) == {} and alone(on_ready, told=keys_done) == {}
+             and alone({**on_ready, "ci": "red", "ci_note": "failed", "failed": ["build"], "idle": 600.0}, told=keys_done).get(89, {}).get("events") == ["red"]
+             and alone({**on_ready, "ci": "green", "ci_note": "passed", "owner_reason": "it is over 1500 lines"}, told=keys_done).get(89, {}).get("events") == ["owner-decides"]
+             and alone({**finished[89], "state": "closed"}) == {} and alone({**on_ready, "state": "closed"}) == {}, "")
+    spent_draft = [f"{PROJECT}#89|msg|{n}" for n in range(1, 5)]
+    run.step("loop story: a draft counts the four messages like a ready pull request but still asks the owner; an untold draft that turns ready is told done once; one finished a day ago is not told",
+             alone(finished[89], told=spent_draft).get(89, {}).get("events") == ["owner-decides"] and alone(on_ready, told=spent_draft) == {}
+             and alone(on_ready).get(89, {}).get("events") == ["done"] and alone({**finished[89], "finished_ago": 25 * 3600.0}) == {}, "")
     elsewhere = alone({**finished[84], "pr": 90, "unit": "done-other"}, told=keys_done)
     run.step("loop story: a different pull request of the same unit's project is told done on its own", elsewhere.get(90, {}).get("events") == ["done"], json.dumps(elsewhere)[:300])
     then_red = alone({**finished[84], "ci": "red", "ci_note": "failed", "failed": ["build"], "idle": 600.0}, told=keys_done)
@@ -270,6 +285,6 @@ def owner_story_scenario(run: Run, check_run: Callable[..., dict]) -> None:
     spent_done = [f"{PROJECT}#84|msg|{n}" for n in range(1, 5)]
     run.step("loop story: done counts toward the four messages of a pull request, and a pull request that spent them is not told done",
              alone(finished[84], told=spent_done) == {} and alone(finished[84], told=spent_done[:3]).get(84, {}).get("events") == ["done"], "")
-    run.step("loop story: a session that finished more than a day ago is not told done, and neither is a merged, closed or draft pull request",
+    run.step("loop story: a session that finished more than a day ago is not told done, and neither is a merged or closed pull request",
              alone({**finished[84], "finished_ago": 25 * 3600.0}) == {} and alone({**finished[84], "state": "merged", "merged_ago": 60.0, "origin": "chief"}) == {}
-             and alone({**finished[84], "state": "closed"}) == {} and alone({**finished[84], "draft": True}) == {}, "")
+             and alone({**finished[84], "state": "closed"}) == {}, "")

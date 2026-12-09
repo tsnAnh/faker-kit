@@ -12,7 +12,7 @@ from attach_refs_scenario import attach_refs_steps
 from kanban_scenario import BOT, CHIEF, PROJECT, Board, commit_of, head_of, json_of, ledger
 from one_writer_scenario import one_writer_steps
 from requirements_packet_scenario import CHANGE, variant
-from t3code_scenario import GOOD, LAUNCH, claude_calls, dispatch, records, remove_dispatch
+from t3code_scenario import GOOD, claude_calls, dispatch, records, remove_dispatch
 
 if TYPE_CHECKING:
     from run_dispatch_e2e import Run
@@ -319,40 +319,38 @@ def ops_launch_steps(run: Run, board: Board) -> None:
     line = json_of(chief("handoff", "--project", PROJECT, "--part", "Fren prod env from a line", "--title", "Fren prod env from a line", "--decisions", "d1: owner approved", "--outcome", "verified"))
     for name, serves in (("ops-on-t3", owned), ("ops-on-cloud", owned), ("ops-bot-part", bot_said), ("ops-line-part", int(line["id"])), ("ops-no-part", None)):
         unit(name, serves)
-    pr_rules = ("Label rule:", "Closing summary rule:", "CI rule:", "Faker-mode rule:", "Reuse before build:")
-    before = claude_calls(run)
-    t3 = launch("ops-on-t3", "yes the change needs the owner's kubectl")
-    printed = json.loads(t3[1]) if t3[0] == 0 else {}
-    message = printed.get("call", {}).get("args", {}).get("message", "")
-    run.step("ops launch: a CHANGES: none unit whose part the chief recorded with an owner-sourced decision launches on T3 Code with NEEDS-MAC-TEST: yes, "
-             "prints the one T3 call with the ops footer and none of "
-             "the pull request rules, starts no cloud session, and the card is claimed",
-             t3[0] == 0 and printed.get("backend") == "t3code" and printed["call"]["tool"] == LAUNCH and message.count("Ops rule: this unit changes no repository") == 1
-             and "Never print a secret value" in message and "Never read or print a secret" not in message
-             and "what you verified and how" in message and "End with that report" in message and "agent:andon" in message
-             and not any(rule in message for rule in pr_rules) and claude_calls(run) == before and status("ops-on-t3") == "running", t3[2] or message[-300:].replace("\n", " "))
-    cloud = launch("ops-on-cloud", "no the change is a plain API call")
-    sent = json.loads(run.claude_log.read_text().splitlines()[-1])["argv"][1] if claude_calls(run) > before else ""
-    run.step("ops launch: the same approval with NEEDS-MAC-TEST: no launches on Claude Code cloud with the same ops footer and none of the pull request rules",
-             cloud[0] == 0 and json.loads(cloud[1]).get("backend") == "claude" and claude_calls(run) == before + 1 and sent.count("Ops rule: this unit changes no repository") == 1
-             and not any(rule in sent for rule in pr_rules), cloud[2] or sent[-300:].replace("\n", " "))
-    owner_text = ("/faker-mode\n\nGOAL: set FREN_ADS_ENABLED on the fren deployment.\nCHANGES: none: an ops change on the cluster, no repository\n"
-                  "OWNER DECISIONS: d1: the owner approved this env change on 2026-12-07\n")
-    held = len(records(run, "default"))
-    shell = {}
+    before = claude_calls(run), {role: set(records(run, role)) for role in (BOT, "default")}, board.mutations()
+    denied = {
+        name: launch(name, mac)
+        for name, mac in (("ops-on-t3", "yes Mac tools"), ("ops-on-cloud", "no an API call"),
+                          ("ops-bot-part", "yes Mac tools"), ("ops-line-part", "no an API call"), ("ops-no-part", "yes Mac tools"))
+    }
     for mac in ("yes", "no"):
-        brief_path = run.brief_for("default", f"ops-shell-{mac}.md", f"{owner_text}NEEDS-MAC-TEST: {mac} x\n", decided=False, routed=False)
-        shell[mac] = run.kit("launch", "--project", PROJECT, "--brief-file", str(brief_path), bot=None)
-    run.step("ops launch: a launch with no project bot (the owner's shell) is refused for an ops brief on both backends, because no unit card carries an owner decision recorded by the chief, "
-             "and nothing starts or is prepared",
-             all(r[0] == 1 and "recorded by the chief of staff on its part" in r[2] for r in shell.values()) and claude_calls(run) == before + 1 and len(records(run, "default")) == held,
-             " | ".join(f"{k}: {v[2].strip()[:90]}" for k, v in shell.items()))
-    refused = {name: launch(name, mac) for name, mac in (("ops-bot-part", "yes x"), ("ops-line-part", "no x"), ("ops-no-part", "yes x"))}
-    run.step("ops launch: a unit whose part holds a decision the bot is the source of, only a decisions line, or no part at all is refused on both backends, "
-             "because the brief's own OWNER DECISIONS line "
-             "is not approval; nothing starts and the card stays ready",
-             all(r[0] == 1 and "recorded by the chief of staff on its part" in r[2] for r in refused.values()) and claude_calls(run) == before + 1
-             and all(status(n) == "ready" for n in refused), " | ".join(f"{k}: {v[2].strip()[:80]}" for k, v in refused.items()))
+        text = f"/faker-mode\n\nGOAL: Apply a runtime setting.\nCHANGES: none: ops only\nOWNER DECISIONS: d1: owner approved\nNEEDS-MAC-TEST: {mac} ops\n"
+        path = run.brief_for("default", f"ops-shell-{mac}.md", text, decided=False, routed=False)
+        denied[f"owner-terminal-{mac}"] = run.kit("launch", "--project", PROJECT, "--brief-file", str(path), bot=None)
+    run.step("ops launch: even an owner-approved ops brief is refused on both backends before a card claim or a session, in the bot or owner's shell",
+             all(code == 1 and "coding sessions require a repository change" in err for code, _, err in denied.values())
+             and (claude_calls(run), {role: set(records(run, role)) for role in (BOT, "default")}, board.mutations()) == before
+             and all(status(name) == "ready" for name in ("ops-on-cloud", "ops-on-t3")), json.dumps({k: v[0] for k, v in denied.items()}))
+
+    def old_ops_session(name: str, t3: bool = False) -> None:
+        # An already-running card written before repository-only launch admission.
+        key = f"faker-kit:{PROJECT}:{name}"
+        claim = board.leave_claim(key, url="", head="", commit="")
+        session = "t3code launch fixture" if t3 else f"session {SESSION_LINK}"
+        backend = "\nBackend: t3code" if t3 else ""
+        board.edit_card(key, body=board.body(key).replace("State: ready", "State: in-progress").rstrip()
+                        + f"\nOps: yes{backend}\nRun: {claim} {session}")
+
+    old_ops_session("ops-on-t3", t3=True)
+    old_ops_session("ops-on-cloud")
+
+    followup = run.brief("followup-ops-on-cloud.md", "Apply another runtime setting.", decided=False)
+    before_calls = claude_calls(run)
+    code, _, err = project("session", "followup", "ops-on-cloud", "--text-file", str(followup))
+    run.step("ops migration: a legacy ops unit remains closable but can receive no new work via session followup",
+             code == 1 and "existing ops unit" in err and claude_calls(run) == before_calls, err.strip())
 
     def code_launch(name: str) -> tuple[int, str, str]:
         text = "/faker-mode\n\nGOAL: a visible change.\nOWNER DECISIONS: none: a visible change\nCHANGES: repository: a visible change\nNEEDS-MAC-TEST: no x\n"
@@ -366,7 +364,7 @@ def ops_launch_steps(run: Run, board: Board) -> None:
     def field(name: str, label: str) -> str:
         return next((ln.partition(": ")[2] for ln in board.by_key()[f"faker-kit:{PROJECT}:{name}"]["body"].splitlines() if ln.startswith(f"{label}: ")), "")
 
-    run.step("ops launch: the launch records Ops: yes on the card of an ops unit only, and a code unit of the same verified part has none",
+    run.step("ops migration: existing ops cards keep their marker, and a code unit of the same verified part has none",
              field("ops-on-t3", "Ops") == "yes" and field("ops-on-cloud", "Ops") == "yes" and field("code-in-ops-part", "Ops") == "" and field("code-in-ops-part", "Outcome") == "verified",
              json.dumps([field("ops-on-cloud", "Ops"), field("code-in-ops-part", "Ops"), field("code-in-ops-part", "Outcome")]))
     names = ("ops-on-cloud", "ops-on-t3", "code-in-ops-part")
@@ -380,17 +378,17 @@ def ops_launch_steps(run: Run, board: Board) -> None:
     early = flags()
     run.clock += 3 * 3600
     late = flags()
-    run.step("ops launch: an hour in nothing is flagged; four hours in with no pull request a code unit of a verified part is no_push, and a silent ops unit is silent_session (never no_push) "
+    run.step("ops migration: an hour in nothing is flagged; four hours in with no pull request a code unit of a verified part is no_push, and a silent ops unit is silent_session (never no_push) "
              "with the fix that closes it verified or abandoned",
              all(v == [] for v in early.values()) and [f["class"] for f in late["code-in-ops-part"]] == ["no_push"]
              and all([f["class"] for f in late[n]] == ["silent_session"] and "--as verified" in late[n][0]["fix"] and "--as abandoned" in late[n][0]["fix"] for n in ("ops-on-cloud", "ops-on-t3")),
              json.dumps({k: [f["class"] for f in v] for k, v in late.items()}))
     ended = {name: json_of(project("loop", "thread", name, "--state", "completed")) for name in ("ops-on-t3", "code-thread")}
-    run.step("ops launch: a completed thread of the launched ops unit is told to close with --as verified and its report, and a code unit of the same verified part still gets the folded verdict",
+    run.step("ops migration: a completed thread of an existing ops unit is told to close with --as verified and its report, and a code unit of the same verified part still gets the folded verdict",
              "--as verified" in ended["ops-on-t3"]["reason"] and "--as verified" in ended["ops-on-t3"]["tell"] and "--as folded" in ended["code-thread"]["reason"]
              and "--as verified" not in ended["code-thread"]["tell"], json.dumps([ended["ops-on-t3"]["reason"][:80], ended["code-thread"]["reason"][:80]]))
     after = flags()
-    run.step("ops launch: once the thread of an ops unit is recorded completed it is no longer flagged, while the ops unit that stayed silent still is",
+    run.step("ops migration: once the thread of an existing ops unit is recorded completed it is no longer flagged, while the ops unit that stayed silent still is",
              after["ops-on-t3"] == [] and [f["class"] for f in after["ops-on-cloud"]] == ["silent_session"], json.dumps({k: [f["class"] for f in v] for k, v in after.items()}))
 
     report = "set FREN_ADS_ENABLED=true on the fren deployment (value not shown); rollout fren-7 ready 2/2; GET /healthz 200 and ads slot rendered in the logs"
@@ -437,7 +435,7 @@ def ops_launch_steps(run: Run, board: Board) -> None:
     run.step("ops close: closing it again is refused as already closed", again[0] != 0 and "already closed" in again[2], again[2].strip()[:120])
 
     unit("ops-refused", owned)
-    assert launch("ops-refused", "no the change is a plain API call")[0] == 0
+    old_ops_session("ops-refused")
     assert project("loop", "thread", "ops-refused", "--state", "completed")[0] == 0
     leak = "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0"
     piped = f"set the fren ads flag;\nrollout fren-8 ready 2/2; FREN_ADS_KEY={leak} was applied (value not shown)".encode()
