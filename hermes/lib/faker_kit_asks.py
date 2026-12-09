@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from faker_kit_card_watch import open_card, unit_card
+from faker_kit_item_dispatch import owner_only
 from faker_kit_items import OWNER_QUESTION, is_item, open_item
 from faker_kit_kanban import Card
 from faker_kit_liveness import compact_output
@@ -19,7 +20,7 @@ def owner_asks(cards: list[Card], repos: dict[str, str], bot: str | None = None)
         project = fields.get("Project", "")
         if project not in repos or (bot is not None and card.assignee != bot):
             continue
-        if is_item(card, project) and open_item(card) and fields.get("Item") == OWNER_QUESTION:
+        if is_item(card, project) and open_item(card) and (fields.get("Item") == OWNER_QUESTION or owner_only(card)):
             found.append({"kind": QUESTION, "key": f"ask|{project}|question|{card.key}", "project": project, "unit": fields.get("Unit", ""), "card": card.id,
                           "url": pull_url(repos[project], fields.get("PRs", ""))})
     return sorted(found, key=lambda row: row["key"])

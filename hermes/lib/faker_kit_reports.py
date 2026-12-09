@@ -19,6 +19,7 @@ KIT_OWNED = True
 
 NONCE_FIELD = "Launch-nonce"
 OPS_FIELD = "Ops"
+MOCKUP_KIND = "mockup"
 STATE_FIELD = "Session-state"
 NOTE_FIELD = "Session-note"
 FOLDER = "reports"

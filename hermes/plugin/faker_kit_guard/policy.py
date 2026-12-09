@@ -204,6 +204,7 @@ class Policy:
     t3code_projects: dict[str, str] = field(default_factory=dict)
     incident_settings: dict[str, dict[str, object]] = field(default_factory=dict)
     platform_checks: dict[str, tuple[dict[str, object], ...]] = field(default_factory=dict)
+    owner_merge_repos: frozenset[str] = frozenset()
     ssh_allow: tuple[SshGrant, ...] = ()
     bots: dict[str, Bot] = field(default_factory=dict)
     home: Path = field(default_factory=faker_kit_home)
@@ -314,6 +315,14 @@ def parse_t3code_projects(value: object) -> dict[str, str]:
     return found
 
 
+def parse_owner_merge_repos(value: object) -> frozenset[str]:
+    if value is None:
+        return frozenset()
+    if not isinstance(value, list) or not all(isinstance(repo, str) and REPO.match(repo) for repo in value):
+        raise PolicyError("guard.yaml owner_merge_repos must list OWNER/REPO names")
+    return frozenset(repo.lower() for repo in value)
+
+
 INCIDENT_SETTING_KEYS = frozenset({"main_checks", "health", "sources", "andon_on_red"})
 
 
@@ -408,6 +417,7 @@ def parse_policy(data: object, bots: object = None, home: Path | None = None) ->
         t3code_projects=parse_t3code_projects(data.get("t3code_projects")),
         incident_settings=parse_incident_settings(data.get("incident_settings")),
         platform_checks=parse_platform_checks(data.get("platform_checks")),
+        owner_merge_repos=parse_owner_merge_repos(data.get("owner_merge_repos")),
         ssh_allow=parse_ssh_allow(data.get("ssh_allow")),
         bots=parsed_bots,
         home=home or faker_kit_home(),
