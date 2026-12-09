@@ -147,10 +147,11 @@ from faker_kit_incident_sources import FetchJson, fetch_json
 from faker_kit_incidents import FetchStatus, IncidentStore, Watch, fetch_status
 from faker_kit_issues import LABELS, IssueStore, Reports
 from faker_kit_item_dedupe import run_dedupe
+from faker_kit_item_dispatch import owner_only, stall_pass, stalled_rows
 from faker_kit_item_scan import Scan, find_item, item_listing, run_scan
 from faker_kit_items import BOT_DECISION, OWNER_QUESTION, SOURCE_SUMMARY, blocking, quoted, with_close
 from faker_kit_kanban import CLAIM_TTL, EXTERNAL, Card, Kanban, KanbanError, KanbanRunner, Visible, cutover, hermes_runner
-from faker_kit_landing import APPROVED, REJECTED, VERIFICATION_LIMIT, Land, ReviewFact, Verification, Verify, landing_verdict, refusal_text, standing_approvals
+from faker_kit_landing import APPROVED, REJECTED, VERIFICATION_LIMIT, Land, ReviewFact, Verification, Verify, landing_verdict, owner_merge_change, refusal_text, standing_approvals
 from faker_kit_landing import Facts as LandingFacts
 from faker_kit_landing import Hold as LandingHold
 from faker_kit_launch import (
@@ -1455,7 +1456,8 @@ class Kit:
                 problems.append(f"the unit card of #{pr}: {scrub(str(err))[:80]}")
         facts = LandingFacts(head, author, machine, pull.get("additions") if isinstance(pull.get("additions"), int) else None,
                       pull.get("deletions") if isinstance(pull.get("deletions"), int) else None, pull.get("changed_files") if isinstance(pull.get("changed_files"), int) else None,
-                      files, patch, reviews, patches, items, held, card is not None and self.reporting(bot) is not None, "; ".join(problems), busy)
+                      files, patch, reviews, patches, items, held, card is not None and self.reporting(bot) is not None, "; ".join(problems), busy,
+                      owner_merge_change(gh.repo))
         return facts, card
 
     def landing_gate(self, bot: Bot, gh: Gh, pr: int, head: str, default: str, pull: dict) -> None:
@@ -1857,7 +1859,8 @@ class Kit:
         tracked = [{"unit": item.unit, "number": item.number, "state": state_of(details[item.number])} for item in items if item.origin == "chief"]
         chief = next((b.name for b in self.policy().bots.values() if b.role == "chief"), None)
         asks = owner_asks(cards, {str(bot.project): str(bot.repo)}, bot.name)
-        report = {"chief": chief, "tracked": tracked, "asks": asks, "story": self.story_rows(bot, gh, items, details, cards, asks), "writers": self.writer_rows(bot, cards)}
+        report = {"chief": chief, "tracked": tracked, "asks": asks, "story": self.story_rows(bot, gh, items, details, cards, asks), "writers": self.writer_rows(bot, cards),
+                  "stalled": stalled_rows(cards, str(bot.project), str(bot.repo))}
         main = self.main_rows(bot, gh, cards)
         return {**report, "main": main} if main is not None else report
 
@@ -3439,7 +3442,7 @@ class Kit:
             raise Refused(f"item close takes --resolution TEXT for a summary item: faker-kit item close {card.id} --resolution \"what was done or decided\"")
         if card.archived or card.header is None or fields.get("State") != "open":
             raise Refused(f"item {card.id} is already closed; nothing was changed")
-        if fields.get("Item") == OWNER_QUESTION and caller.role != "chief":
+        if (fields.get("Item") == OWNER_QUESTION or owner_only(card)) and caller.role != "chief":
             raise Refused(f"item {card.id} is a question for the owner: the chief records the owner's answer with faker-kit item close {card.id} --resolution TEXT; never answer it yourself")
         if fields.get("Project") != caller.project and caller.role != "chief":
             raise Refused(f"item {card.id} belongs to another project's bot; that bot closes it, or the chief of staff with faker-kit item close {card.id}")
@@ -3453,12 +3456,12 @@ class Kit:
             kanban.archive(card.id)
         return {"card": card.id, "closed": True, "resolution": decided}
 
-    def summary_tally(self, caller: Bot, kanban: Kanban) -> Tally:
-        return Tally(kanban, str(caller.project), caller.name, str(caller.repo), self.now, lambda: Loop(self.home, caller.name).locked())
+    def summary_tally(self, caller: Bot, kanban: Kanban, dispatch: bool = False) -> Tally:
+        return Tally(kanban, str(caller.project), caller.name, str(caller.repo), self.now, lambda: Loop(self.home, caller.name).locked(), dispatch)
 
     def item_summaries(self, caller: Bot, kanban: Kanban, dry_run: bool) -> dict:
         gh = Gh(self.home, caller.name, str(caller.repo), self.run)
-        tally = self.summary_tally(caller, kanban)
+        tally = self.summary_tally(caller, kanban, True)
         rows: list[dict] = []
         said: list[dict] = []
         for card in kanban.cards(False):
@@ -3480,7 +3483,8 @@ class Kit:
                     rows.append({"unit": card.slug, "pr": max(prs), "items": [], "reason": report.get("reason")})
             except (Refused, KanbanError) as err:
                 rows.append({"unit": card.slug, "pr": max(prs), "items": [], "unreadable": scrub(str(err))[:160]})
-        return {"dry_run": dry_run, "units": rows, "lines": summary_lines(rows), "said": said}
+        stalls = stall_pass(kanban, kanban.cards(False), str(caller.project), caller.name, self.now(), dry_run, tally.locked)
+        return {"dry_run": dry_run, "units": rows, "lines": [*summary_lines(rows), *stalls["lines"]], "said": said, "stalls": stalls["rows"]}
 
     def andon_command(self, caller: Bot | None, action: str, words: list[str]) -> dict:
         project = caller is not None and caller.role == "project"

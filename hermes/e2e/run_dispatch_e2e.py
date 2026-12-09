@@ -5196,6 +5196,11 @@ def scenario_pickup(c: Ctx) -> None:
     pickup_limits_step(run)
 
 
+def scenario_owner_story(c: Ctx) -> None:
+    importlib.import_module("owner_story_scenario").owner_story_scenario(c.run(), check_run)
+    importlib.import_module("item_dispatch_scenario").item_dispatch_scenario(c.run("item-dispatch"))
+
+
 def scenario_guard(c: Ctx) -> None:
     guard_scenario.guard_scenario(c.root / "guard", c.recorder().step, c.verdicts.append)
     tooling_scenario.verification_skills_scenario(c.recorder().step)
@@ -5254,7 +5259,7 @@ SCENARIOS: dict[str, Callable[[Ctx], None]] = {
     "summary-items": lambda c: summary_items_scenario.summary_scenario(c.run()),
     "session-conflicts": lambda c: session_conflicts_scenario.conflicts_scenario(c.run()),
     "session-ci": lambda c: session_ci_scenario.ci_scenario(c.run(), check_run, workflow_run, CI_PATH),
-    "owner-story": lambda c: importlib.import_module("owner_story_scenario").owner_story_scenario(c.run(), check_run),
+    "owner-story": scenario_owner_story,
     "session-ci-base": lambda c: session_ci_scenario.base_excuse_scenario(c.run(), check_run, workflow_run, CI_PATH),
     "aftermath": lambda c: importlib.import_module("aftermath_scenario").aftermath_scenario(c.run(), check_run, workflow_run, CI_PATH),
     "pending-merge": lambda c: pending_merge_scenario.pending_merge_scenario(c.run(), open_gates, OwnerBed),

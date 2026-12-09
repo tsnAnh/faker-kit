@@ -22,6 +22,7 @@ SHA = re.compile(r"\A[0-9a-f]{40}\Z")
 NONCE = re.compile(r"\A[0-9a-f]{16}\Z")
 DIGEST = re.compile(r"\A[0-9a-f]{64}\Z")
 SESSION = re.compile(r"\A[A-Za-z0-9_.:/-]{1,120}\Z")
+KIT_REPO_NAME = "faker-kit"
 SENSITIVE_WORDS = ("auth", "security", "crypto", "permission", "permissions", "secret", "secrets", "payment", "payments", "billing")
 SENSITIVE_GLOBS = (
     "**/migrations/**", "**/migration/**", "**/*.sql",
@@ -74,6 +75,7 @@ class Facts:
     reporting: bool
     problem: str = ""
     busy: str = ""
+    owner_merge: bool = False
 
 
 @dataclass(frozen=True)
@@ -109,6 +111,10 @@ def parse_verification(value: str) -> Verification:
     except ValueError:
         raise ValueError("the Verify field holds no time") from None
     return Verification(state, head, int(count), moment, "" if session == "-" else session, nonce, "" if patch == "-" else patch)
+
+
+def owner_merge_change(repo: str) -> bool:
+    return repo.rsplit("/", 1)[-1].lower() == KIT_REPO_NAME
 
 
 def sensitive_paths(files: tuple[str, ...]) -> list[str]:
@@ -193,6 +199,8 @@ def landing_verdict(facts: Facts) -> Landing:
         return Hold(facts.busy)
     if facts.open_items:
         return Hold(f"{facts.open_items} item(s) of the closing summary are still open on its unit card")
+    if facts.owner_merge:
+        return Hold("every item is closed and the checks are green, and it changes the kit itself, which only the owner merges: it is ready to merge", True)
     why = simple_problem(facts)
     if why is None:
         return Land("simple: small, no sensitive path, complete file list")
