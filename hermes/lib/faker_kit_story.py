@@ -38,7 +38,7 @@ CI_NOTES = (CI_UNREAD, *dict.fromkeys(CI_WORDS.values()))
 DESKTOP = "desktop"
 SNOWFLAKE = re.compile(r"\A\d{17,20}\Z")
 SURFACE_IDS = {"slack": (re.compile(r"\A[CGD][A-Z0-9]{8,12}\Z"), re.compile(r"\A\d{10}\.\d{6}\Z")), "discord": (SNOWFLAKE, SNOWFLAKE)}
-ORIGIN_SHAPE = "--origin takes <surface>:<channel>:<thread> as the ids of a slack or discord message the owner wrote, for example slack:C0123456789:1733830000.000100, or desktop"
+ORIGIN_SHAPE = "--origin takes <surface>:<channel>:<thread>[:<message>] as the ids of a slack or discord message the owner wrote, for example slack:C0123456789:1733830000.000100, or desktop"
 THREAD_PRIORITY = (MERGED, STUCK, RED, OWNER_DECIDES, DONE, GREEN)
 
 
