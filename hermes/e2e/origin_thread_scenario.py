@@ -101,3 +101,10 @@ def origin_thread_scenario(run: Run, check_run: Callable[..., dict]) -> None:
     run.step("handoff --origin: the part records the origin, a unit of that part takes it without being told, a part without one gives none, and a malformed origin hands out nothing",
              part["origin"] == SLACK and inherited["origin"] == SLACK and f"Origin: {SLACK}" in board.body(key("from-part")) and own["origin"] is None and bad[0] == 1
              and "--origin takes <surface>:<channel>:<thread>" in bad[2], json.dumps([part, inherited, own])[:400] + bad[2])
+    elsewhere = "slack:C9ZZZZZZZ:1733900000.000900"
+    other = json_of(run.kit("handoff", "--project", PROJECT, "--part", "Let the owner pan the shop", "--decisions", "none: obvious", "--title", "Shop pans", "--origin", elsewhere, bot=CHIEF))
+    kept = project("loop", "unit", "slack-ready", "--title", "Visitors see change 101", "--part", str(other["id"]))
+    filled = project("loop", "unit", "plain-ready", "--title", "Visitors see change 105", "--part", str(part["id"]))
+    run.step("handoff --origin: linking an existing unit to a part with another origin keeps the unit's own origin and links it, and the part's origin only fills an empty one",
+             kept[0] == 0 and json_of(kept)["origin"] == SLACK and json_of(kept)["part"] == other["id"] and f"Origin: {SLACK}" in board.body(key("slack-ready"))
+             and filled[0] == 0 and json_of(filled)["origin"] == SLACK and f"Origin: {SLACK}" in board.body(key("plain-ready")), kept[2] + filled[2] + kept[1][:200])

@@ -463,7 +463,7 @@ def create_unit(kanban: Kanban, bot: str, project: str, repo: str, unit_id: str,
         raise LoopError(str(err)) from None
     kanban.require_external()
     with numbered(home, bot):
-        outcome, parent = DEFAULT_OUTCOME, None
+        outcome, parent, inherited = DEFAULT_OUTCOME, None, None
         key = unit_key(project, unit_id)
         existing = kanban.find_card(key)
         part = part if part is not None or existing is not None else replaced_part(kanban, project, unit_id)
@@ -472,7 +472,9 @@ def create_unit(kanban: Kanban, bot: str, project: str, repo: str, unit_id: str,
             if parent is None or parent.header is None or parent.header.fields.get("Project") != project:
                 raise LoopError(f"no part {part} for {project}; ask the chief which part this unit serves")
             outcome = part_entry(parent)["outcome"]
-            origin = origin or parent.header.fields.get("Origin")
+            inherited = parent.header.fields.get("Origin")
+        chosen = origin or inherited
+        held_origin: str | None = None
         registered = False
         recorded = sorted(set(prs))
         if existing is not None:
@@ -488,8 +490,8 @@ def create_unit(kanban: Kanban, bot: str, project: str, repo: str, unit_id: str,
             held_origin = have.fields.get("Origin")
             if origin and held_origin and origin != held_origin:
                 raise LoopError(f"unit {unit_id} already records the origin {held_origin}, so the origin {origin} was not applied and nothing was changed")
-            if origin and not held_origin:
-                changes = {**changes, "Origin": origin, "Updated": str(float(now))}
+            if chosen and not held_origin:
+                changes = {**changes, "Origin": chosen, "Updated": str(float(now))}
             summary = None if have.text else unit_source(home, bot, project, unit_id)[0]
             kanban.edit_body_if_changed(existing.id, refresh(have.with_fields(changes), existing.title, repo, summary), have)
             card = existing
@@ -498,7 +500,7 @@ def create_unit(kanban: Kanban, bot: str, project: str, repo: str, unit_id: str,
             ref = next_ref(kanban.cards(True), project, home)
             phrase = clean_phrase(title, ref, unit_id)
             summary, decisions = unit_source(home, bot, project, unit_id)
-            header = unit_header(project, bot, unit_id, outcome, part, sorted(set(prs)), now, origin or "").with_fields({"Ref": ref})
+            header = unit_header(project, bot, unit_id, outcome, part, sorted(set(prs)), now, chosen or "").with_fields({"Ref": ref})
             header = header.with_fields({"Decisions": decisions}) if decisions else header
             goal = summary if summary != unit_id else phrase
             card = kanban.create(NewCard(key, with_ref(ref, phrase), refresh(header, phrase, repo, goal), bot, bot, outcome_contract(outcome, repo), completion_contract(repo)))
@@ -507,7 +509,7 @@ def create_unit(kanban: Kanban, bot: str, project: str, repo: str, unit_id: str,
             kanban.link(card.id, parent.id)
             linked = True
     made = {"unit": unit_id, "card": card.id, "key": key, "ref": card.ref, "title": card.title, "part": part, "outcome": outcome, "created": existing is None, "linked": linked, "prs": recorded,
-            "origin": origin or (existing.header.fields.get("Origin") if existing is not None and existing.header else None)}
+            "origin": held_origin or chosen}
     if not linked:
         made["linked_note"] = ("linked says only whether this call linked the unit card under a part card, and " +
                                ("no --part was given" if part is None else f"it was already linked to part {part}") + "; the pull requests in prs are recorded on the card either way")
