@@ -5,7 +5,3 @@ faker-kit is a kit of agent skills for Claude Code plus the Hermes bot module in
 ## Review guidelines
 
 REVIEW.md is the review checklist and its Blocking rules are P1; items 2 to 5 hold the merge-gate, secret and guard invariants. Do not comment on what CI enforces.
-
-## Missing tool, unclear card
-
-A launch with no T3 project refuses with the `faker-kit t3 map OWNER/REPO <id> --list-stdin` step to run first (the chief may run `launch --project` itself: owner decision, part 424). A scheduled job's `clarify` question names the PR, part, unit or repository and what it asks, or the guard rejects it.
