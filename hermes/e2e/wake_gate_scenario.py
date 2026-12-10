@@ -833,6 +833,36 @@ class Gates:
         step("conflict gate: an action that cannot run prints one line once and the rest of the tick still ran",
              wakes(broken.stdout) and "faker-kit session conflicts could not run this tick" in broken.stdout and "faker-kit status:" in broken.stdout and self.silent(broken_again),
              self.say(broken))
+        head9, base_one, base_two = "d" * 40, "1" * 40, "2" * 40
+        said = "https://github.com/acme/shop/pull/9 (dispatch/unit-9) conflicts with main"
+        found = {"pr": 9, "head": head9, "decision": "steer", "action": "steered", "session": "session_01E2Eabc", "conflict": {"base": base_one, "line": said}}
+
+        def conflict_tick(*rows: dict) -> subprocess.CompletedProcess[str]:
+            self.program("session-conflicts", json.dumps({"dry_run": False, "open": [f"{row['pr']}:{row['head']}" for row in rows], "conflicts": list(rows)}))
+            return self.tick(BABYSIT)
+
+        def said_lines(done: subprocess.CompletedProcess[str], text: str) -> int:
+            return sum(1 for line in done.stdout.splitlines() if line == f"faker-kit session conflicts: {text}")
+
+        first, repeat = conflict_tick(found), conflict_tick(found)
+        step("conflict event gate: a unit pull request that turns conflicting prints one conflict line with its link, branch and base, wakes the agent, and prints nothing on the next tick",
+             self.woke(first, f"faker-kit session conflicts: {said}") and said_lines(first, said) == 1 and self.silent(repeat), self.say(first))
+        moved = {**found, "conflict": {"base": base_two, "line": said}}
+        rebased, rebased_again = conflict_tick(moved), conflict_tick(moved)
+        step("conflict event gate: the same head on a changed base prints the line again, once",
+             said_lines(rebased, said) == 1 and self.silent(rebased_again), self.say(rebased))
+        unsettled_row = {"pr": 9, "head": head9, "decision": "repoll", "action": "unsettled"}
+        blink, back = conflict_tick(unsettled_row), conflict_tick(moved)
+        step("conflict event gate: a pull request GitHub has not computed yet prints nothing, and its conflict is not reported twice for the same head and base when GitHub answers again",
+             self.silent(blink) and self.silent(back), self.say(blink) + self.say(back))
+        resolved, returned = conflict_tick({"pr": 9, "head": head9, "decision": "none", "action": "none"}), conflict_tick(moved)
+        step("conflict event gate: a resolved conflict prints nothing and resets, so the same conflict returning is reported again",
+             self.silent(resolved) and said_lines(returned, said) == 1, self.say(resolved) + self.say(returned))
+        replace_row = {"pr": 10, "head": "9" * 40, "decision": "steer", "action": "replace", "unit": "csv",
+                       "line": "PR #10 conflicts with main and unit csv has no session to ask, head " + "9" * 40 + ". Run faker-kit loop close csv --as superseded and launch csv-2"}
+        replaced, replaced_again = conflict_tick(replace_row), conflict_tick(replace_row)
+        step("conflict event gate: a unit with no session prints the replacement line once, for the bot to act on",
+             said_lines(replaced, replace_row["line"]) == 1 and self.silent(replaced_again), self.say(replaced))
         self.program("session-conflicts", json.dumps(CONFLICTS_QUIET))
         calls = self.calls()
         step("conflict gate: the action runs after loop reconcile and before the pickup and status reads on every tick",
@@ -1910,6 +1940,30 @@ class Gates:
         self.reset_wake()
         self.reset()
 
+    def conflicts_news(self) -> None:
+        step = self.run.step
+        self.reset()
+        self.reset_wake()
+        self.set_last_run(None)
+        self.serve(STATUS)
+        row = {"key": "conflict|shop|9|0123456789ab", "project": "shop", "pr": 9, "unit": "csv", "branch": "dispatch/unit-9", "url": "https://github.com/acme/shop/pull/9",
+               "line": "https://github.com/acme/shop/pull/9 (dispatch/unit-9) conflicts with main"}
+
+        def sent() -> list[str]:
+            return sorted(key for key in (self.wake_state() or {}).get("sent", []) if key.startswith("conflict|"))
+
+        self.say_news([], conflicts=[row])
+        self.tick(BABYSIT)
+        self.tick(BABYSIT)
+        step("conflict news: a conflicting unit pull request starts the chief's loop job once, records the row key and keeps the row for the chief in the seen-state file",
+             self.loop_runs() == 1 and sent() == [row["key"]] and [r["key"] for r in self.wake_file()["story"]["conflicts"]] == [row["key"]], json.dumps(sent()))
+        self.say_news([], conflicts=[])
+        self.tick(BABYSIT)
+        step("conflict news: once the conflict is resolved the key is forgotten and the loop job is not started again", sent() == [] and self.loop_runs() == 1, json.dumps(sent()))
+        self.program("news", None)
+        self.reset_wake()
+        self.reset()
+
     def done_news(self) -> None:
         step = self.run.step
         self.reset()
@@ -2094,6 +2148,7 @@ def fake_wake_scenario(run: Run, hermes: Path, bot: str, chief: str, env: dict[s
         gates.chief_wake()
         gates.main_news()
         gates.writers_news()
+        gates.conflicts_news()
         gates.done_news()
         gates.thread_news()
         gates.owner_asks()

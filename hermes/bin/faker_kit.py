@@ -106,17 +106,23 @@ from faker_kit_ci_log import READ_SECONDS as LOG_READ_SECONDS
 from faker_kit_cloud import CHECKOUT, EFFORT_LEVELS, SESSION_ID, Cloud, CloudError, SessionFenced, trust_checkout
 from faker_kit_conflicts import (
     BRANCH,
+    CONFLICT_PAUSE_SECONDS,
     NO_ACTION,
+    REPLACE,
     REPOLL,
     STEER,
     TELL_OWNER,
     Facts,
+    conflict_line,
+    conflicting,
     followup_message,
     followup_times,
     not_ours,
     owner_line,
     read_settled,
+    replace_line,
     told_key,
+    unsettled,
     with_detail,
 )
 from faker_kit_conflicts import decide as decide_conflict
@@ -306,7 +312,7 @@ from faker_kit_session_summary import BODY_SUMMARY, STEER_MESSAGE, closing_comme
 from faker_kit_session_watch import Pass, session_id, watch_sessions
 from faker_kit_story import TOLD_ORIGINS, WRITERS_KEY_PREFIX, check_origin
 from faker_kit_story_chief import MAX_TOLD_READ, owner_story, parse_told
-from faker_kit_story_reader import NOBODY, Followed, asks_by_unit, followed_cards, followed_units, read_story, state_of
+from faker_kit_story_reader import NOBODY, Followed, asks_by_unit, conflict_rows, followed_cards, followed_units, read_story, state_of
 from faker_kit_story_reader import Reader as StoryReader
 from faker_kit_subscriptions import SUBSCRIPTIONS_FILE, SubscriptionsError, read_store, sync_subscriptions
 from faker_kit_summary_scan import Tally, settle_summary, summary_lines, summary_of
@@ -1920,14 +1926,24 @@ class Kit:
                 details[item.number] = gh.pull(item.number)
             except Refused:
                 continue
+        self.settle_unknown(gh, details)
         items = [item for item in followed if item.number in details]
         tracked = [{"unit": item.unit, "number": item.number, "state": state_of(details[item.number])} for item in items if item.origin == "chief"]
         chief = next((b.name for b in self.policy().bots.values() if b.role == "chief"), None)
         asks = owner_asks(cards, {str(bot.project): str(bot.repo)}, bot.name)
         report = {"chief": chief, "tracked": tracked, "asks": asks, "story": self.story_rows(bot, gh, items, details, cards, asks), "writers": self.writer_rows(bot, cards),
-                  "stalled": stalled_rows(cards, str(bot.project), str(bot.repo))}
+                  "stalled": stalled_rows(cards, str(bot.project), str(bot.repo)), "conflicts": conflict_rows(str(bot.project), items, details)}
         main = self.main_rows(bot, gh, cards)
         return {**report, "main": main} if main is not None else report
+
+    def settle_unknown(self, gh: Gh, details: dict[int, dict]) -> None:
+        waiting = [number for number, detail in details.items() if unsettled(detail.get("mergeable"), detail.get("mergeable_state")) and detail.get("state") == "open"]
+        if not waiting:
+            return
+        self.sleep(CONFLICT_PAUSE_SECONDS)
+        for number in waiting:
+            with contextlib.suppress(Refused):
+                details[number] = gh.pull(number)
 
     def main_rows(self, bot: Bot, gh: Gh, cards: list[Card]) -> list[dict] | None:
         if bot.project in self.hidden_projects():
@@ -3225,10 +3241,13 @@ class Kit:
                 continue
             fact = with_detail(facts[number], pull)
             base = str((pull.get("base") or {}).get("ref") or "")
-            rows[number] = self.conflict_action(caller, kanban, owners[number], fact, base, dry_run)
+            rows[number] = self.conflict_action(caller, kanban, owners[number], fact, base, dry_run, str((pull.get("head") or {}).get("ref") or ""))
+            if conflicting(fact.mergeable, fact.merge_state):
+                rows[number]["conflict"] = {"base": str((pull.get("base") or {}).get("sha") or ""),
+                                            "line": conflict_line(str(pull.get("html_url") or f"https://github.com/{gh.repo}/pull/{number}"), str((pull.get("head") or {}).get("ref") or ""), base)}
         return {"dry_run": dry_run, "open": [told_key(f.number, f.head) for f in facts.values()], "conflicts": [rows[n] for n in sorted(rows)]}
 
-    def conflict_action(self, caller: Bot, kanban: Kanban, card: Card, fact: Facts, base: str, dry_run: bool) -> dict:
+    def conflict_action(self, caller: Bot, kanban: Kanban, card: Card, fact: Facts, base: str, dry_run: bool, branch: str) -> dict:
         decision = decide_conflict(fact)
         row: dict[str, object] = {"pr": fact.number, "head": fact.head, "decision": decision, "action": "none", "draft": fact.draft}
         if decision == REPOLL:
@@ -3241,10 +3260,11 @@ class Kit:
         session = next((s for s in (session_of(card.header) if card.header else None, *(card.header.lines("Session") if card.header else [])) if s and SESSION_ID.fullmatch(s)), None)
         t3 = card.header is not None and card.header.fields.get(BACKEND_FIELD) == T3CODE_BACKEND
         thread = card.header.fields.get("Thread") if t3 and card.header is not None else None
-        if not (thread if t3 else session):
+        next_unit = None if card.slug.endswith(red.REPLACEMENT_SUFFIX) else red.successor(card.slug, fact.number)
+        if not (thread if t3 else session) and next_unit is None:
             return {**row, "action": TELL_OWNER, "line": owner_line(fact, base, "no-session")}
         if dry_run:
-            return {**row, "action": "would steer", "session": session}
+            return {**row, "action": "would replace" if not (thread if t3 else session) else "would steer", "session": session}
         with Loop(self.home, caller.name).locked():
             kanban.require_external()
             fresh = kanban.find_card(card.key or "")
@@ -3253,6 +3273,8 @@ class Kit:
             if decide_conflict(replace(fact, followups=followup_times(conflict_followups(fresh.header)))) != STEER:
                 return {**row, "action": "none", "reason": "a follow-up for this head is already recorded"}
             kanban.edit_body(fresh.id, with_conflict_followup(fresh.header, fact.head, self.stamp()))
+            if not (thread if t3 else session):
+                return {**row, "action": REPLACE, "unit": card.slug, "line": replace_line(fact.number, fact.head, card.slug, str(next_unit), branch, base)}
             if t3:
                 call = steer_call(str(thread), followup_message(fact.number, base))
                 return {**row, "action": "steer-t3", "thread": thread, "call": call,
