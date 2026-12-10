@@ -693,8 +693,11 @@ class Kit:
         unit = Path(brief_file).name.removesuffix(".md")
         extra = {BACKEND_FIELD: dispatch.backend if dispatch.backend == T3CODE_BACKEND else None, TOUCHES_FIELD: ", ".join(touches or ()) or None,
                  NONCE_FIELD: nonce or None, OPS_FIELD: MOCKUP_KIND if mockup else None, STATE_FIELD: None, NOTE_FIELD: None, WRITES_FIELD: ",".join(branches) or None}
-        if origin and unit_card_found is not None:
-            self.record_origin(unit_card_found[0], unit_card_found[1], origin, repo)
+        if origin and unit_card_found is not None and not (unit_card_found[1].header and unit_card_found[1].header.fields.get("Origin")):
+            if held is None:
+                extra["Origin"] = origin
+            else:
+                self.record_origin(target, unit_card_found[0], unit_card_found[1], origin)
         claim = self.claim_for_launch(target, unit_card_found[0], unit_card_found[1], f"{dispatch.backend} launch {digest}", extra, heads) if unit_card_found is not None and held is None else None
         reports = SessionReports(self.home, target.name, self.now)
         earlier = reports.launch(str(session_unit), nonce) if nonce and claim is not None else None
@@ -960,11 +963,12 @@ class Kit:
             raise Refused(f"unit {found[1].slug} already records the origin {held}, so nothing was launched; leave --origin out")
         return checked
 
-    @staticmethod
-    def record_origin(kanban: Kanban, card: Card, origin: str, repo: str) -> None:
-        fresh = kanban.find_card(card.key or "")
-        if fresh is not None and fresh.header is not None and not fresh.header.fields.get("Origin"):
-            kanban.edit_body_if_changed(fresh.id, refresh_text(fresh.header.with_fields({"Origin": origin}), fresh.title, repo), fresh.header)
+    def record_origin(self, target: Bot, kanban: Kanban, card: Card, origin: str) -> None:
+        with Loop(self.home, target.name).locked():
+            kanban.require_external()
+            fresh = kanban.find_card(card.key or "")
+            if fresh is not None and fresh.header is not None and not fresh.header.fields.get("Origin"):
+                kanban.edit_body_if_changed(fresh.id, refresh_text(fresh.header.with_fields({"Origin": origin}), fresh.title, str(target.repo)), fresh.header)
 
     def claim_for_launch(self, target: Bot, kanban: Kanban, card: Card, label: str, extra: dict[str, str | None], heads: dict[int, str] | None = None) -> tuple[int, Card]:
         unit = card.slug

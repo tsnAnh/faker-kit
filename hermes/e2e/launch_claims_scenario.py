@@ -121,6 +121,11 @@ def launch_scenario(run: Run) -> None:
     run.step("launch claims: a session start that fails releases the claim, records the failure on the card, and leaves it ready with no live run",
              failed[0] != 0 and "launch failed" in failed[2] and card("fails-first")["status"] == "ready" and not runs("fails-first", True) and len(runs("fails-first")) == 1
              and field("fails-first", "Run") == "" and field("fails-first", "Launch-failed").startswith("20") and field("fails-first", "Launch-at") == "", failed[2])
+    unrecorded = field("fails-first", "Origin") == ""
+    flag.write_text("")
+    failed_with = project("launch", "--brief-file", str(brief("fails-first")), "--origin", "slack:C0CN11X9UBT:1733830000.000100", env={"E2E_CLAUDE_FAIL": str(flag)})
+    run.step("launch --origin: a launch whose session fails to start leaves no origin on the card, because the origin is written with the claim and released with it",
+             unrecorded and failed_with[0] != 0 and "launch failed" in failed_with[2] and field("fails-first", "Origin") == "", failed_with[2])
     flag.unlink()
     retried = project("launch", "--brief-file", str(brief("fails-first")))
     run.step("launch claims: the card that failed to start launches on the next call, with one live run and the failure note cleared",
