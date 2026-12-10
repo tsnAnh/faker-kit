@@ -139,26 +139,30 @@ def fresh_story(rows: list[dict], sent: set[str]) -> set[str]:
     return fresh
 
 
-def newest(keys: set[str]) -> set[str]:
+def newest(keys: set[str], live: set[str]) -> set[str]:
     def number(held: str) -> int:
         tail = held.partition("|")[0].rpartition("#")[2]
         return int(tail) if tail.isdecimal() else 0
 
-    return set(sorted(keys, key=number)[-THREAD_KEYS:])
+    kept = {held for held in keys if held.partition("|")[0] in live}
+    gone = sorted(keys - kept, key=number)
+    room = max(0, THREAD_KEYS - len(kept))
+    return kept | set(gone[len(gone) - room:] if room else [])
 
 
 def thread_posts(news: subprocess.CompletedProcess[str], told: set[str]) -> tuple[list[str], set[str]]:
     """One `post to <surface> <channel> <thread>: <text>` line for each pull request whose unit came from a chat thread and has a story event not yet posted there, and the keys told after them."""
     report = gate.report_of(news)
     rows = report.get("story") if isinstance(report, dict) else None
-    lines, held = [], set(told)
+    lines, held, live = [], set(told), set()
     for row in rows if isinstance(rows, list) else []:
         seen = story.seen_of(row)
+        live |= {f"{seen.project}#{seen.number}"} if seen is not None else set()
         post = story.thread_post(seen, held) if seen is not None else None
         if post is not None:
             lines.append(post[0])
             held |= set(post[1])
-    return lines, newest(held)
+    return lines, newest(held, live)
 
 
 def wake_chief(news: subprocess.CompletedProcess[str], owner_only: frozenset[int] = frozenset()) -> None:

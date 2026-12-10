@@ -2012,6 +2012,17 @@ class Gates:
         elsewhere = self.tick(BABYSIT)
         step("thread story: a desktop unit, a unit with no origin and a malformed origin print no post line and write no key, while the chief's job still starts for them",
              elsewhere.returncode == 0 and posts(elsewhere) == [] and posted() == before and self.loop_runs() == 4, self.say(elsewhere))
+        crowd = {f"shop#{n}|done|" for n in range(1000, 1450)} | {"shop#71|done|", "shop#71|msg|1"}
+        path = self.gates / self.bot / f"{BABYSIT}-thread.json"
+        path.write_text(json.dumps(sorted(crowd)))
+        live = [row(71, finished_ago=30.0), row(72, finished_ago=30.0)]
+        self.say_news([], story=live)
+        crowded = self.tick(BABYSIT)
+        later = self.tick(BABYSIT)
+        step("thread story: a pull request that is still followed keeps its keys when the told store is over its cap, so an old open pull request is never posted twice; "
+             "only the keys of pull requests no longer followed are trimmed, the lowest numbers first",
+             posts(crowded) == [f"{post}https://github.com/acme/shop/pull/72 is ready for your review."] and posts(later) == [] and {"shop#71|done|", "shop#72|done|"} <= set(posted())
+             and len(posted()) == 400 and "shop#1449|done|" in posted() and "shop#1000|done|" not in posted(), self.say(crowded))
         self.program("news", None)
         self.reset_wake()
         self.reset()
