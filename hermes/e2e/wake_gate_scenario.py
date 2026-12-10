@@ -2007,10 +2007,12 @@ class Gates:
         step("thread story: a merged pull request of the thread's unit is one post line that says so", posts(merged) == [f"{post}https://github.com/acme/shop/pull/73 is merged."]
              and "shop#73|merged|" in posted(), self.say(merged))
         before = posted()
-        self.say_news([], story=[row(74, chat="desktop", finished_ago=60.0), row(75, chat="", finished_ago=60.0), row(76, chat="slack:C0CN11X9UBT", finished_ago=60.0),
-                                 row(77, chat=f"slack:C0CN11X9UBT:{'1' * 70}", finished_ago=60.0)])
+        self.say_news([], story=[row(74, chat="desktop", finished_ago=60.0), row(75, chat="", finished_ago=60.0),
+                                 row(76, chat="slack:C0CN11X9UBT", finished_ago=60.0),
+                                 row(77, chat=f"slack:C0CN11X9UBT:{'1' * 70}", finished_ago=60.0),
+                                 row(78, chat="telegram:C0CN11X9UBT:1733830000.000100", finished_ago=60.0), row(79, chat="slack:#p-mai-tai:1733830000.000100", finished_ago=60.0)])
         elsewhere = self.tick(BABYSIT)
-        step("thread story: a desktop unit, a unit with no origin and a malformed origin print no post line and write no key, while the chief's job still starts for them",
+        step("thread story: a desktop unit, no origin, a malformed one, another surface and a channel name print no post line and write no key, while the chief's job still starts for them",
              elsewhere.returncode == 0 and posts(elsewhere) == [] and posted() == before and self.loop_runs() == 4, self.say(elsewhere))
         crowd = {f"shop#{n}|done|" for n in range(1000, 1450)} | {"shop#71|done|", "shop#71|msg|1"}
         path = self.gates / self.bot / f"{BABYSIT}-thread.json"

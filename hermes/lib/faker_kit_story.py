@@ -36,9 +36,9 @@ CI_UNREAD = ""
 DRAFT_REASON = "it is a draft waiting for the owner's review"
 CI_NOTES = (CI_UNREAD, *dict.fromkeys(CI_WORDS.values()))
 DESKTOP = "desktop"
-SURFACE_NAME = re.compile(r"\A[a-z][a-z0-9_-]{1,19}\Z")
-CHAT_ID = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
-ORIGIN_SHAPE = "--origin takes <surface>:<channel>:<thread> from the chat message the owner wrote, for example slack:C0123456789:1733830000.000100, or desktop"
+SNOWFLAKE = re.compile(r"\A\d{17,20}\Z")
+SURFACE_IDS = {"slack": (re.compile(r"\A[CGD][A-Z0-9]{8,12}\Z"), re.compile(r"\A\d{10}\.\d{6}\Z")), "discord": (SNOWFLAKE, SNOWFLAKE)}
+ORIGIN_SHAPE = "--origin takes <surface>:<channel>:<thread> as the ids of a slack or discord message the owner wrote, for example slack:C0123456789:1733830000.000100, or desktop"
 THREAD_PRIORITY = (MERGED, STUCK, RED, OWNER_DECIDES, DONE, GREEN)
 
 
@@ -99,11 +99,12 @@ def seen_of(row: object) -> Seen | None:
 
 
 def check_origin(text: str) -> str:
-    """The origin of a unit as `surface:channel:thread[:message]`, or `desktop`; the same shape a Hermes `send_message` target takes."""
+    """The origin of a unit as `surface:channel:thread[:message]` with the ids of slack or discord, or `desktop`. Names and other surfaces are refused, so a post can only name an id."""
     parts = text.strip().split(":")
     if parts == [DESKTOP]:
         return DESKTOP
-    if not 3 <= len(parts) <= 4 or parts[0] == DESKTOP or not SURFACE_NAME.match(parts[0]) or not all(CHAT_ID.match(part) for part in parts[1:]):
+    channel_id, thread_id = SURFACE_IDS.get(parts[0], (None, None))
+    if not 3 <= len(parts) <= 4 or channel_id is None or thread_id is None or not channel_id.match(parts[1]) or not all(thread_id.match(part) for part in parts[2:]):
         raise ValueError(ORIGIN_SHAPE)
     return ":".join(parts)
 

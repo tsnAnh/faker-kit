@@ -34,10 +34,11 @@ def origin_thread_scenario(run: Run, check_run: Callable[..., dict]) -> None:
 
     assert run.kit("loop", "migrate", "--apply", bot=CHIEF)[0] == 0
     assert project("loop", "migrate", "--apply")[0] == 0
-    malformed = ("slack:C0CN11X9UBT", "slack:C0 1:T1", "desktop:C1:T1", "#p-mai-tai", "")
+    malformed = ("slack:C0CN11X9UBT", "slack:C0 1:T1", "desktop:C1:T1", "#p-mai-tai", "", "telegram:C0CN11X9UBT:1733830000.000100",
+                 "slack:#p-mai-tai:1733830000.000100", "slack:C0CN11X9UBT:thread")
     refused = {origin: project("loop", "unit", "bad-origin", "--title", "Visitors see change", "--origin", origin) for origin in malformed}
     stray = project("loop", "show", "--origin", SLACK)
-    run.step("loop unit --origin: a malformed origin (no thread, a space, a desktop thread, a channel name, nothing) is refused with one plain sentence that shows the shape, creates no card "
+    run.step("loop unit --origin: a malformed origin (no thread, a space, a desktop thread, a channel name, another surface, a bad id) is refused with one plain sentence, creates no card "
              "and a stray --origin on another loop action is refused",
              all(code == 1 and err.count("\n") <= 1 and "--origin takes <surface>:<channel>:<thread>" in err and "slack:C0123456789:1733830000.000100" in err for code, _, err in refused.values())
              and key("bad-origin") not in board.by_key() and stray[0] == 1 and "--origin belongs to loop unit" in stray[2],
