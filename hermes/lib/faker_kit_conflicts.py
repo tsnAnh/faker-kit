@@ -24,7 +24,6 @@ REPOLL = "repoll"
 STEER = "steer"
 REPLACE = "replace"
 TELL_OWNER = "tell-owner"
-CONFLICT_SUFFIX = ":conflict"
 
 
 @dataclass(frozen=True)
@@ -107,10 +106,6 @@ def base_name(base: str) -> str:
 
 def conflict_line(url: str, branch: str, base: str) -> str:
     return f"{url} ({branch if BRANCH.match(branch) else 'its branch'}) conflicts with {base_name(base)}"
-
-
-def conflict_key(number: int, head: str, base_sha: str) -> str:
-    return f"{number}:{head}:{base_sha[:12]}{CONFLICT_SUFFIX}"
 
 
 def story_digest(head: str, base_sha: str) -> str:
