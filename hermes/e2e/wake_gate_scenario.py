@@ -1964,6 +1964,71 @@ class Gates:
         self.reset_wake()
         self.reset()
 
+    def thread_news(self) -> None:
+        step = self.run.step
+        self.reset()
+        self.reset_wake()
+        self.set_last_run(None)
+        self.serve(STATUS)
+        where = "slack:C0CN11X9UBT:1733830000.000100"
+        post = "post to slack C0CN11X9UBT 1733830000.000100: "
+
+        def row(number: int, **changes: object) -> dict:
+            return {"project": "shop", "pr": number, "unit": f"csv-{number}", "origin": "chief", "url": f"https://github.com/acme/shop/pull/{number}", "state": "open", "draft": False,
+                    "ci": "other", "failed": [], "idle": 300.0, "merged_ago": None, "followup_ended": False, "asked": False, "owner_reason": "", "fixing": "nobody yet", "jobs": [],
+                    "title": "Add csv export", "ci_note": "not started: no runner", "finished_ago": None, "asks": [], "chat": where, **changes}
+
+        def posts(done: subprocess.CompletedProcess[str]) -> list[str]:
+            return [line for line in done.stdout.splitlines() if line.startswith("post to ")]
+
+        def posted() -> list[str]:
+            path = self.gates / self.bot / f"{BABYSIT}-thread.json"
+            return sorted(json.loads(path.read_text())) if path.is_file() else []
+
+        self.say_news([], story=[])
+        self.tick(BABYSIT)
+        self.say_news([], story=[row(71)])
+        working = self.tick(BABYSIT)
+        step("thread story: a pull request whose session has not finished prints no post line", working.returncode == 0 and posts(working) == [] and posted() == [], self.say(working))
+        self.say_news([], story=[row(71, finished_ago=30.0)])
+        finished = self.tick(BABYSIT)
+        again = self.tick(BABYSIT)
+        step("thread story: the tick that sees a Slack unit's pull request finished wakes the bot with one post line that names the channel and the thread and has the link, "
+             "the chief's loop job starts as before, and the next tick prints nothing and starts nothing",
+             finished.returncode == 0 and posts(finished) == [f"{post}https://github.com/acme/shop/pull/71 is ready for your review."] and "has news to post" in finished.stdout
+             and self.loop_runs() == 1 and posted() == ["shop#71|done|", "shop#71|msg|1"] and posts(again) == [] and self.loop_runs() == 1, self.say(finished))
+        self.say_news([], story=[row(71, finished_ago=5.0, idle=20.0), row(72, ci="red", ci_note="failed", failed=["build"], idle=600.0)])
+        red = self.tick(BABYSIT)
+        red_again = self.tick(BABYSIT)
+        step("thread story: a red head is one post line, with the link and no ids, and the chief's job starts for it too; the same red on the next tick prints nothing",
+             posts(red) == [f"{post}Checks failed on https://github.com/acme/shop/pull/72."] and self.loop_runs() == 2 and posts(red_again) == [] and "shop#72|red|1" in posted(), self.say(red))
+        self.say_news([], story=[row(72, ci="red", ci_note="failed", failed=["build"], idle=600.0), row(73, origin="owner", state="merged", ci_note="", merged_ago=60.0)])
+        merged = self.tick(BABYSIT)
+        step("thread story: a merged pull request of the thread's unit is one post line that says so", posts(merged) == [f"{post}https://github.com/acme/shop/pull/73 is merged."]
+             and "shop#73|merged|" in posted(), self.say(merged))
+        before = posted()
+        self.say_news([], story=[row(74, chat="desktop", finished_ago=60.0), row(75, chat="", finished_ago=60.0),
+                                 row(76, chat="slack:C0CN11X9UBT", finished_ago=60.0),
+                                 row(77, chat=f"slack:C0CN11X9UBT:{'1' * 70}", finished_ago=60.0),
+                                 row(78, chat="telegram:C0CN11X9UBT:1733830000.000100", finished_ago=60.0), row(79, chat="slack:#p-mai-tai:1733830000.000100", finished_ago=60.0)])
+        elsewhere = self.tick(BABYSIT)
+        step("thread story: a desktop unit, no origin, a malformed one, another surface and a channel name print no post line and write no key, while the chief's job still starts for them",
+             elsewhere.returncode == 0 and posts(elsewhere) == [] and posted() == before and self.loop_runs() == 4, self.say(elsewhere))
+        crowd = {f"shop#{n}|done|" for n in range(1000, 1450)} | {"shop#71|done|", "shop#71|msg|1"}
+        path = self.gates / self.bot / f"{BABYSIT}-thread.json"
+        path.write_text(json.dumps(sorted(crowd)))
+        live = [row(71, finished_ago=30.0), row(72, finished_ago=30.0)]
+        self.say_news([], story=live)
+        crowded = self.tick(BABYSIT)
+        later = self.tick(BABYSIT)
+        step("thread story: a pull request that is still followed keeps its keys when the told store is over its cap, so an old open pull request is never posted twice; "
+             "only the keys of pull requests no longer followed are trimmed, the lowest numbers first",
+             posts(crowded) == [f"{post}https://github.com/acme/shop/pull/72 is ready for your review."] and posts(later) == [] and {"shop#71|done|", "shop#72|done|"} <= set(posted())
+             and len(posted()) == 400 and "shop#1449|done|" in posted() and "shop#1000|done|" not in posted(), self.say(crowded))
+        self.program("news", None)
+        self.reset_wake()
+        self.reset()
+
     def owner_asks(self) -> None:
         step = self.run.step
         self.reset()
@@ -2030,5 +2095,6 @@ def fake_wake_scenario(run: Run, hermes: Path, bot: str, chief: str, env: dict[s
         gates.main_news()
         gates.writers_news()
         gates.done_news()
+        gates.thread_news()
         gates.owner_asks()
         gates.loop()

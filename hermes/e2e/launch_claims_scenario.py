@@ -70,7 +70,7 @@ def launch_scenario(run: Run) -> None:
 
     assert run.kit("loop", "migrate", "--apply", bot=CHIEF)[0] == 0
     assert project("loop", "migrate", "--apply")[0] == 0
-    for unit in ("warm-up", "race-one", "race-callers", "race-t3", "fails-first", "stale-launch", "stale-gate", "fresh-launch"):
+    for unit in ("warm-up", "race-one", "race-callers", "race-t3", "fails-first", "stale-launch", "stale-gate", "fresh-launch", "thread-launch", "thread-bad"):
         assert project("loop", "unit", unit, "--title", f"Visitors see {unit}")[0] == 0
 
     assert project("launch", "--brief-file", str(brief("warm-up")))[0] == 0
@@ -148,6 +148,15 @@ def launch_scenario(run: Run) -> None:
              [c["unit"] for c in released] == ["stale-gate"] and card("stale-gate")["status"] == "ready" and not runs("stale-gate", True) and field("stale-gate", "Run") == ""
              and "older than 30 minutes" in field("stale-gate", "Launch-failed") and card("fresh-launch")["status"] == "running" and len(runs("fresh-launch", True)) == 1,
              json.dumps(swept)[:240])
+    before = claude_calls(run)
+    wrong = project("launch", "--brief-file", str(brief("thread-bad")), "--origin", "slack:C1")
+    checked = project("launch", "--check", "--brief-file", str(brief("thread-bad")), "--origin", "slack:C1")
+    thread = "slack:C0CN11X9UBT:1733830000.000100"
+    asked = project("launch", "--brief-file", str(brief("thread-launch")), "--origin", thread)
+    run.step("launch --origin: a malformed origin refuses the launch with one plain sentence before any session starts, --check reports it too, and a valid one is recorded on the unit's card "
+             "while its session starts",
+             wrong[0] != 0 and "--origin takes <surface>:<channel>:<thread>" in wrong[2] and "nothing was launched" in wrong[2] and "--origin takes" in checked[1] + checked[2]
+             and field("thread-bad", "Origin") == "" and asked[0] == 0 and field("thread-launch", "Origin") == thread and claude_calls(run) == before + 1, wrong[2] + asked[2])
 
     dispatch(run, GOOD)
     owner_brief = run.brief_for("default", "early-t3.md", "/faker-mode\n\nGOAL: one thread.\nNEEDS-MAC-TEST: yes e2e fixture\n")

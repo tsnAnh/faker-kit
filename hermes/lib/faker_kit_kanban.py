@@ -28,7 +28,7 @@ SINGLE = ("Key", "Ref", "Kind", "Project", "Bot", "Outcome", "State", "Waits-on"
           "Claimed", "Merge-request", "Merge-pr", "Merge-head", "Merge-at", "Merge-source", "Merge-words", "Merge-patch", "Merge-proof", "Merge-note", "Merged-by", "Reverted-by",
           "Pushed", "Head", "Checked", "Checks", "Branch", "Probe", "Probe-note", "Finished", "Output", "Launch-nonce",
           "Ops", "Session-state", "Session-note", "Verify", "Owner-hold", "Writes", "Fenced",
-          "Second-writer", "Route", "Owner-only", "Dispatched", "Redispatched", "Stall-reported")
+          "Second-writer", "Route", "Owner-only", "Dispatched", "Redispatched", "Stall-reported", "Origin")
 REPEATED = ("Stage", "History", "PR", "Session")
 REF = re.compile(r"\A([A-Z]{2,5})-([1-9][0-9]{0,8})\Z")
 HEADER_LINE = re.compile(r"\A([A-Za-z][A-Za-z-]*): (.*)\Z")

@@ -50,6 +50,7 @@ class Followed:
     unit: str
     number: int
     origin: str
+    chat: str = ""
 
 
 def followed_units(rows: list[list[str]] | None, unit_ok: Callable[[str], bool]) -> list[Followed]:
@@ -76,7 +77,7 @@ def followed_cards(cards: list[Card], project: str, now: float, unit_ok: Callabl
         if state == MERGED_STATE and now - float(header.fields.get("Updated") or 0) > MERGED_WINDOW_SECONDS:
             continue
         origin = CHIEF_ORIGIN if header.fields.get("Part") else OWNER_ORIGIN
-        found += [Followed(card.slug, number, origin) for number in pull_numbers(header)]
+        found += [Followed(card.slug, number, origin, header.fields.get("Origin", "")) for number in pull_numbers(header)]
     return sorted(found, key=lambda item: item.number)
 
 
@@ -154,7 +155,7 @@ class Reader:
         asks = self.asks.get(item.unit, ())
         quiet = Seen(self.project, number, item.unit, item.origin, str(detail.get("html_url") or f"https://github.com/{self.gh.repo}/pull/{number}"), state, bool(detail.get("draft")),
                      CI_OTHER, (), None, None if merged is None else max(0.0, self.now - merged), False, bool(asks), "", NOBODY, (),
-                     clean_text(str(detail.get("title") or ""), TITLE_CHARS), CI_UNREAD, self.finished_ago(item.unit, number), asks)
+                     clean_text(str(detail.get("title") or ""), TITLE_CHARS), CI_UNREAD, self.finished_ago(item.unit, number), asks, item.chat)
         if state != OPEN or not head:
             return quiet
         if quiet.draft:
