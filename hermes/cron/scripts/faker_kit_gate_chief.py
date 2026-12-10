@@ -20,7 +20,7 @@ SKIPPED_TEXT = "already"
 STARTED, BUSY, FAILED = "started", "busy", "failed"
 STORY_FIELD = "story"
 THREAD_KEYS = 400
-TRANSIENT = (ASK_PREFIX, story.MAIN_KEY_PREFIX, story.WRITERS_KEY_PREFIX, story.STALLED_KEY_PREFIX)
+TRANSIENT = (ASK_PREFIX, story.MAIN_KEY_PREFIX, story.WRITERS_KEY_PREFIX, story.STALLED_KEY_PREFIX, story.CONFLICT_KEY_PREFIX)
 
 
 def state_path() -> Path:
@@ -74,6 +74,10 @@ def current_events(report: dict) -> dict[str, bool]:
     stalled = report.get("stalled")
     for row in stalled if isinstance(stalled, list) else []:
         if isinstance(row, dict) and isinstance(row.get("key"), str) and row["key"].startswith(story.STALLED_KEY_PREFIX):
+            found[row["key"]] = False
+    conflicts = report.get("conflicts")
+    for row in conflicts if isinstance(conflicts, list) else []:
+        if isinstance(row, dict) and isinstance(row.get("key"), str) and row["key"].startswith(story.CONFLICT_KEY_PREFIX):
             found[row["key"]] = False
     return found
 
@@ -179,8 +183,9 @@ def wake_chief(news: subprocess.CompletedProcess[str], owner_only: frozenset[int
     main = main_rows(report)
     writers = report.get("writers")
     stalled = report.get("stalled")
+    conflicts = report.get("conflicts")
     snapshot = {"at": time.time(), "rows": rows, **({"main": main} if main is not None else {}), **({"writers": writers} if isinstance(writers, list) else {}),
-                **({"stalled": stalled} if isinstance(stalled, list) else {})}
+                **({"stalled": stalled} if isinstance(stalled, list) else {}), **({"conflicts": conflicts} if isinstance(conflicts, list) else {})}
     arrived = fresh_story(rows, sent)
     if stored is None:
         sent |= arrived

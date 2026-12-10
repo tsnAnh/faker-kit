@@ -20,7 +20,7 @@ KEY_SHAPES = {
     ASKS: re.compile(rf"\Aask\|{NAME}\|question\|[A-Za-z0-9_.:/-]{{1,200}}\Z"),
     STORY: re.compile(
         rf"\A(?:{NAME}#\d{{1,9}}\|(?:red|stuck|green|owner-decides|merged|done|msg)\|[0-9a-f]{{0,12}}|main\|{NAME}\|[0-9a-f]{{12}}"
-        rf"|writers\|{NAME}\|[^|\s]{{1,200}}\|[^|\s]{{1,200}}|stalled\|{NAME}\|[A-Za-z0-9_-]{{1,64}})\Z"
+        rf"|writers\|{NAME}\|[^|\s]{{1,200}}\|[^|\s]{{1,200}}|stalled\|{NAME}\|[A-Za-z0-9_-]{{1,64}}|conflict\|{NAME}\|\d{{1,9}}\|[0-9a-f]{{12}})\Z"
     ),
 }
 
