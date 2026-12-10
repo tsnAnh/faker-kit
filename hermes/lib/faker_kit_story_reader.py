@@ -9,7 +9,7 @@ from faker_kit_attempts import clean_text
 from faker_kit_card_watch import open_card, session_of
 from faker_kit_cards import unit_key
 from faker_kit_ci_log import job_of
-from faker_kit_conflicts import Facts, followup_times
+from faker_kit_conflicts import Facts, conflict_line, conflicting, followup_times, story_digest
 from faker_kit_gh import Gh, Refused
 from faker_kit_kanban import Card
 from faker_kit_merge import PASSING_CONCLUSIONS, CiState, Outcome, from_fork, label_state, parse_checks, unit_of
@@ -24,6 +24,8 @@ from faker_kit_story import (
     CI_RED,
     CI_UNREAD,
     CLOSED,
+    CONFLICT_KEY_PREFIX,
+    DRAFT_REASON,
     MERGED_STATE,
     MERGED_WINDOW_SECONDS,
     OPEN,
@@ -49,6 +51,7 @@ class Followed:
     unit: str
     number: int
     origin: str
+    chat: str = ""
 
 
 def followed_units(rows: list[list[str]] | None, unit_ok: Callable[[str], bool]) -> list[Followed]:
@@ -75,7 +78,7 @@ def followed_cards(cards: list[Card], project: str, now: float, unit_ok: Callabl
         if state == MERGED_STATE and now - float(header.fields.get("Updated") or 0) > MERGED_WINDOW_SECONDS:
             continue
         origin = CHIEF_ORIGIN if header.fields.get("Part") else OWNER_ORIGIN
-        found += [Followed(card.slug, number, origin) for number in pull_numbers(header)]
+        found += [Followed(card.slug, number, origin, header.fields.get("Origin", "")) for number in pull_numbers(header)]
     return sorted(found, key=lambda item: item.number)
 
 
@@ -153,9 +156,11 @@ class Reader:
         asks = self.asks.get(item.unit, ())
         quiet = Seen(self.project, number, item.unit, item.origin, str(detail.get("html_url") or f"https://github.com/{self.gh.repo}/pull/{number}"), state, bool(detail.get("draft")),
                      CI_OTHER, (), None, None if merged is None else max(0.0, self.now - merged), False, bool(asks), "", NOBODY, (),
-                     clean_text(str(detail.get("title") or ""), TITLE_CHARS), CI_UNREAD, self.finished_ago(item.unit, number), asks)
-        if state != OPEN or quiet.draft or not head:
+                     clean_text(str(detail.get("title") or ""), TITLE_CHARS), CI_UNREAD, self.finished_ago(item.unit, number), asks, item.chat)
+        if state != OPEN or not head:
             return quiet
+        if quiet.draft:
+            return replace(quiet, owner_reason=DRAFT_REASON)
         runs, statuses = self.gh.check_runs(head), self.gh.statuses(head)
         kind = self.ci_state(head, runs, statuses).kind
         pending = any(check.outcome is Outcome.PENDING for check in parse_checks(runs, statuses))
@@ -170,6 +175,22 @@ class Reader:
         failing = (job for run in runs if run.get("status") == "completed" and str(run.get("conclusion") or "").lower() not in PASSING_CONCLUSIONS and (job := job_of(run)) is not None)
         return replace(quiet, ci=CI_RED, failed=tuple(red.short(red.failed_names(runs, statuses))), followup_ended=ended, fixing=fixing,
                        jobs=tuple(dict.fromkeys(failing))[:MAX_JOBS])
+
+
+def conflict_rows(project: str, items: list[Followed], details: dict[int, dict]) -> list[dict]:
+    """One row for each open, labeled, non-fork unit pull request GitHub reports as conflicting; a pull request it has not computed yet is never one."""
+    rows = []
+    for item in items:
+        detail = details.get(item.number) or {}
+        head, base = detail.get("head") or {}, detail.get("base") or {}
+        named = str(unit_of(detail))
+        if (state_of(detail) != OPEN or from_fork(detail) or label_state(detail) != "labeled" or item.unit not in (named, f"{named}{red.REPLACEMENT_SUFFIX}")
+                or not conflicting(detail.get("mergeable") if isinstance(detail.get("mergeable"), bool) else None, str(detail.get("mergeable_state") or ""))):
+            continue
+        url = str(detail.get("html_url") or "")
+        rows.append({"key": f"{CONFLICT_KEY_PREFIX}{project}|{item.number}|{story_digest(str(head.get('sha') or ''), str(base.get('sha') or ''))}", "project": project, "pr": item.number,
+                     "unit": item.unit, "branch": str(head.get("ref") or ""), "url": url, "line": conflict_line(url, str(head.get("ref") or ""), str(base.get("ref") or ""))})
+    return rows
 
 
 def read_story(reader: Reader, items: list[Followed], details: dict[int, dict]) -> list[dict]:

@@ -22,7 +22,8 @@ LAUNCHES = "launches"
 THREAD_IN_RESULT = re.compile(r'threadId\\*"\s*:\s*\\*"([A-Za-z0-9][A-Za-z0-9._:-]{0,99})')
 LAUNCH_TTL_SECONDS = 3600
 RECORD_KEEP_SECONDS = 7 * 24 * 3600
-RECORD_VERSION = 1
+# Old preparations were issued before repository-only launch admission.
+RECORD_VERSION = 2
 LOCK_NAME = ".lock"
 READERS = frozenset({
     "t3_thread_read", "t3_thread_wait", "t3_thread_list", "t3_thread_search", "t3_pending_request", "t3_worktree_status", "t3_worktree_list",

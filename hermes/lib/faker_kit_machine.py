@@ -3,12 +3,15 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import os
 import re
+import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TypedDict
 
 import yaml
+from faker_kit_guard.policy import PolicyError, parse_ssh_allow
 from faker_kit_incidents import SETTINGS as INCIDENT_SETTING_KEYS
 from faker_kit_merge import platform_rules
 from faker_kit_pickup import DEFAULT_TOTAL
@@ -135,6 +138,7 @@ class Machine:
     t3code_projects: dict[str, str] = field(default_factory=dict)
     incident_settings: dict[str, dict[str, object]] = field(default_factory=dict)
     platform_checks: dict[str, list[dict[str, object]]] = field(default_factory=dict)
+    ssh_allow: list[dict[str, str]] = field(default_factory=list)
     canary: CanarySetting | None = None
 
 
@@ -227,6 +231,10 @@ def parse_machine(data: object) -> Machine:
         except ValueError as err:
             raise MachineError(str(err)) from err
         platform_checks[repo.lower()] = [{"paths": list(rule.paths), "context": rule.context} for rule in parsed]
+    try:
+        ssh_allow = [{"key": grant.key, "host": grant.host, "user": grant.user} for grant in parse_ssh_allow(guard.get("ssh_allow"))]
+    except PolicyError as err:
+        raise MachineError(str(err).replace("guard.yaml ssh_allow", "guard.ssh_allow")) from err
     subscription = top.get("claude_subscription", False)
     if not isinstance(subscription, bool):
         raise MachineError("claude_subscription must be true or false")
@@ -303,18 +311,41 @@ def parse_machine(data: object) -> Machine:
                    chief_model=chief_model, chief_provider=chief_provider, bootstrap_model=bootstrap_model,
                    bootstrap_provider=bootstrap_provider, webhook_url=url, tunnel=tunnel, tunnel_config=tunnel_config, tunnel_unit=tunnel_unit, slack=slack, kit_ref=kit_ref,
                    skills=tuple(dict.fromkeys(skills)), ci_runners=tuple(runners), max_in_flight_per_project=per_project, max_in_flight_t3code=t3_cap,
-                   t3code_projects=t3_projects, incident_settings=incident_settings, platform_checks=platform_checks, canary=canary)
+                   t3code_projects=t3_projects, incident_settings=incident_settings, platform_checks=platform_checks, ssh_allow=ssh_allow, canary=canary)
 
 
-def load_machine_text(text: str) -> Machine:
-    return parse_machine(yaml.safe_load(text))
+def read_machine_text(path: Path) -> str:
+    try:
+        return path.read_text()
+    except OSError as err:
+        raise MachineError(f"cannot read machine config {path}: {err.strerror}") from None
+
+
+def read_kept_machine_text(path: Path) -> str:
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError as err:
+        raise MachineError(f"cannot read machine config {path}: {err.strerror}") from None
+    with os.fdopen(descriptor, "r") as handle:
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+            raise MachineError(f"the kept machine config {path} must be a regular file this machine's user owns that no one else can write; nothing was installed")
+        try:
+            return handle.read()
+        except (OSError, UnicodeDecodeError) as err:
+            raise MachineError(f"cannot read machine config {path}: {err}") from None
+
+
+def parse_machine_text(text: str) -> Machine:
+    try:
+        return parse_machine(yaml.safe_load(text))
+    except yaml.YAMLError as err:
+        mark = getattr(err, "problem_mark", None)
+        raise MachineError(f"the machine config is not valid YAML{f' (line {mark.line + 1})' if mark is not None else ''}; nothing was installed") from None
 
 
 def load_machine(path: Path) -> Machine:
-    try:
-        return parse_machine(yaml.safe_load(path.read_text()))
-    except OSError as err:
-        raise MachineError(f"cannot read machine config {path}: {err.strerror}") from None
+    return parse_machine_text(read_machine_text(path))
 
 
 def secret_env(bot: str) -> str:
@@ -444,5 +475,10 @@ def edit_guard(text: str, machine: Machine) -> str:
             text = replace_line(r"^platform_checks:\n(?:[ \t]+[^\n]*\n)*", block, text, "platform_checks")
         else:
             text = replace_line(r"^trusted_authors:", block + "trusted_authors:", text, "trusted_authors")
+    block = "ssh_allow:" + ("".join(f"\n  - {json.dumps(grant)}" for grant in machine.ssh_allow) or " []") + "\n"
+    if re.search(r"^ssh_allow:", text, re.M):
+        text = replace_line(r"^ssh_allow:.*\n(?:[ \t]+[^\n]*\n)*", block, text, "ssh_allow")
+    else:
+        text = replace_line(r"^trusted_authors:", block + "trusted_authors:", text, "trusted_authors")
     authors = "trusted_authors:\n" + "".join(f"  - {a}\n" for a in machine.trusted_authors)
     return replace_line(r"^trusted_authors:\n(?:[ \t]+-[^\n]*\n|[ \t]*#[^\n]*\n)*", authors, text, "trusted_authors")

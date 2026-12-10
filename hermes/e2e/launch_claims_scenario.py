@@ -10,7 +10,9 @@ from typing import TYPE_CHECKING
 
 from attach_refs_scenario import attach_refs_steps
 from kanban_scenario import BOT, CHIEF, PROJECT, Board, commit_of, head_of, json_of, ledger
+from mockup_scenario import mockup_steps
 from one_writer_scenario import one_writer_steps
+from requirements_packet_scenario import CHANGE, variant
 from t3code_scenario import GOOD, claude_calls, dispatch, records, remove_dispatch
 
 if TYPE_CHECKING:
@@ -68,7 +70,7 @@ def launch_scenario(run: Run) -> None:
 
     assert run.kit("loop", "migrate", "--apply", bot=CHIEF)[0] == 0
     assert project("loop", "migrate", "--apply")[0] == 0
-    for unit in ("warm-up", "race-one", "race-callers", "race-t3", "fails-first", "stale-launch", "stale-gate", "fresh-launch"):
+    for unit in ("warm-up", "race-one", "race-callers", "race-t3", "fails-first", "stale-launch", "stale-gate", "fresh-launch", "thread-launch", "thread-bad"):
         assert project("loop", "unit", unit, "--title", f"Visitors see {unit}")[0] == 0
 
     assert project("launch", "--brief-file", str(brief("warm-up")))[0] == 0
@@ -146,6 +148,15 @@ def launch_scenario(run: Run) -> None:
              [c["unit"] for c in released] == ["stale-gate"] and card("stale-gate")["status"] == "ready" and not runs("stale-gate", True) and field("stale-gate", "Run") == ""
              and "older than 30 minutes" in field("stale-gate", "Launch-failed") and card("fresh-launch")["status"] == "running" and len(runs("fresh-launch", True)) == 1,
              json.dumps(swept)[:240])
+    before = claude_calls(run)
+    wrong = project("launch", "--brief-file", str(brief("thread-bad")), "--origin", "slack:C1")
+    checked = project("launch", "--check", "--brief-file", str(brief("thread-bad")), "--origin", "slack:C1")
+    thread = "slack:C0CN11X9UBT:1733830000.000100"
+    asked = project("launch", "--brief-file", str(brief("thread-launch")), "--origin", thread)
+    run.step("launch --origin: a malformed origin refuses the launch with one plain sentence before any session starts, --check reports it too, and a valid one is recorded on the unit's card "
+             "while its session starts",
+             wrong[0] != 0 and "--origin takes <surface>:<channel>:<thread>" in wrong[2] and "nothing was launched" in wrong[2] and "--origin takes" in checked[1] + checked[2]
+             and field("thread-bad", "Origin") == "" and asked[0] == 0 and field("thread-launch", "Origin") == thread and claude_calls(run) == before + 1, wrong[2] + asked[2])
 
     dispatch(run, GOOD)
     owner_brief = run.brief_for("default", "early-t3.md", "/faker-mode\n\nGOAL: one thread.\nNEEDS-MAC-TEST: yes e2e fixture\n")
@@ -282,3 +293,175 @@ def launch_scenario(run: Run) -> None:
 
     one_writer_steps(run, board, unit_body)
     attach_refs_steps(run, board)
+    ops_launch_steps(run, board)
+    mockup_steps(run, board)
+
+
+def ops_launch_steps(run: Run, board: Board) -> None:
+    folder = run.team / "packets"
+    folder.mkdir(exist_ok=True)
+
+    def chief(*argv: str) -> tuple[int, str, str]:
+        return run.kit(*argv, bot=CHIEF)
+
+    def project(*argv: str) -> tuple[int, str, str]:
+        return run.kit(*argv, bot=BOT)
+
+    def part(title: str, packet: dict, *more: str) -> int:
+        path = folder / f"ops-{len(list(folder.iterdir()))}.json"
+        path.write_text(json.dumps(packet))
+        made = json_of(chief("handoff", "--project", PROJECT, "--part", title, "--title", title, "--packet", str(path), "--outcome", "verified", *more))
+        return int(made["id"])
+
+    def unit(name: str, serves: int | None) -> None:
+        assert project("loop", "unit", name, "--title", f"Fren prod env {name}", *(["--part", str(serves)] if serves is not None else []))[0] == 0
+
+    def status(name: str) -> str:
+        return board.by_key()[f"faker-kit:{PROJECT}:{name}"]["status"]
+
+    def launch(name: str, mac: str) -> tuple[int, str, str]:
+        text = (f"/faker-mode\n\nGOAL: set FREN_ADS_ENABLED on the fren deployment.\nCHANGES: none: an ops change on the cluster, no repository\n"
+                f"OWNER DECISIONS: d1: the owner approved this env change on 2026-12-07\nNEEDS-MAC-TEST: {mac}\n")
+        return run.kit("launch", "--brief-file", str(run.brief(f"{name}.md", text, decided=False, routed=False)), bot=BOT)
+
+    dispatch(run, GOOD)
+    owned = part("Fren prod env change", CHANGE)
+    bot_said = part("Fren prod env by the bot", variant(CHANGE, decisions=[{**CHANGE["decisions"][0], "source": {"surface": "desktop", "message_id": "m9", "who": "meo-beo"}}]))
+    line = json_of(chief("handoff", "--project", PROJECT, "--part", "Fren prod env from a line", "--title", "Fren prod env from a line", "--decisions", "d1: owner approved", "--outcome", "verified"))
+    for name, serves in (("ops-on-t3", owned), ("ops-on-cloud", owned), ("ops-bot-part", bot_said), ("ops-line-part", int(line["id"])), ("ops-no-part", None)):
+        unit(name, serves)
+    before = claude_calls(run), {role: set(records(run, role)) for role in (BOT, "default")}, board.mutations()
+    denied = {
+        name: launch(name, mac)
+        for name, mac in (("ops-on-t3", "yes Mac tools"), ("ops-on-cloud", "no an API call"),
+                          ("ops-bot-part", "yes Mac tools"), ("ops-line-part", "no an API call"), ("ops-no-part", "yes Mac tools"))
+    }
+    for mac in ("yes", "no"):
+        text = f"/faker-mode\n\nGOAL: Apply a runtime setting.\nCHANGES: none: ops only\nOWNER DECISIONS: d1: owner approved\nNEEDS-MAC-TEST: {mac} ops\n"
+        path = run.brief_for("default", f"ops-shell-{mac}.md", text, decided=False, routed=False)
+        denied[f"owner-terminal-{mac}"] = run.kit("launch", "--project", PROJECT, "--brief-file", str(path), bot=None)
+    run.step("ops launch: even an owner-approved ops brief is refused on both backends before a card claim or a session, in the bot or owner's shell",
+             all(code == 1 and "coding sessions require a repository change" in err for code, _, err in denied.values())
+             and (claude_calls(run), {role: set(records(run, role)) for role in (BOT, "default")}, board.mutations()) == before
+             and all(status(name) == "ready" for name in ("ops-on-cloud", "ops-on-t3")), json.dumps({k: v[0] for k, v in denied.items()}))
+
+    def old_ops_session(name: str, t3: bool = False) -> None:
+        # An already-running card written before repository-only launch admission.
+        key = f"faker-kit:{PROJECT}:{name}"
+        claim = board.leave_claim(key, url="", head="", commit="")
+        session = "t3code launch fixture" if t3 else f"session {SESSION_LINK}"
+        backend = "\nBackend: t3code" if t3 else ""
+        board.edit_card(key, body=board.body(key).replace("State: ready", "State: in-progress").rstrip()
+                        + f"\nOps: yes{backend}\nRun: {claim} {session}")
+
+    old_ops_session("ops-on-t3", t3=True)
+    old_ops_session("ops-on-cloud")
+
+    followup = run.brief("followup-ops-on-cloud.md", "Apply another runtime setting.", decided=False)
+    before_calls = claude_calls(run)
+    code, _, err = project("session", "followup", "ops-on-cloud", "--text-file", str(followup))
+    run.step("ops migration: a legacy ops unit remains closable but can receive no new work via session followup",
+             code == 1 and "existing ops unit" in err and claude_calls(run) == before_calls, err.strip())
+
+    def code_launch(name: str) -> tuple[int, str, str]:
+        text = "/faker-mode\n\nGOAL: a visible change.\nOWNER DECISIONS: none: a visible change\nCHANGES: repository: a visible change\nNEEDS-MAC-TEST: no x\n"
+        return run.kit("launch", "--brief-file", str(run.brief(f"{name}.md", text, decided=False, routed=False)), bot=BOT)
+
+    for name in ("code-in-ops-part", "code-thread"):
+        unit(name, owned)
+        launched = code_launch(name)
+        assert launched[0] == 0, launched[2]
+
+    def field(name: str, label: str) -> str:
+        return next((ln.partition(": ")[2] for ln in board.by_key()[f"faker-kit:{PROJECT}:{name}"]["body"].splitlines() if ln.startswith(f"{label}: ")), "")
+
+    run.step("ops migration: existing ops cards keep their marker, and a code unit of the same verified part has none",
+             field("ops-on-t3", "Ops") == "yes" and field("ops-on-cloud", "Ops") == "yes" and field("code-in-ops-part", "Ops") == "" and field("code-in-ops-part", "Outcome") == "verified",
+             json.dumps([field("ops-on-cloud", "Ops"), field("code-in-ops-part", "Ops"), field("code-in-ops-part", "Outcome")]))
+    names = ("ops-on-cloud", "ops-on-t3", "code-in-ops-part")
+
+    def flags() -> dict[str, list[dict]]:
+        assert project("loop", "reconcile")[0] == 0
+        seen = json.loads(project("loop", "check")[1])["findings"]
+        return {name: [f for f in seen if f.get("unit") == name] for name in names}
+
+    run.clock += 3600
+    early = flags()
+    run.clock += 3 * 3600
+    late = flags()
+    run.step("ops migration: an hour in nothing is flagged; four hours in with no pull request a code unit of a verified part is no_push, and a silent ops unit is silent_session (never no_push) "
+             "with the fix that closes it verified or abandoned",
+             all(v == [] for v in early.values()) and [f["class"] for f in late["code-in-ops-part"]] == ["no_push"]
+             and all([f["class"] for f in late[n]] == ["silent_session"] and "--as verified" in late[n][0]["fix"] and "--as abandoned" in late[n][0]["fix"] for n in ("ops-on-cloud", "ops-on-t3")),
+             json.dumps({k: [f["class"] for f in v] for k, v in late.items()}))
+    ended = {name: json_of(project("loop", "thread", name, "--state", "completed")) for name in ("ops-on-t3", "code-thread")}
+    run.step("ops migration: a completed thread of an existing ops unit is told to close with --as verified and its report, and a code unit of the same verified part still gets the folded verdict",
+             "--as verified" in ended["ops-on-t3"]["reason"] and "--as verified" in ended["ops-on-t3"]["tell"] and "--as folded" in ended["code-thread"]["reason"]
+             and "--as verified" not in ended["code-thread"]["tell"], json.dumps([ended["ops-on-t3"]["reason"][:80], ended["code-thread"]["reason"][:80]]))
+    after = flags()
+    run.step("ops migration: once the thread of an existing ops unit is recorded completed it is no longer flagged, while the ops unit that stayed silent still is",
+             after["ops-on-t3"] == [] and [f["class"] for f in after["ops-on-cloud"]] == ["silent_session"], json.dumps({k: [f["class"] for f in v] for k, v in after.items()}))
+
+    report = "set FREN_ADS_ENABLED=true on the fren deployment (value not shown); rollout fren-7 ready 2/2; GET /healthz 200 and ads slot rendered in the logs"
+
+    def state() -> tuple[int, str]:
+        return board.mutations(), json.dumps(board.state()["evidence"], sort_keys=True)
+
+    def piped_close(unit_id: str, text: str, *more: str) -> tuple[int, str, str]:
+        return run.kit("loop", "close", unit_id, "--as", "verified", "--evidence", "-", *more, stdin=text.encode(), bot=BOT)
+
+    before = state()
+    refusals = {
+        "an empty report": piped_close("ops-on-t3", ""),
+        "a blank report": piped_close("ops-on-t3", "   "),
+        "no report": project("loop", "close", "ops-on-t3", "--as", "verified"),
+        "a report in argv": project("loop", "close", "ops-on-t3", "--as", "verified", "--evidence", report),
+        "two reports": project("loop", "close", "ops-on-t3", "--as", "verified", "--evidence", "one", "--evidence", "two"),
+        "a reason instead of a report": project("loop", "close", "ops-on-t3", "--as", "verified", "--reason", "done"),
+        "a report that holds a token": piped_close("ops-on-t3", "ghp_" + "A" * 36),
+        "evidence on another close": project("loop", "close", "ops-on-t3", "--as", "junk", "--reason", "x", "--evidence", report),
+        "a code unit of the same verified part": piped_close("code-in-ops-part", report),
+        "a unit of a part with no launch as ops": piped_close("ops-bot-part", report),
+        "an ops unit whose session has not finished": piped_close("ops-on-cloud", report),
+        "a unit with no part": piped_close("ops-no-part", report),
+    }
+    run.step("ops close: an empty, blank, missing, doubled, argv-given or token-like report, a reason in place of the report, an ops unit whose session has not finished, and any unit the ops launch "
+             "did not mark (a code unit of the same verified part, or one that never launched) are refused and change nothing; the units stay open",
+             all(r[0] != 0 for r in refusals.values()) and state() == before and "report" in refusals["an empty report"][2]
+             and all("only on stdin" in refusals[k][2] for k in ("a report in argv", "two reports", "no report"))
+             and all("not an ops unit" in refusals[k][2] for k in ("a code unit of the same verified part", "a unit of a part with no launch as ops"))
+             and "not by a verified report" in refusals["a unit with no part"][2] and "has not finished" in refusals["an ops unit whose session has not finished"][2]
+             and all(board.by_key()[f"faker-kit:{PROJECT}:{n}"]["status"] not in ("done", "archived") for n in ("ops-on-t3", "ops-on-cloud", "code-in-ops-part")),
+             " | ".join(f"{k}: {v[2].strip()[:70]}" for k, v in refusals.items()))
+    dry = json_of(piped_close("ops-on-t3", report, "--dry-run"))
+    run.step("ops close: --dry-run names the report it would record and writes nothing",
+             dry["closed"] is False and dry["dry_run"] is True and dry["would_record"] == {"verified": report} and state() == before, json.dumps(dry)[:200])
+    closed = json_of(piped_close("ops-on-t3", report))
+    card = board.by_key()[f"faker-kit:{PROJECT}:ops-on-t3"]
+    found = [e for e in board.state()["evidence"] if e["task_id"] == card["id"] and e["kind"] == "other_result"]
+    run.step("ops close: --as verified on the launched ops unit records one verified result with the report and completes the card, with no pull request recorded or opened",
+             closed["closed"] is True and closed["kind"] == "verified" and card["status"] == "done" and len(found) == 1 and report in json.dumps(found[0]["payload"])
+             and "PRs:" not in card["body"], json.dumps([card["status"], len(found)]))
+    again = piped_close("ops-on-t3", report)
+    run.step("ops close: closing it again is refused as already closed", again[0] != 0 and "already closed" in again[2], again[2].strip()[:120])
+
+    unit("ops-refused", owned)
+    old_ops_session("ops-refused")
+    assert project("loop", "thread", "ops-refused", "--state", "completed")[0] == 0
+    leak = "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0"
+    piped = f"set the fren ads flag;\nrollout fren-8 ready 2/2; FREN_ADS_KEY={leak} was applied (value not shown)".encode()
+    board.set(complete_refuse="pending")
+    shut = piped_close("ops-refused", piped.decode())
+    stuck = json.loads(shut[1]) if shut[0] == 0 else {}
+    held = board.by_key()[f"faker-kit:{PROJECT}:ops-refused"]
+    run.step("ops close: a report read from stdin has its secret-looking value removed before it reaches the card, and when Kanban refuses the completion the close says the card is not completed and "
+             "that no evidence row exists yet, instead of calling it recorded",
+             shut[0] == 0 and stuck.get("closed") is False and "no evidence row exists yet" in stuck.get("notice", "") and "removed" in stuck.get("redacted", "")
+             and leak not in held["body"] and "[removed]" in held["body"] and "Stage: verified=" in held["body"] and held["status"] != "done", shut[2].strip() or json.dumps(stuck)[:300])
+    board.set(complete_refuse=None)
+    run.clock += 15000
+    assert project("loop", "reconcile")[0] == 0
+    done = board.by_key()[f"faker-kit:{PROJECT}:ops-refused"]
+    rows = [e for e in board.state()["evidence"] if e["task_id"] == done["id"] and e["kind"] == "other_result"]
+    run.step("ops close: once Kanban accepts it, loop reconcile completes the unit from the stored report with one verified result row and no leaked value",
+             done["status"] == "done" and len(rows) >= 1 and leak not in json.dumps(rows) and leak not in done["body"], json.dumps([done["status"], len(rows)]))

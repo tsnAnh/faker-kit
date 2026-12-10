@@ -256,7 +256,7 @@ def summary_scenario(run: Run) -> None:
     run.step("item scan: an item whose pull request was closed without merging is closed with the pull request's own reason and never the review thread's, while it stays open as long as the "
              "pull request is open",
              actions(abandoned) == [("owner_question", "created")] and len(kept) == 1 and cards("sum-abandoned") == [] and len(cards("sum-abandoned", "archived")) == 1
-             and histories("sum-abandoned") == ["History: closed: the pull request is no longer open"], json.dumps(histories("sum-abandoned")))
+             and histories("sum-abandoned") == ["History: closed: PR #40 closed"], json.dumps(histories("sum-abandoned")))
 
     says(41, "Closing summary:\n\n**Done**\n- Added the timebox.\n\n**Open questions**\n- Say if the 3h timebox should be 8h\n\n**Owner decisions**\n- None\n\n"
              "**Defaults taken**\n- Kept the 3h timebox.\n")
@@ -315,10 +315,6 @@ def summary_scenario(run: Run) -> None:
              waiting.get("sum-land", {}).get("items") == [land_card] and "sum-land" not in held["entries"]["merged"] and state_of("sum-land") not in ("merged", "done")
              and board.by_key()[key("sum-land")]["status"] != "done" and part_row is not None and "sum-note" in held["entries"]["merged"], json.dumps(held["entries"]["waiting_on_units"])[:300])
 
-    scanned()
-    run.step("item scan: a merged pull request keeps its open items, because the unit waits for them and a merge is not an answer",
-             len(cards("sum-land")) == 1 and len(cards("sum-ask")) == 1 and len(cards("sum-all")) == 5 and histories("sum-land") == [], json.dumps(histories("sum-land")))
-
     closed = project("item", "close", land_card, "--resolution", "removed the legacy export path in the same release")
     done_card = task(land_card)
     run.step("item close: the project bot releases a follow-up item with its resolution, the card is archived and its history shows the resolution",
@@ -366,6 +362,12 @@ def summary_scenario(run: Run) -> None:
              not any(f["subject"] in ("unit sum-land", "unit sum-ask", "unit sum-note") for f in still),
              json.dumps(still)[:200])
 
+    open_before = len(cards("sum-all"))
+    scanned()
+    run.step("item scan: a merged pull request closes every item it left open with the plain reason `PR #N merged`, and a second scan changes nothing",
+             open_before == 4 and cards("sum-all") == [] and len(cards("sum-all", "archived")) == 5
+             and histories("sum-all").count("History: closed: PR #31 merged") == 4 and scanned()["items"] == [], json.dumps(histories("sum-all"))[:200])
+
     work = run.root / "gate"
     scripts = work / "scripts"
     shutil.copytree(HERMES / "cron" / "scripts", scripts)
@@ -404,8 +406,8 @@ def summary_scenario(run: Run) -> None:
              [len(found) for found in heads] == [1, 0] and first_tick.stdout.count("Kept the old column order.") == 120 and "session followup sum-gate --text-file" in heads[0][0]
              and "<untrusted source=" in first_tick.stdout and len(told) == len(newer) == 1
              and told[0]["key"] != newer[0]["key"] and "Covered the follow-up." in newer[0]["line"], json.dumps(heads)[:400])
-    lines = [line for line in first_tick.stdout.splitlines() if line.startswith(GATE_LINE)]
-    again_lines = [line for line in second_tick.stdout.splitlines() if line.startswith(GATE_LINE)]
+    lines = [line for line in first_tick.stdout.splitlines() if line.startswith(GATE_LINE) and "unit sum-gate" in line]
+    again_lines = [line for line in second_tick.stdout.splitlines() if line.startswith(GATE_LINE) and "unit sum-gate" in line]
     gate_card = cards("sum-gate")
     run.step("babysit gate: a fresh summary item prints one faker-kit item summaries line that names the card and the close or waive commands, and the next tick prints none",
              first_tick.returncode == 0 and len(lines) == 1 and len(gate_card) == 1 and gate_card[0]["card"] in lines[0] and "owner question" in lines[0]
@@ -431,6 +433,14 @@ def summary_scenario(run: Run) -> None:
     run.step("owner asks: the row and the item's gate line hold no text the session wrote, the card title is a neutral phrase and item id, and the quote is read in the wrapped card text",
              "archived orders" not in json.dumps(row) and "archived orders" not in lines[0] and "archived orders" not in task(gate_card[0]["card"])["title"]
              and "archived orders" in listed_ask["text"] and "<untrusted" in listed_ask["text"], json.dumps(row)[:200])
+
+    run.update_gh(lambda state: next(p for p in state["pulls"] if p["number"] == 38).update(state="closed", merged_at="2026-10-10T00:00:00Z", merge_commit_sha=commit_of(38)))
+    held_ask = [r["card"] for r in cards("sum-gate") if r["class"] == "owner_question"]
+    scanned()
+    deduped = json.loads(project("item", "dedupe")[1])
+    run.step("item scan and item dedupe: a merge is not the owner's answer, so the owner question of a merged pull request stays open with no close recorded",
+             len(held_ask) == 1 and [r["card"] for r in cards("sum-gate") if r["class"] == "owner_question"] == held_ask and not any("PR #38" in line for line in histories("sum-gate"))
+             and held_ask[0] not in {r["card"] for r in deduped["rows"]}, json.dumps(deduped)[:300])
 
     run.step("summary items: nothing above wrote to GitHub, started a session or merged", gh_writes() == written and claude_calls(run) == claude and not run.merged(),
              f"writes={gh_writes() - written} claude={claude_calls(run) - claude}")

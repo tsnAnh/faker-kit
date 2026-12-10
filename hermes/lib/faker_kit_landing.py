@@ -74,6 +74,7 @@ class Facts:
     reporting: bool
     problem: str = ""
     busy: str = ""
+    owner_merge: bool = False
 
 
 @dataclass(frozen=True)
@@ -193,6 +194,8 @@ def landing_verdict(facts: Facts) -> Landing:
         return Hold(facts.busy)
     if facts.open_items:
         return Hold(f"{facts.open_items} item(s) of the closing summary are still open on its unit card")
+    if facts.owner_merge:
+        return Hold("every item is closed and the checks are green, and the owner merges pull requests of this repository: it is ready to merge", True)
     why = simple_problem(facts)
     if why is None:
         return Land("simple: small, no sensitive path, complete file list")

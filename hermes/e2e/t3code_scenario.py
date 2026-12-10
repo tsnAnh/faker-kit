@@ -148,8 +148,9 @@ def brief_refusals(run: Run, bot: str) -> None:
         ("a brief that holds a token", run.brief("secret.md", f"/faker-mode\n\nUse {secret} to push.\n"), "token"),
         ("a brief with no OWNER DECISIONS line", run.brief("undecided.md", "/faker-mode\n\nGOAL: add a toggle.\n", decided=False), "OWNER DECISIONS"),
         ("a brief whose CHANGES line says none",
-         run.brief("research.md", "/faker-mode\n\nGOAL: research ad performance and write a report.\nCHANGES: none: research and a written report\n", changes=False), "changes no repository"),
-        ("a brief whose CHANGES line says research", run.brief("research-only.md", "/faker-mode\n\nGOAL: research ads.\nCHANGES: research ad performance\n", changes=False), "changes no repository"),
+         run.brief("research.md", "/faker-mode\n\nGOAL: research ad performance and write a report.\nCHANGES: none: research and a written report\n", changes=False), "require a repository change"),
+        ("a brief whose CHANGES line says research",
+         run.brief("research-only.md", "/faker-mode\n\nGOAL: research ads.\nCHANGES: research ad performance\n", changes=False), "require a repository change"),
         ("a brief over the length limit", run.brief("long.md", "/faker-mode\nOWNER DECISIONS: none: x\nCHANGES: repository: x\n" + "x" * 60_000), "longer than 60000"),
         ("a brief outside the bot's briefs folder", elsewhere, "briefs"),
         ("a brief that is a symlink", link, "links"),
@@ -167,8 +168,6 @@ def brief_refusals(run: Run, bot: str) -> None:
     proceeds = {}
     for name, brief, flags, needle in (
         ("a brief that does not start with /faker-mode", run.brief("loose.md", "Add a CSV export.\n"), (), "did not start with /faker-mode"),
-        ("a brief with no CHANGES line", run.brief("no-changes.md", "/faker-mode\n\nGOAL: add a toggle.\n", changes=False), (), "launched as a repository change"),
-        ("a brief with an empty CHANGES value", run.brief("empty-changes.md", "/faker-mode\n\nGOAL: add a toggle.\nCHANGES:   \n", changes=False), (), "launched as a repository change"),
         ("a model the claude CLI does not take", good, ("--model", "gpt-5"), "default model is used"),
         ("an effort the claude CLI does not take", good, ("--effort", "ultra"), "default effort is used"),
     ):
@@ -176,20 +175,22 @@ def brief_refusals(run: Run, bot: str) -> None:
         printed = json.loads(out) if code == 0 and out.strip() else {}
         proceeds[name] = code == 0 and needle in str(printed.get("notice", "")) and str(printed.get("session", "")).startswith("https://claude.ai/code/")
     first = json.loads(run.claude_log.read_text().splitlines()[started])["argv"][1]
-    run.step("t3code: a brief with no /faker-mode first line, no or an empty CHANGES line, or a model or effort value the claude CLI does not take launches with a notice that names the fix",
+    run.step("t3code: a brief with no /faker-mode first line, or a model or effort value the claude CLI does not take launches with a notice that names the fix",
              all(proceeds.values()) and claude_calls(run) == started + len(proceeds) and first.startswith("/faker-mode\n\nAdd a CSV export."), json.dumps(proceeds))
     run.kit("andon", "raise", "bad", "merge", "landed")
     code, _, err = run.kit("launch", "--brief-file", str(good))
     pulled = (code, err.strip(), len(records(run, bot)) == kept)
     run.kit("andon", "clear")
     run.step("t3code: a pulled andon cord refuses the launch and writes no prepared launch", pulled[0] == 1 and "andon" in pulled[1].lower() and pulled[2], pulled[1])
-    existing = set(records(run, bot))
-    code, out, err = run.kit("launch", "--brief-file", str(run.brief("incident-main-red.md", "/faker-mode\n\nGOAL: triage.\n", changes=False)))
-    printed = json.loads(out) if code == 0 else {}
-    run.step("t3code: a brief file named incident-<key>.md needs no CHANGES or NEEDS-MAC-TEST line, goes to Claude Code cloud, and prepares no T3 launch",
-             code == 0 and printed.get("backend") == "claude" and "incident brief" in printed.get("routing", "") and len(records(run, bot)) == kept, err or json.dumps(printed)[:200])
-    for record in set(records(run, bot)) - existing:
-        record.unlink()
+
+    before = claude_calls(run), set(records(run, bot))
+    for mockup in ("GOAL: Make an HTML mockup.\n", "GOAL: Make an HTML mockup.\nCHANGES: none: a mockup only\n"):
+        brief = run.brief("mockup-only.md", "/faker-mode\n\nNEEDS-MAC-TEST: yes preview on the Mac\n" + mockup, changes=False)
+        code, _, err = run.kit("launch", "--brief-file", str(brief), "--backend", "t3code")
+        if code != 1 or "coding sessions require a repository change" not in err:
+            break
+    run.step("t3code: a mockup-only brief with no change declaration or with CHANGES: none cannot start or prepare a session",
+             code == 1 and "coding sessions require a repository change" in err and (claude_calls(run), set(records(run, bot))) == before, err.strip())
 
 
 def launch_output(run: Run, bot: str, real: float) -> dict:
@@ -268,6 +269,14 @@ def guard_cases(run: Run, host: Host, bot: str, real: float) -> None:
     other_text = verdict({**args, "message": "/faker-mode\n\nGOAL: something no launch prepared.\n"}, label="a message no launch prepared")
     run.step("t3code guard: a message that was edited after launch, or never prepared, is refused", blocked(tampered, "no prepared launch") and blocked(other_text, "no prepared launch"),
              f"{action(tampered)}, {action(other_text)}")
+
+    old = call_args(launched("pre-policy-unit"))
+    old_rec = run.team / "launches" / bot / (hashlib.sha256(old["message"].encode()).hexdigest() + ".json")
+    old_rec.write_text(json.dumps({**json.loads(old_rec.read_text()), "version": 1}))
+    stale = verdict(old, label="an unused launch prepared before repository-only admission")
+    refreshed = call_args(launched("pre-policy-unit", text="/faker-mode\n\nGOAL: implement the repository fix.\n"))
+    run.step("t3code guard: a prior-version preparation is refused and a new preparation for the same unit passes",
+             blocked(stale, "run faker-kit launch --brief-file") and not old_rec.exists() and verdict(refreshed, label="a re-prepared launch") is None, action(stale))
 
     second = launched("pdf-export")
     base = call_args(second)

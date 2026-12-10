@@ -18,6 +18,8 @@ from faker_kit_machine import route_url, session_report_key, session_route_name,
 KIT_OWNED = True
 
 NONCE_FIELD = "Launch-nonce"
+OPS_FIELD = "Ops"
+MOCKUP_KIND = "mockup"
 STATE_FIELD = "Session-state"
 NOTE_FIELD = "Session-note"
 FOLDER = "reports"

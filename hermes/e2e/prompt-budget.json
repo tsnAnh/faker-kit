@@ -1,8 +1,9 @@
 {
-  "fixed_footers_chars": 1970,
+  "fixed_footers_chars": 2210,
   "sample_repo": "acme/shop",
   "components": {
     "andon": 430,
+    "scope": 240,
     "closing summary": 880,
     "CI": 445,
     "faker-mode rule": 105,
@@ -13,9 +14,9 @@
     "babysit_wake_bytes": 27500
   },
   "chief_skill": {
-    "core_bytes": 21010,
-    "loop_wake_bytes": 22360,
-    "digest_wake_bytes": 21930
+    "core_bytes": 21030,
+    "loop_wake_bytes": 22380,
+    "digest_wake_bytes": 21950
   },
   "operating_bytes": 12370
 }

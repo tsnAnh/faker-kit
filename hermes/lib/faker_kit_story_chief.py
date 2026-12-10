@@ -6,7 +6,23 @@ from pathlib import Path
 
 import faker_kit_ci_log as ci_log
 from faker_kit_gh import Refused
-from faker_kit_story import DONE, MAIN_KEY_PREFIX, MAIN_RED, OWNER_DECIDES, RED, STUCK, TWO_WRITERS, WRITERS_KEY_PREFIX, Seen, decide, seen_of
+from faker_kit_story import (
+    CONFLICT,
+    CONFLICT_KEY_PREFIX,
+    DONE,
+    ITEM_STALLED,
+    MAIN_KEY_PREFIX,
+    MAIN_RED,
+    OWNER_DECIDES,
+    RED,
+    STALLED_KEY_PREFIX,
+    STUCK,
+    TWO_WRITERS,
+    WRITERS_KEY_PREFIX,
+    Seen,
+    decide,
+    seen_of,
+)
 
 KIT_OWNED = True
 
@@ -56,6 +72,22 @@ def snapshot_writers(home: Path, bot: str, project: str, now: float) -> list[dic
             and row["project"] == project and row["key"].startswith(f"{WRITERS_KEY_PREFIX}{project}|")]
 
 
+def snapshot_stalled(home: Path, bot: str, project: str, now: float) -> list[dict]:
+    snapshot = fresh_snapshot(home, bot, now)
+    rows = snapshot.get("stalled") if snapshot is not None else None
+    fields = ("key", "project", "unit", "card", "route", "url", "line")
+    return [row for row in (rows[:MAX_ROWS_PER_BOT] if isinstance(rows, list) else []) if isinstance(row, dict) and all(isinstance(row.get(name), str) for name in fields)
+            and row["project"] == project and row["key"].startswith(f"{STALLED_KEY_PREFIX}{project}|")]
+
+
+def snapshot_conflicts(home: Path, bot: str, project: str, now: float) -> list[dict]:
+    snapshot = fresh_snapshot(home, bot, now)
+    rows = snapshot.get("conflicts") if snapshot is not None else None
+    fields = ("key", "project", "unit", "branch", "url", "line")
+    return [row for row in (rows[:MAX_ROWS_PER_BOT] if isinstance(rows, list) else []) if isinstance(row, dict) and all(isinstance(row.get(name), str) for name in fields)
+            and isinstance(row.get("pr"), int) and not isinstance(row.get("pr"), bool) and row["project"] == project and row["key"].startswith(f"{CONFLICT_KEY_PREFIX}{project}|")]
+
+
 def log_excerpt(seen: Seen, read: LogReader) -> str | None:
     for job in seen.jobs:
         try:
@@ -86,6 +118,16 @@ def writers_story(home: Path, bots: list[tuple[str, str]], told: set[str], now: 
             for bot, project in bots for row in snapshot_writers(home, bot, project, now) if row["key"] not in told]
 
 
+def stalled_story(home: Path, bots: list[tuple[str, str]], told: set[str], now: float) -> list[dict]:
+    return [{**{name: row[name] for name in ("project", "unit", "card", "route", "url", "line")}, "events": [ITEM_STALLED], "keys": [row["key"]]}
+            for bot, project in bots for row in snapshot_stalled(home, bot, project, now) if row["key"] not in told]
+
+
+def conflict_story(home: Path, bots: list[tuple[str, str]], told: set[str], now: float) -> list[dict]:
+    return [{**{name: row[name] for name in ("project", "pr", "unit", "branch", "url", "line")}, "events": [CONFLICT], "keys": [row["key"]]}
+            for bot, project in bots for row in snapshot_conflicts(home, bot, project, now) if row["key"] not in told]
+
+
 def owner_story(home: Path, bots: list[tuple[str, str]], told: set[str], now: float, read: LogReader) -> dict:
     rows, scopes = [], []
     for bot, project in bots:
@@ -99,7 +141,7 @@ def owner_story(home: Path, bots: list[tuple[str, str]], told: set[str], now: fl
                          "log": log_excerpt(seen, read) if RED in story.events or STUCK in story.events else None, "keys": list(story.keys),
                          **({"title": seen.title, "ci_state": seen.ci_note, "asks": list(seen.asks)} if DONE in story.events else {})})
     default_rows, forget = main_story(home, bots, told, now)
-    return {"story": [*rows, *default_rows, *writers_story(home, bots, told, now)], "scopes": scopes, "forget": forget}
+    return {"story": [*rows, *default_rows, *writers_story(home, bots, told, now), *stalled_story(home, bots, told, now), *conflict_story(home, bots, told, now)], "scopes": scopes, "forget": forget}
 
 
 def parse_told(raw: bytes) -> set[str]:

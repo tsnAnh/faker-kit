@@ -40,6 +40,17 @@ max_in_flight_t3code: 4
 # platform_checks:
 #   OWNER/REPO: [{paths: ["apps/ios/**"], context: "ios-test"}]
 
+# Repositories (OWNER/REPO) whose pull requests only the owner merges: once every item of a unit is closed and
+# its checks are green, `faker-kit loop land` holds such a pull request as ready to merge for the owner and never merges it.
+# owner_merge_repos:
+#   - OWNER/REPO
+
+# ssh keys bots may use but never read, each with the one login and host it may reach: a bot may run
+# `ssh -i <key> <user>@<host> <command>`, scp, or rsync -e 'ssh -i <key>' to that login and host; reading,
+# copying, or printing the key stays blocked, as does any other key or host. `faker-kit install --config` writes
+# this from the machine file's guard section. Example: {key: ~/.ssh/deploy_key, host: 203.0.113.10, user: root}
+ssh_allow: []
+
 # GitHub logins that count as the owner: the account the coding agent posts as (for Claude Code
 # on the web, usually the owner).
 trusted_authors:

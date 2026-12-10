@@ -140,15 +140,34 @@ def ready_lines(answers: gate.Answers) -> dict[str, str]:
     return found
 
 
-def conflict_lines(answers: gate.Answers) -> tuple[dict[str, str], set[str] | None]:
+SUFFIXED_CONFLICTS = ("steer-t3", "replace")
+CONFLICT_SUFFIX = ":conflict"
+
+
+def conflict_lines(answers: gate.Answers) -> tuple[dict[str, str], set[str] | None, set[str]]:
     report = gate.report_of(answers.of(*CONFLICTS))
     rows = report.get("conflicts") if isinstance(report, dict) else None
     open_keys = report.get("open") if isinstance(report, dict) else None
     if not isinstance(rows, list) or not isinstance(open_keys, list):
-        return {"could-not-run": "faker-kit session conflicts could not run this tick; run faker-kit session conflicts"}, None
-    found = {f"{row['pr']}:{row['head']}" + (":steer-t3" if row["action"] == "steer-t3" else ""): f"faker-kit session conflicts: {row['line']}" for row in rows
-             if isinstance(row, dict) and row.get("action") in ("tell-owner", "steer-t3") and isinstance(row.get("line"), str) and isinstance(row.get("pr"), int) and isinstance(row.get("head"), str)}
-    return found, {key for key in open_keys if isinstance(key, str)}
+        return {"could-not-run": "faker-kit session conflicts could not run this tick; run faker-kit session conflicts"}, None, set()
+    found: dict[str, str] = {}
+    unsettled: set[str] = set()
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("pr"), int) or not isinstance(row.get("head"), str):
+            continue
+        if row.get("decision") == "repoll":
+            unsettled.add(f"{row['pr']}:{row['head']}")
+        action = row.get("action")
+        if action in ("tell-owner", *SUFFIXED_CONFLICTS) and isinstance(row.get("line"), str):
+            found[f"{row['pr']}:{row['head']}" + (f":{action}" if action in SUFFIXED_CONFLICTS else "")] = f"faker-kit session conflicts: {row['line']}"
+        seen = row.get("conflict")
+        if isinstance(seen, dict) and isinstance(seen.get("base"), str) and isinstance(seen.get("line"), str):
+            found[f"{row['pr']}:{row['head']}:{seen['base'][:12]}{CONFLICT_SUFFIX}"] = f"faker-kit session conflicts: {seen['line']}"
+    return found, {key for key in open_keys if isinstance(key, str)}, unsettled
+
+
+def open_pull_of(key: str) -> str:
+    return ":".join(key.split(":")[:2])
 
 
 def ci_key(row: dict, day: str) -> str:
@@ -265,10 +284,11 @@ def main() -> None:
     fresh_ready = [line for key, line in flipped.items() if key not in told_ready]
     if told_ready != set(flipped):
         write_told(set(flipped), "ready")
-    flagged, still_open = conflict_lines(answers)
+    flagged, still_open, unsettled = conflict_lines(answers)
     told_conflicts = read_told("conflicts")
     conflicts = [line for key, line in flagged.items() if key not in told_conflicts]
-    kept = {key for key in told_conflicts if still_open is None or key.removesuffix(":steer-t3") in still_open} | set(flagged)
+    kept = {key for key in told_conflicts if still_open is None or (open_pull_of(key) in still_open and (not key.endswith(CONFLICT_SUFFIX) or key in flagged or open_pull_of(key) in unsettled))}
+    kept |= set(flagged)
     if kept != told_conflicts:
         write_told(kept, "conflicts")
     red, ci_open = ci_lines(answers)
@@ -296,12 +316,13 @@ def main() -> None:
     lines = gate.untold_notices(JOB, gate.labeled_lines(gate.collapse(gate.status_lines(answers.required(*STATUS)))), time.time())
     news = f"faker-kit issues lists {len(issues)} issue(s) to handle" if issues else None
     chief.wake_chief(answers.of(*NEWS), owner_merges(landing))
+    posts, posted = chief.thread_posts(answers.of(*NEWS), read_told("thread"))
     told_cards = read_told("cards")
     cards, findings, kept_cards = card_check(answers, told_cards)
     if kept_cards != told_cards:
         write_told(kept_cards, "cards")
     ready = f"faker-kit pickup: {len(fresh_picks)} ready unit card(s) to pick up" if fresh_picks else None
-    news = (news or (min(held) if held else None) or cards
+    news = (news or (min(held) if held else None) or cards or ("the owner's chat thread has news to post" if posts else None)
             or (fresh_requests[0] if fresh_requests else None) or (refusals[0] if refusals else None) or (fresh_ready[0] if fresh_ready else None)
             or (conflicts[0] if conflicts else None) or (ci[0] if ci else None) or (land[0] if land else None) or (fresh_items[0] if fresh_items else None)
             or (fresh_summaries[0] if fresh_summaries else None) or ready)
@@ -313,12 +334,15 @@ def main() -> None:
         write_told(kept_pending, "pending")
     if held:
         write_told(set(), "held")
+    if posts and wake is not None:
+        write_told(posted, "thread")
     if wake is None:
         gate.quiet()
         return
     body = [
         *wake.lines,
         *([cards] if cards else []),
+        *posts,
         *sorted(held),
         *(line for line in [*fresh_requests, *refusals] if line not in held),
         *notices,

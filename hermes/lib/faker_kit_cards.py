@@ -34,8 +34,9 @@ from faker_kit_loop import (
 from faker_kit_merge import unit_of
 from faker_kit_packet import packet_of, with_packet
 from faker_kit_refs import belongs_elsewhere, clean_phrase, ensure_prefix, find_ref, foreign, known_ref, next_ref, numbered, owner_of, with_ref
-from faker_kit_reports import reserved_refusal
+from faker_kit_reports import OPS_FIELD, reserved_refusal
 from faker_kit_session_card import steered
+from faker_kit_story import check_origin
 from faker_kit_text import WAITING_FOR_ACCEPTANCE, WAITING_NOTE, one_line, pull_numbers, refresh, summary_of, work_sentence
 from faker_kit_units import brief_source, read_units, unit_index
 
@@ -251,7 +252,8 @@ def part_entry(card: Card) -> dict:
         stages[stage] = ref
     packet = packet_of(header)
     return {"id": ident, "project": fields["Project"], "bot": fields["Bot"], "part": summary_of(header, card.title), "decisions": fields.get("Decisions", ""),
-            **({"packet": packet} if packet else {}), "outcome": outcome, "stages": stages, "state": state, "prs": prs, "waits_on": fields.get("Waits-on"),
+            **({"packet": packet} if packet else {}), **({"origin": fields["Origin"]} if fields.get("Origin") else {}), "outcome": outcome, "stages": stages, "state": state, "prs": prs,
+            "waits_on": fields.get("Waits-on"),
             "added": number(fields.get("Added"), card, "Added"), "updated": number(fields.get("Updated"), card, "Updated"), "reported": fields.get("Reported")}
 
 
@@ -259,7 +261,7 @@ def entry_header(entry: dict, base: Header | None = None, history: tuple[tuple[s
     changes: dict[str, str | None] = {
         "Key": part_key(entry["id"]), "Kind": "part", "Project": entry["project"], "Bot": entry["bot"], "Outcome": entry["outcome"], "State": entry["state"],
         "Waits-on": entry.get("waits_on"), "PRs": ",".join(str(p) for p in entry["prs"]) or None, "Reported": entry.get("reported"),
-        "Added": str(float(entry["added"])), "Updated": str(float(entry["updated"])), "Decisions": entry.get("decisions") or None}
+        "Added": str(float(entry["added"])), "Updated": str(float(entry["updated"])), "Decisions": entry.get("decisions") or None, "Origin": entry.get("origin") or None}
     stages = tuple(("Stage", f"{stage}={ref}") for stage, ref in sorted((entry.get("stages") or {}).items()))
     if base is None:
         return Header({k: v for k, v in changes.items() if v is not None}, (*stages, *history))
@@ -305,8 +307,12 @@ class CardLoop:
         return sorted((part_entry(c) for c in part_cards(self.kanban)), key=lambda e: e["id"])
 
     def add(self, project: str, owner_bot: str, repo: str, text: str, decisions: str, now: float, outcome: str = DEFAULT_OUTCOME, title: str | None = None,
-            packet: dict | None = None) -> dict:
+            packet: dict | None = None, origin: str | None = None) -> dict:
         part, owner_decisions = check_new(text, decisions, outcome, packet)
+        try:
+            origin = check_origin(origin) if origin is not None else None
+        except ValueError as err:
+            raise LoopError(str(err)) from None
         with self.locked():
             self.kanban.require_external()
             held_part(self.entries(), project, part)
@@ -315,7 +321,7 @@ class CardLoop:
             card_title = with_ref(ref, clean_phrase(title, ref))
             next_id = max(max((e["id"] for e in self.entries()), default=0), ledger_max(self.home, self.bot)) + 1
             for _ in range(5):
-                entry = new_entry(next_id, project, owner_bot, part, owner_decisions, outcome, now, packet)
+                entry = {**new_entry(next_id, project, owner_bot, part, owner_decisions, outcome, now, packet), **({"origin": origin} if origin else {})}
                 base = entry_header(entry).with_fields({"Ref": ref})
                 header = refresh(with_packet(base, packet) if packet else base, part, repo)
                 made = self.kanban.create(NewCard(part_key(next_id), card_title, header, self.bot, self.bot, outcome_contract(outcome, repo), completion_contract(repo)))
@@ -362,7 +368,8 @@ class CardLoop:
         row = part_row(changed)
         return {**row, "evidence_note": DEFERRED_EVIDENCE} if deferred else row
 
-    def update_unit(self, role: str, project: str | None, target: int | str, evidence: list[str], now: float, head: Callable[[str, list[int]], str | None] | None = None) -> dict:
+    def update_unit(self, role: str, project: str | None, target: int | str, evidence: list[str], now: float, head: Callable[[str, list[int]], str | None] | None = None,
+                    quiet_deferral: bool = False) -> dict:
         if not evidence:
             raise LoopError("a unit card takes only evidence: faker-kit loop set <unit ref | card id> --evidence STAGE=REF")
         parse_card_evidence(evidence)
@@ -380,7 +387,7 @@ class CardLoop:
                 raise LoopError(f"card {card.id} is done by a merged pull request, not by stage evidence; nothing was changed")
             prs = [int(p) for p in fields.get("PRs", "").split(",") if p.isdigit()]
             payloads = parse_card_evidence(evidence, head(fields["Project"], prs) if head else None)
-            deferred = not self.record(card, payloads)
+            deferred = False if quiet_deferral else not self.record(card, payloads)
             held = {**dict(line.partition("=")[::2] for line in header.lines("Stage")), **{s: stage_ref(p) for s, p in payloads.items()}}
             repeated = (*(row for row in header.repeated if row[0] != "Stage"), *(("Stage", f"{s}={ref}") for s, ref in sorted(held.items())))
             fresh = refresh(header.with_fields({"Updated": str(float(now))}, repeated), card.title, self.repos.get(fields["Project"]))
@@ -424,9 +431,9 @@ class CardLoop:
         return out
 
 
-def unit_header(project: str, bot: str, unit_id: str, outcome: str, part: int | None, prs: list[int], now: float) -> Header:
+def unit_header(project: str, bot: str, unit_id: str, outcome: str, part: int | None, prs: list[int], now: float, origin: str = "") -> Header:
     fields = {"Key": unit_key(project, unit_id), "Kind": "unit", "Project": project, "Bot": bot, "Outcome": outcome, "State": "in-progress",
-              "PRs": ",".join(str(p) for p in prs) or None, "Part": str(part) if part is not None else None, "Added": str(float(now)), "Updated": str(float(now))}
+              "PRs": ",".join(str(p) for p in prs) or None, "Part": str(part) if part is not None else None, "Origin": origin or None, "Added": str(float(now)), "Updated": str(float(now))}
     return Header({k: v for k, v in fields.items() if v is not None})
 
 
@@ -441,7 +448,8 @@ def replaced_part(kanban: Kanban, project: str, unit_id: str) -> int | None:
     return next((int(units[name]) for name in predecessors(unit_id, units) if units[name].isdigit()), None)
 
 
-def create_unit(kanban: Kanban, bot: str, project: str, repo: str, unit_id: str, part: int | None, prs: list[int], now: float, home: Path, title: str | None = None) -> dict:
+def create_unit(kanban: Kanban, bot: str, project: str, repo: str, unit_id: str, part: int | None, prs: list[int], now: float, home: Path, title: str | None = None,
+                origin: str | None = None) -> dict:
     if not UNIT_ID.match(unit_id):
         raise LoopError("a unit id is lowercase letters, digits, and hyphens, at most 64 characters")
     reserved = reserved_refusal(unit_id)
@@ -449,9 +457,13 @@ def create_unit(kanban: Kanban, bot: str, project: str, repo: str, unit_id: str,
         raise LoopError(reserved)
     if any(not 0 < pr < 10**9 for pr in prs):
         raise LoopError("a pull request number must be a positive integer")
+    try:
+        origin = check_origin(origin) if origin is not None else None
+    except ValueError as err:
+        raise LoopError(str(err)) from None
     kanban.require_external()
     with numbered(home, bot):
-        outcome, parent = DEFAULT_OUTCOME, None
+        outcome, parent, inherited = DEFAULT_OUTCOME, None, None
         key = unit_key(project, unit_id)
         existing = kanban.find_card(key)
         part = part if part is not None or existing is not None else replaced_part(kanban, project, unit_id)
@@ -460,6 +472,9 @@ def create_unit(kanban: Kanban, bot: str, project: str, repo: str, unit_id: str,
             if parent is None or parent.header is None or parent.header.fields.get("Project") != project:
                 raise LoopError(f"no part {part} for {project}; ask the chief which part this unit serves")
             outcome = part_entry(parent)["outcome"]
+            inherited = parent.header.fields.get("Origin")
+        chosen = origin or inherited
+        held_origin: str | None = None
         registered = False
         recorded = sorted(set(prs))
         if existing is not None:
@@ -472,6 +487,11 @@ def create_unit(kanban: Kanban, bot: str, project: str, repo: str, unit_id: str,
                 changes = {"PRs": ",".join(str(p) for p in bound) or None, "Updated": str(float(now))}
             if part is not None and not have.fields.get("Part"):
                 changes = {**changes, "Part": str(part), "Updated": str(float(now))}
+            held_origin = have.fields.get("Origin")
+            if origin and held_origin and origin != held_origin:
+                raise LoopError(f"unit {unit_id} already records the origin {held_origin}, so the origin {origin} was not applied and nothing was changed")
+            if chosen and not held_origin:
+                changes = {**changes, "Origin": chosen, "Updated": str(float(now))}
             summary = None if have.text else unit_source(home, bot, project, unit_id)[0]
             kanban.edit_body_if_changed(existing.id, refresh(have.with_fields(changes), existing.title, repo, summary), have)
             card = existing
@@ -480,7 +500,7 @@ def create_unit(kanban: Kanban, bot: str, project: str, repo: str, unit_id: str,
             ref = next_ref(kanban.cards(True), project, home)
             phrase = clean_phrase(title, ref, unit_id)
             summary, decisions = unit_source(home, bot, project, unit_id)
-            header = unit_header(project, bot, unit_id, outcome, part, sorted(set(prs)), now).with_fields({"Ref": ref})
+            header = unit_header(project, bot, unit_id, outcome, part, sorted(set(prs)), now, chosen or "").with_fields({"Ref": ref})
             header = header.with_fields({"Decisions": decisions}) if decisions else header
             goal = summary if summary != unit_id else phrase
             card = kanban.create(NewCard(key, with_ref(ref, phrase), refresh(header, phrase, repo, goal), bot, bot, outcome_contract(outcome, repo), completion_contract(repo)))
@@ -488,7 +508,8 @@ def create_unit(kanban: Kanban, bot: str, project: str, repo: str, unit_id: str,
         if parent is not None and card.id not in kanban.parents(parent.id):
             kanban.link(card.id, parent.id)
             linked = True
-    made = {"unit": unit_id, "card": card.id, "key": key, "ref": card.ref, "title": card.title, "part": part, "outcome": outcome, "created": existing is None, "linked": linked, "prs": recorded}
+    made = {"unit": unit_id, "card": card.id, "key": key, "ref": card.ref, "title": card.title, "part": part, "outcome": outcome, "created": existing is None, "linked": linked, "prs": recorded,
+            "origin": held_origin or chosen}
     if not linked:
         made["linked_note"] = ("linked says only whether this call linked the unit card under a part card, and " +
                                ("no --part was given" if part is None else f"it was already linked to part {part}") + "; the pull requests in prs are recorded on the card either way")
@@ -772,6 +793,34 @@ def close_card(kanban: Kanban, home: Path, role: str, bot: str, project: str | N
         let_go(kanban, card, f"faker-kit: closed {kind}")
         kanban.archive(card.id)
         return {**out, "closed": True, "archived": True}
+
+
+def verified_report(items: list[str] | None) -> str:
+    given = items or []
+    if len(given) != 1 or not given[0].strip():
+        raise LoopError("loop close --as verified reads the report from stdin: printf '%s' \"<what changed, what was verified and how>\" | faker-kit loop close <unit> --as verified --evidence -; "
+                        "it was empty, so nothing was changed")
+    return given[0].strip()
+
+
+def verified_unit(kanban: Kanban, home: Path, role: str, project: str | None, target: int | str) -> Card:
+    card = close_target(kanban, home, role, project, target)
+    fields = card.header.fields if card.header else {}
+    if card.header is None or fields.get("Kind") != "unit" or (role != "chief" and fields.get("Project") != project):
+        raise LoopError(f"card {card.id} is not a unit card of {project or 'a project'}; nothing was changed")
+    if card.archived or card.status == "done" or fields.get("State") in CLOSED:
+        raise LoopError(f"card {card.id} is already closed; nothing was changed")
+    if fields.get("Outcome", DEFAULT_OUTCOME) != "verified":
+        raise LoopError(f"card {card.id} is done by {fields.get('Outcome', DEFAULT_OUTCOME)}, not by a verified report: "
+                        "only an ops or mockup unit of a part handed off with --outcome verified closes this way; nothing was changed")
+    if not fields.get(OPS_FIELD):
+        raise LoopError(f"card {card.id} was not launched from an owner-approved CHANGES: none brief, so it is not an ops unit and only a merged pull request completes it; nothing was changed")
+    if fields.get("Thread-state") != "completed" and not fields.get("Finished"):
+        raise LoopError(f"the session of card {card.id} has not finished: record the completed thread with faker-kit loop thread <unit> --state completed (or wait until the kit records it finished), "
+                        "then close it with the report; nothing was changed")
+    if fields.get("PRs") or card.header.lines("PR"):
+        raise LoopError(f"card {card.id} records a pull request, so it is not an ops unit; loop reconcile settles it; nothing was changed")
+    return card
 
 
 def retitle_card(kanban: Kanban, home: Path, role: str, bot: str, project: str | None, target: int | str, text: str | None) -> dict:

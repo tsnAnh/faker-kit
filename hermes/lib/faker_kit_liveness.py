@@ -4,7 +4,7 @@ import calendar
 import time
 from dataclasses import dataclass
 
-from faker_kit_reports import BLOCKED, IDLE, IDLE_SECONDS, NEVER_STARTED_SECONDS, NONCE_FIELD, STATE_FIELD
+from faker_kit_reports import BLOCKED, IDLE, IDLE_SECONDS, NEVER_STARTED_SECONDS, NONCE_FIELD, OPS_FIELD, STATE_FIELD
 
 KIT_OWNED = True
 
@@ -75,11 +75,12 @@ def flag_of(fields: dict[str, str], steer_at: float | None, now: float, open_pr:
     launched = launched_at(fields)
     if launched is None:
         return None
+    ops = bool(fields.get(OPS_FIELD)) and not fields.get("PRs")
     pushed = number(fields, "Pushed")
     if steer_at is not None and steer_at < launched:
         steer_at = None
     if fields.get("Finished"):
-        return Flag(FINISHED_NO_OUTPUT, now - launched, pushed, False) if fields.get("Output", "").startswith(FACTS + NO_OUTPUT) else None
+        return Flag(FINISHED_NO_OUTPUT, now - launched, pushed, False) if fields.get("Output", "").startswith(FACTS + NO_OUTPUT) and not ops else None
     if open_pr and pushed is None:
         return None
     reported = reported_state(fields)
@@ -90,7 +91,7 @@ def flag_of(fields: dict[str, str], steer_at: float | None, now: float, open_pr:
     if no_output and reported is not None and reported[0] == IDLE and steer_at is not None and now - max(reported[1], steer_at) >= IDLE_SECONDS:
         return Flag(REPLACE, now - max(reported[1], steer_at), pushed, now - launched >= STUCK_LONG_SECONDS)
     if no_output and reported is not None and reported[0] == IDLE and fields.get("Backend") == "t3code" and now - reported[1] >= IDLE_SECONDS:
-        return Flag(NO_PUSH, now - launched, pushed, now - launched >= STUCK_LONG_SECONDS)
+        return Flag(SILENT if ops else NO_PUSH, now - reported[1] if ops else now - launched, pushed, now - launched >= STUCK_LONG_SECONDS)
     if no_output:
         if fields.get("Branch") in (UNATTRIBUTED, UNREADABLE):
             return None
@@ -99,7 +100,7 @@ def flag_of(fields: dict[str, str], steer_at: float | None, now: float, open_pr:
         elif (now - max(seen) < SILENCE_SECONDS and reported is not None) or now - launched < TIMEBOX_SECONDS:
             return None
         else:
-            cls, age = NO_PUSH, now - launched
+            cls, age = (SILENT, now - max(seen)) if ops else (NO_PUSH, now - launched)
     elif now - max(seen) >= SILENCE_SECONDS and fields.get("Checks") != "pending":
         cls, age = SILENT, now - max(seen)
     else:
@@ -109,7 +110,11 @@ def flag_of(fields: dict[str, str], steer_at: float | None, now: float, open_pr:
     return Flag(cls, age, pushed, now - max(pushed or launched, launched) >= STUCK_LONG_SECONDS)
 
 
-def fix_text(flag: Flag, unit: str, session: str, steered: bool, has_pr: bool = False, t3code: bool = False) -> str:
+def fix_text(flag: Flag, unit: str, session: str, steered: bool, has_pr: bool = False, t3code: bool = False, ops: bool = False) -> str:
+    if ops and flag.cls == SILENT:
+        return (f"an ops or mockup unit has no pull request to wait for: read its session ({session}); when it finished, record faker-kit loop thread {unit} --state completed, then close it with "
+                f"printf '%s' \"<its report, or a mockup's final message>\" | faker-kit loop close {unit} --as verified --evidence -; "
+                f"when it is stuck or gone, faker-kit loop close {unit} --as abandoned --reason \"<why>\"")
     if flag.cls == FINISHED_NO_OUTPUT:
         return (f"session unresponsive and nothing readable on GitHub; replace with a fresh brief: write a new brief, run faker-kit loop close {unit} --as superseded --reason TEXT, "
                 "then launch it as a new unit; never a second session while the first can still push")
