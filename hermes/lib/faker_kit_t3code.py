@@ -8,13 +8,14 @@ from pathlib import Path
 
 from faker_kit_attachments import Attachment
 from faker_kit_gh import Refused
-from faker_kit_guard.t3code import LAUNCH_TOOL, LAUNCH_TTL_SECONDS, RECORD_KEEP_SECONDS, RECORD_VERSION, launches_dir, locked, message_digest, read_record, record_path, write_private
+from faker_kit_guard.t3code import LAUNCH_TOOL, LAUNCH_TTL_SECONDS, RECORD_KEEP_SECONDS, RECORD_VERSION, launches_dir, listing_digest, locked, message_digest, read_record, record_path, write_private
 from faker_kit_launch import DISPATCH_FILE, Dispatch, LaunchResult
 
 SECTION = ".agents/dispatch.json t3code"
 SETTINGS = ("project", "base_ref", "provider", "model")
 IGNORED_SETTINGS = ("max_in_flight",)
 PROJECT_ID = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._:-]{0,199}\Z")
+PROJECT_UUID = re.compile(r"\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
 PROJECT_PATH = re.compile(r"\A/[^\x00-\x1f\x7f]{1,4095}\Z")
 REF = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._/-]{0,199}\Z")
 SLUG = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}\Z")
@@ -91,6 +92,109 @@ def parse_settings(section: object, default_branch: str) -> T3Settings:
     return T3Settings(project, base, provider, model)
 
 
+def mapped_project(project: str) -> str:
+    found = project.lower()
+    if not PROJECT_UUID.match(found):
+        raise Refused("a T3 project id is the UUID that t3_project_list shows for the project; run it, take the id of the project for this repository, and map that")
+    return found
+
+
+URL_KEY = re.compile(r"(?i)repo|remote|origin|url")
+REPO_OF_URL = re.compile(r"(?:\A|[:/@])([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?\Z")
+LIST_KEYS = ("projects", "items", "result", "data")
+
+
+def piped_json(raw: bytes) -> object:
+    text = raw[:READ_BACK_BYTES].decode("utf-8", "replace")
+    starts = [index for index in (text.find("["), text.find("{")) if index >= 0]
+    for candidate in (text, text[min(starts):] if starts else ""):
+        try:
+            return json.JSONDecoder().raw_decode(candidate.lstrip())[0]
+        except ValueError:
+            continue
+    raise Refused("the input is not the JSON that t3_project_list returned: pipe that result to faker-kit t3 map")
+
+
+IDENTITY_KEY = "repositoryidentity"
+REPO_REFERENCE = re.compile(
+    r"(?:[a-z][a-z0-9+.-]*://(?:[^/@\s]+@)?[^/\s]+/|[^/@\s]+@[^:/\s]+:|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/)?([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?", re.I)
+UNWRAP_DEPTH = 3
+
+
+def unwrap_projects(data: object, depth: int = 0) -> list[dict[str, object]]:
+    if isinstance(data, str) and depth < UNWRAP_DEPTH:
+        try:
+            return unwrap_projects(json.loads(data), depth + 1)
+        except ValueError:
+            return []
+    if isinstance(data, list):
+        return [entry for entry in data if isinstance(entry, dict)]
+    if isinstance(data, dict):
+        for key in LIST_KEYS:
+            found = unwrap_projects(data[key], depth + 1) if isinstance(data.get(key), (list, str)) else []
+            if found:
+                return found
+        return [data] if "id" in data or "projectId" in data else []
+    return []
+
+
+def listed_projects(data: object) -> list[dict[str, object]]:
+    return unwrap_projects(data)
+
+
+def identity_repositories(identity: object, depth: int = 0) -> set[str]:
+    found: set[str] = set()
+    if depth > 4:
+        return found
+    if isinstance(identity, str):
+        match = REPO_REFERENCE.fullmatch(identity.strip())
+        if match:
+            found.add(f"{match.group(1)}/{match.group(2)}".lower())
+    elif isinstance(identity, dict):
+        owner, name = identity.get("owner"), identity.get("name") or identity.get("repo")
+        if isinstance(owner, str) and isinstance(name, str) and owner and name:
+            found |= identity_repositories(f"{owner}/{name}", depth + 1)
+        for value in identity.values():
+            found |= identity_repositories(value, depth + 1)
+    elif isinstance(identity, list):
+        for value in identity:
+            found |= identity_repositories(value, depth + 1)
+    return found
+
+
+def listed_repositories(entry: object, depth: int = 0) -> set[str]:
+    urls: set[str] = set()
+    if depth > 3 or not isinstance(entry, dict):
+        return urls
+    for key, value in entry.items():
+        if str(key).lower() == IDENTITY_KEY:
+            urls |= identity_repositories(value)
+        elif isinstance(value, dict):
+            urls |= listed_repositories(value, depth + 1)
+        elif isinstance(value, str) and URL_KEY.search(str(key)):
+            found_repo = REPO_OF_URL.search(value.strip())
+            if found_repo:
+                urls.add(found_repo.group(1).lower())
+    return urls
+
+
+def check_listed_project(raw: bytes, repo: str, project: str, seen: Callable[[str], bool] | None = None) -> None:
+    data = piped_json(raw)
+    if seen is not None and not seen(listing_digest(data)):
+        raise Refused("that list is not a t3_project_list result your guard saw in the last hour: call t3_project_list again and pipe its result unchanged to faker-kit t3 map")
+    projects = listed_projects(data)
+    if not projects:
+        raise Refused("the list holds no T3 projects: pipe the t3_project_list result unchanged to faker-kit t3 map.")
+    entry = next((item for item in projects if str(item.get("id") or item.get("projectId") or "").lower() == project), None)
+    if entry is None:
+        raise Refused(f"T3 project {project} is not in the t3_project_list result you passed: take the id from that list")
+    urls = listed_repositories(entry)
+    if not urls:
+        raise Refused(f"t3_project_list shows no repository URL for T3 project {project}, so the kit cannot tell it is {repo}'s: the owner maps it from their own shell")
+    if repo.lower() not in urls:
+        raise Refused(f"T3 project {project} is for {', '.join(sorted(urls))[:80]}, not {repo}: map the project whose repository is {repo}.")
+
+
 def held_t3code(section: object, repo: str, machine_projects: Mapping[str, str]) -> tuple[object, str | None]:
     held = {**SEEDED_PROJECTS, **machine_projects}.get(repo.lower())
     if held is not None:
@@ -98,7 +202,8 @@ def held_t3code(section: object, repo: str, machine_projects: Mapping[str, str])
     if isinstance(section, dict) and "project" in section:
         return section, (f"no kit-held T3 project for {repo}, so launch reads the t3code object of {DISPATCH_FILE}; "
                          "add the repository under t3code_projects in machine.yaml to stop reading the file")
-    raise Refused(f"no T3 project for {repo}: add it under t3code_projects in machine.yaml")
+    raise Refused(f"no T3 project for {repo}: call t3_project_list and take the project whose repository URL is {repo}, "
+                  f"pipe that result to faker-kit t3 map {repo} <project-id> --list-stdin, then run this launch again")
 
 
 def check_t3code_backend(dispatch: Dispatch, brief_name: str) -> None:

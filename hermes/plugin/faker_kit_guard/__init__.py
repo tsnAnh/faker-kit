@@ -14,7 +14,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from . import t3code
+from . import cards, t3code
 from .policy import (
     RELAY_STAMP,
     Policy,
@@ -73,7 +73,7 @@ CHIEF_WORK_CONTEXT = {
 }
 WAKE_PLATFORMS = frozenset({"cron", "webhook", "subagent"})
 OWNER_SURFACES = frozenset({"desktop", "tui", "cli"})
-OWNER_MESSAGE_DIR = "owner-messages"
+OWNER_MESSAGE_DIR = cards.OWNER_MESSAGE_DIR
 OWNER_MESSAGE_KEY = "owner-message-key"
 OWNER_WORDS_CHARS = 300
 ROLE_SKILL = {"project": "dispatch", "chief": "chief", "bootstrap": "bootstrap"}
@@ -169,6 +169,11 @@ class Guard:
                 self._bounded(lambda: t3code.note_thread(self._load().home, self._profile(), args or {}, result))
             except Exception:
                 logger.exception("faker-kit guard could not keep the thread of a launched unit; the bot records it with faker-kit loop thread")
+        if tool_name == t3code.LIST_TOOL:
+            try:
+                self._bounded(lambda: t3code.note_project_list(self._load().home, self._profile(), result, self._now()))
+            except Exception:
+                logger.exception("faker-kit guard could not keep the T3 project list; a bot cannot map a repository from it")
         try:
             source = self._bounded(lambda: reader_source(self._load(), tool_name, args or {}))
         except Exception:
@@ -189,7 +194,7 @@ class Guard:
             policy = self._bounded(self._load)
             profile = self._profile()
             bot = policy.bots.get(profile)
-            if bot is None or bot.role not in ("project", "chief"):
+            if bot is None:
                 return
             platform, turn = str(hook.get("platform") or ""), str(hook.get("turn_id") or "")
             if RELAYED.match(text):
@@ -199,7 +204,7 @@ class Guard:
             elif hook.get("turn_author") is not None and not human_author(hook.get("turn_author"), platform):
                 kind = "bot author"
             elif hook.get("synthetic_turn") is not False or platform in WAKE_PLATFORMS:
-                kind = "scheduled, webhook or delegated turn"
+                kind = cards.SCHEDULED_TURN
             elif not platform or not turn:
                 kind = "turn without a chat surface or id"
             else:
