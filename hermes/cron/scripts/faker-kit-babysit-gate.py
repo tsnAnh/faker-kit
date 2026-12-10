@@ -296,12 +296,13 @@ def main() -> None:
     lines = gate.untold_notices(JOB, gate.labeled_lines(gate.collapse(gate.status_lines(answers.required(*STATUS)))), time.time())
     news = f"faker-kit issues lists {len(issues)} issue(s) to handle" if issues else None
     chief.wake_chief(answers.of(*NEWS), owner_merges(landing))
+    posts, posted = chief.thread_posts(answers.of(*NEWS), read_told("thread"))
     told_cards = read_told("cards")
     cards, findings, kept_cards = card_check(answers, told_cards)
     if kept_cards != told_cards:
         write_told(kept_cards, "cards")
     ready = f"faker-kit pickup: {len(fresh_picks)} ready unit card(s) to pick up" if fresh_picks else None
-    news = (news or (min(held) if held else None) or cards
+    news = (news or (min(held) if held else None) or cards or ("the owner's chat thread has news to post" if posts else None)
             or (fresh_requests[0] if fresh_requests else None) or (refusals[0] if refusals else None) or (fresh_ready[0] if fresh_ready else None)
             or (conflicts[0] if conflicts else None) or (ci[0] if ci else None) or (land[0] if land else None) or (fresh_items[0] if fresh_items else None)
             or (fresh_summaries[0] if fresh_summaries else None) or ready)
@@ -313,12 +314,15 @@ def main() -> None:
         write_told(kept_pending, "pending")
     if held:
         write_told(set(), "held")
+    if posts and wake is not None:
+        write_told(posted, "thread")
     if wake is None:
         gate.quiet()
         return
     body = [
         *wake.lines,
         *([cards] if cards else []),
+        *posts,
         *sorted(held),
         *(line for line in [*fresh_requests, *refusals] if line not in held),
         *notices,

@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from collections.abc import Collection, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 KIT_OWNED = True
 
@@ -34,6 +35,11 @@ CI_WORDS = {"passed": "passed", "pending": "running", "running_over_limit": "run
 CI_UNREAD = ""
 DRAFT_REASON = "it is a draft waiting for the owner's review"
 CI_NOTES = (CI_UNREAD, *dict.fromkeys(CI_WORDS.values()))
+DESKTOP = "desktop"
+SURFACE_NAME = re.compile(r"\A[a-z][a-z0-9_-]{1,19}\Z")
+CHAT_ID = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
+ORIGIN_SHAPE = "--origin takes <surface>:<channel>:<thread> from the chat message the owner wrote, for example slack:C0123456789:1733830000.000100, or desktop"
+THREAD_PRIORITY = (MERGED, STUCK, RED, OWNER_DECIDES, DONE, GREEN)
 
 
 @dataclass(frozen=True)
@@ -60,12 +66,13 @@ class Seen:
     ci_note: str
     finished_ago: float | None
     asks: tuple[str, ...]
+    chat: str = ""
 
     def row(self) -> dict:
         return {"project": self.project, "pr": self.number, "unit": self.unit, "origin": self.origin, "url": self.url, "state": self.state, "draft": self.draft, "ci": self.ci,
                 "failed": list(self.failed), "idle": self.idle, "merged_ago": self.merged_ago, "followup_ended": self.followup_ended, "asked": self.asked,
                 "owner_reason": self.owner_reason, "fixing": self.fixing, "jobs": list(self.jobs), "title": self.title, "ci_note": self.ci_note, "finished_ago": self.finished_ago,
-                "asks": list(self.asks)}
+                "asks": list(self.asks), "chat": self.chat}
 
 
 def seen_of(row: object) -> Seen | None:
@@ -75,8 +82,8 @@ def seen_of(row: object) -> Seen | None:
     flags = [row.get(name) for name in ("draft", "followup_ended", "asked")]
     seconds = [row.get(name) for name in ("idle", "merged_ago", "finished_ago")]
     failed, jobs, asks = row.get("failed"), row.get("jobs"), row.get("asks")
-    number = row.get("pr")
-    if (not all(isinstance(text, str) for text in texts) or not all(isinstance(flag, bool) for flag in flags) or not isinstance(number, int) or isinstance(number, bool)
+    number, chat = row.get("pr"), row.get("chat", "")
+    if (not all(isinstance(text, str) for text in texts) or not isinstance(chat, str) or not all(isinstance(flag, bool) for flag in flags) or not isinstance(number, int) or isinstance(number, bool)
             or not all(value is None or (isinstance(value, int | float) and not isinstance(value, bool)) for value in seconds)
             or not isinstance(failed, list) or not all(isinstance(name, str) for name in failed)
             or not isinstance(jobs, list) or not all(isinstance(job, int) and not isinstance(job, bool) for job in jobs)
@@ -88,7 +95,27 @@ def seen_of(row: object) -> Seen | None:
     idle, merged_ago, finished_ago = (None if value is None else float(value) for value in seconds)
     draft, ended, asked = (bool(flag) for flag in flags)
     return Seen(project, number, unit, origin, url, state, draft, ci, tuple(str(name) for name in failed), idle, merged_ago, ended, asked, owner_reason, fixing, tuple(jobs),
-                title, ci_note, finished_ago, tuple(str(name) for name in asks))
+                title, ci_note, finished_ago, tuple(str(name) for name in asks), chat)
+
+
+def check_origin(text: str) -> str:
+    """The origin of a unit as `surface:channel:thread[:message]`, or `desktop`; the same shape a Hermes `send_message` target takes."""
+    parts = text.strip().split(":")
+    if parts == [DESKTOP]:
+        return DESKTOP
+    if not 3 <= len(parts) <= 4 or parts[0] == DESKTOP or not SURFACE_NAME.match(parts[0]) or not all(CHAT_ID.match(part) for part in parts[1:]):
+        raise ValueError(ORIGIN_SHAPE)
+    return ":".join(parts)
+
+
+def chat_target(chat: str) -> tuple[str, str, str] | None:
+    try:
+        origin = check_origin(chat) if chat else DESKTOP
+    except ValueError:
+        return None
+    surface, _, rest = origin.partition(":")
+    channel, _, thread = rest.partition(":")
+    return None if surface == DESKTOP else (surface, channel, thread.partition(":")[0])
 
 
 def key(scope: str, event: str, phase: int | None = None) -> str:
@@ -174,3 +201,19 @@ def decide(seen: Seen, scope: str, told: Collection[str]) -> Story | None:
     phase = phase_of(scope, told)
     keys = [owner_key(seen, scope) if event == OWNER_DECIDES else key(scope, event, None if event in ONCE_PER_PULL else phase) for event in events]
     return Story(tuple(events), (*keys, key(scope, MESSAGE, messages_of(scope, told) + 1)))
+
+
+def thread_text(events: Collection[str], seen: Seen) -> str:
+    event = next(name for name in THREAD_PRIORITY if name in events)
+    return {MERGED: f"{seen.url} is merged.", STUCK: f"{seen.url} has stopped moving and its checks are red; it needs a look.", RED: f"Checks failed on {seen.url}.",
+            OWNER_DECIDES: f"{seen.url} is a draft waiting for your review." if seen.draft else f"{seen.url} needs your decision before it can merge.",
+            DONE: f"{seen.url} is ready for your review.", GREEN: f"Checks are green again on {seen.url}."}[event]
+
+
+def thread_post(seen: Seen, told: Collection[str]) -> tuple[str, tuple[str, ...]] | None:
+    """The one short line for the chat thread a unit's request came from, with the keys to remember once it is posted. It follows the owner's story event for event, whoever asked for the unit."""
+    target = chat_target(seen.chat)
+    story = decide(replace(seen, origin=OWNER_ORIGIN), f"{seen.project}#{seen.number}", told) if target is not None else None
+    if target is None or story is None:
+        return None
+    return f"post to {target[0]} {target[1]} {target[2]}: {thread_text(story.events, seen)}", story.keys
