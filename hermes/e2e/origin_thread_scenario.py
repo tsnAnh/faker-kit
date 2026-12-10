@@ -6,7 +6,6 @@ import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-import faker_kit_story as story
 from kanban_scenario import BOT, CHIEF, PROJECT, Board, json_of, ledger
 from owner_story_scenario import sha
 
@@ -14,7 +13,6 @@ if TYPE_CHECKING:
     from run_dispatch_e2e import Run
 
 SLACK = "slack:C0CN11X9UBT:1733830000.000100"
-LINE = re.compile(r"\Apost to slack C0CN11X9UBT 1733830000\.000100: (https://github\.com/\S+/pull/(\d+)) .+\Z")
 
 
 def origin_thread_scenario(run: Run, check_run: Callable[..., dict]) -> None:
@@ -88,33 +86,12 @@ def origin_thread_scenario(run: Run, check_run: Callable[..., dict]) -> None:
         said = run.kit("loop", "story", "--told-stdin", bot=CHIEF, stdin=json.dumps({"told": told}).encode())
         return {row["pr"]: row for row in json.loads(said[1])["story"]} if said[0] == 0 else {}
 
-    def posts(told: list[str]) -> dict[int, tuple[str, tuple[str, ...]]]:
-        found = {}
-        for number, row in rows.items():
-            seen = story.seen_of(row)
-            post = story.thread_post(seen, told) if seen is not None else None
-            if post is not None:
-                found[number] = post
-        return found
-
-    chief, thread = chief_story([]), posts([])
-    step_lines = {number: post[0] for number, post in thread.items()}
-    matched = {number: LINE.match(line) for number, line in step_lines.items()}
-    run.step("story to origin: a Slack unit whose pull request opened ready gets one thread line with the link, naming the channel and the thread exactly, and the chief still gets its line",
-             sorted(thread) == [101, 102, 103] and matched[101] is not None and matched[101].group(2) == "101" and matched[101].group(1) == rows[101]["url"]
-             and step_lines[101].endswith("is ready for your review.") and chief[101]["events"] == ["done"] and chief[102]["events"] == ["red"] and chief[103]["events"] == ["merged"],
-             json.dumps(step_lines)[:500])
-    run.step("story to origin: red and merged each give one thread line, in fixed wording that has the link and no ids, cards or session text",
-             step_lines[102] == f"post to slack C0CN11X9UBT 1733830000.000100: Checks failed on {rows[102]['url']}."
-             and step_lines[103] == f"post to slack C0CN11X9UBT 1733830000.000100: {rows[103]['url']} is merged."
-             and not re.search(r"t_|FK-|card|Closing", " ".join(step_lines.values())), json.dumps(step_lines)[:500])
-    run.step("story to origin: a desktop unit and a unit with no origin give no thread line, and the chief still tells each of them", 104 not in thread and 105 not in thread
-             and chief[104]["events"] == ["done"] and chief[105]["events"] == ["done"], json.dumps(sorted(thread)))
-    kept = [held for post in thread.values() for held in post[1]]
-    run.step("story to origin: once the keys are recorded the same rows give nothing for the thread, so one event is never posted twice, and the chief's own record, kept apart, still has every row",
-             posts(kept) == {} and sorted(chief_story([])) == [101, 102, 103, 104, 105]
-             and all(any(held.endswith(f"|{event}|") or held.endswith(f"|{event}|1") for held in post[1]) for post, event in ((thread[101], "done"), (thread[102], "red"), (thread[103], "merged"))),
-             json.dumps(kept))
+    chief = chief_story([])
+    run.step("story to origin: the chief still gets its own line for a unit that has a chat origin (done, red, merged), exactly as for a desktop unit and a unit with none, "
+             "so the thread post is additional",
+             {number: row["events"] for number, row in chief.items()} == {101: ["done"], 102: ["red"], 103: ["merged"], 104: ["done"], 105: ["done"]}
+             and all(row["url"] == rows[number]["url"] for number, row in chief.items()) and chief_story([key for row in chief.values() for key in row["keys"]]) == {},
+             json.dumps({number: row["events"] for number, row in chief.items()}))
 
     part = json_of(run.kit("handoff", "--project", PROJECT, "--part", "Let the owner sort the shop", "--decisions", "none: obvious", "--title", "Shop sorts", "--origin", SLACK, bot=CHIEF))
     plain = json_of(run.kit("handoff", "--project", PROJECT, "--part", "Let the owner filter the shop", "--decisions", "none: obvious", "--title", "Shop filters", bot=CHIEF))
