@@ -103,6 +103,8 @@ from faker_kit_cards import (
 from faker_kit_cards import clean_reason as clean_item_reason
 from faker_kit_ci_log import READ_BYTES as LOG_READ_BYTES
 from faker_kit_ci_log import READ_SECONDS as LOG_READ_SECONDS
+from faker_kit_clarify import Ledger as ClarifyLedger
+from faker_kit_clarify import prove as prove_clarify
 from faker_kit_cloud import CHECKOUT, EFFORT_LEVELS, SESSION_ID, Cloud, CloudError, SessionFenced, trust_checkout
 from faker_kit_conflicts import (
     BRANCH,
@@ -1224,10 +1226,13 @@ class Kit:
         return int(text)
 
     def merge_command(self, caller: Bot | None, pr: int | None, project: str | None, owner_approved: bool, wait: str | None = None,
-                      everything: bool = False, all_projects: bool = False, match: str | None = None, cancel: int | None = None, pending: bool = False) -> dict:
+                      everything: bool = False, all_projects: bool = False, match: str | None = None, cancel: int | None = None, pending: bool = False,
+                      clarify_id: str | None = None) -> dict:
         if caller is None or caller.role not in ("project", "chief"):
             raise Refused("merge runs in a project bot's chat (faker-kit merge --pr <number>) or the chief of staff's chat "
                           "(faker-kit merge --project <project> --pr <number> --owner-approved, only on the owner's own request)")
+        if clarify_id is not None and (pending or cancel is not None):
+            raise Refused("--clarify-id backs one merge: it takes --pr and --owner-approved, not --pending or --cancel")
         if pending or cancel is not None:
             return self.request_command(caller, pr, project, owner_approved, wait, everything, all_projects, match, cancel, pending)
         chosen = [flag for flag, on in (("--pr", pr is not None), ("--open", everything), ("--all-projects", all_projects), ("--match", match is not None)) if on]
@@ -1243,7 +1248,9 @@ class Kit:
             raise Refused(f"{chosen[0]} merges only when the owner asked for it in their own message: add --owner-approved; a bot never picks its own merge targets")
         if all_projects and caller.role != "chief":
             raise Refused("--all-projects is for the chief of staff; a project bot merges its own project with --open")
-        message = self.owner_message(caller) if owner_approved else None
+        if clarify_id is not None and (not owner_approved or pr is None or len(chosen) > 1):
+            raise Refused("--clarify-id backs one named pull request: merge --pr <number> --owner-approved --clarify-id <question id>, with --project for the chief of staff")
+        message = self.owner_message(caller) if owner_approved and clarify_id is None else None
         if caller.role == "chief":
             if not all_projects and (not project or not owner_approved):
                 raise Refused("the chief of staff merges only when the owner asks: faker-kit merge --project <project> --pr <number> --owner-approved")
@@ -1256,11 +1263,26 @@ class Kit:
             if project and project != caller.project:
                 raise Refused(f"{caller.name} merges only its own project's pull requests; the chief of staff merges for another project")
             bots, approved = [caller], owner_approved
+        if pr is not None and clarify_id is not None:
+            return self.merge_clarified(bots[0], pr, seconds, clarify_id)
         if pr is not None:
             return self.merge_named(bots[0], pr, approved, seconds, caller if owner_approved else None, override_in(message.words, pr, message.source) if message else None)
         if match is not None:
             return self.merge_matching(bots[0], match, seconds, caller)
         return self.merge_open(bots, seconds, all_projects, caller)
+
+    def merge_clarified(self, bot: Bot, pr: int, seconds: int, question_id: str) -> dict:
+        policy = self.policy()
+        chiefs = sorted(name for name, one in policy.bots.items() if one.role == "chief")
+        ledger = ClarifyLedger(self.home)
+        with ledger.locked():
+            if ledger.used(question_id):
+                raise Refused(f"{question_id} already backed a merge; the owner answers a new card for another one")
+            proof = prove_clarify(self.root, chiefs, sorted(str(one.project) for one in policy.projects().values()), str(bot.project), pr, question_id, self.now())
+            landed = self.merge_named(bot, pr, True, seconds, None, None)
+            ledger.consume(proof, str(landed.get("head") or ""), self.now())
+        landed["clarify"] = {"question_id": question_id, "asked_by": proof.asked_by}
+        return landed
 
     def owner_message(self, caller: Bot) -> OwnerMessage:
         try:
@@ -4640,6 +4662,7 @@ def parser() -> argparse.ArgumentParser:
     cmd.add_argument("--pr", type=int)
     cmd.add_argument("--project")
     cmd.add_argument("--owner-approved", action="store_true")
+    cmd.add_argument("--clarify-id", help="with --pr and --owner-approved: question id (cq-...) of the owner's answer to the chief's clarify card for this pull request; backs one merge once")
     cmd.add_argument("--wait", help=f"seconds to wait for pending checks, 0 to 1800 (default 0; {OPEN_WAIT_DEFAULT_SECONDS} with --open or --all-projects, shared by all of its pull requests)")
     cmd.add_argument("--open", dest="everything", action="store_true", help="every open pull request of the project that is not a draft")
     cmd.add_argument("--all-projects", action="store_true", help="chief only: --open for every project on this machine")
@@ -4809,7 +4832,7 @@ def run_command(args: argparse.Namespace, kit: Kit, who: str, stdin: IO[bytes]) 
     if args.command == "launch":
         return kit.launch(caller, args.project, args.brief_file, args.model, args.effort, args.check, args.show_prompt, args.backend, args.origin)
     if args.command == "merge":
-        return kit.merge_command(caller, args.pr, args.project, args.owner_approved, args.wait, args.everything, args.all_projects, args.match, args.cancel, args.pending)
+        return kit.merge_command(caller, args.pr, args.project, args.owner_approved, args.wait, args.everything, args.all_projects, args.match, args.cancel, args.pending, args.clarify_id)
     if args.command == "import":
         return kit.source_import(caller, args.step, args.project, getattr(args, "source", ""), getattr(args, "repo_id", 0), getattr(args, "receipt", ""))
     if args.command == "news":
