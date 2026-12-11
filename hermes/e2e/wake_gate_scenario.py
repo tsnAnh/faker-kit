@@ -833,6 +833,36 @@ class Gates:
         step("conflict gate: an action that cannot run prints one line once and the rest of the tick still ran",
              wakes(broken.stdout) and "faker-kit session conflicts could not run this tick" in broken.stdout and "faker-kit status:" in broken.stdout and self.silent(broken_again),
              self.say(broken))
+        head9, base_one, base_two = "d" * 40, "1" * 40, "2" * 40
+        said = "https://github.com/acme/shop/pull/9 (dispatch/unit-9) conflicts with main"
+        found = {"pr": 9, "head": head9, "decision": "steer", "action": "steered", "session": "session_01E2Eabc", "conflict": {"base": base_one, "line": said}}
+
+        def conflict_tick(*rows: dict) -> subprocess.CompletedProcess[str]:
+            self.program("session-conflicts", json.dumps({"dry_run": False, "open": [f"{row['pr']}:{row['head']}" for row in rows], "conflicts": list(rows)}))
+            return self.tick(BABYSIT)
+
+        def said_lines(done: subprocess.CompletedProcess[str], text: str) -> int:
+            return sum(1 for line in done.stdout.splitlines() if line == f"faker-kit session conflicts: {text}")
+
+        first, repeat = conflict_tick(found), conflict_tick(found)
+        step("conflict event gate: a unit pull request that turns conflicting prints one conflict line with its link, branch and base, wakes the agent, and prints nothing on the next tick",
+             self.woke(first, f"faker-kit session conflicts: {said}") and said_lines(first, said) == 1 and self.silent(repeat), self.say(first))
+        moved = {**found, "conflict": {"base": base_two, "line": said}}
+        rebased, rebased_again = conflict_tick(moved), conflict_tick(moved)
+        step("conflict event gate: the same head on a changed base prints the line again, once",
+             said_lines(rebased, said) == 1 and self.silent(rebased_again), self.say(rebased))
+        unsettled_row = {"pr": 9, "head": head9, "decision": "repoll", "action": "unsettled"}
+        blink, back = conflict_tick(unsettled_row), conflict_tick(moved)
+        step("conflict event gate: a pull request GitHub has not computed yet prints nothing, and its conflict is not reported twice for the same head and base when GitHub answers again",
+             self.silent(blink) and self.silent(back), self.say(blink) + self.say(back))
+        resolved, returned = conflict_tick({"pr": 9, "head": head9, "decision": "none", "action": "none"}), conflict_tick(moved)
+        step("conflict event gate: a resolved conflict prints nothing and resets, so the same conflict returning is reported again",
+             self.silent(resolved) and said_lines(returned, said) == 1, self.say(resolved) + self.say(returned))
+        replace_row = {"pr": 10, "head": "9" * 40, "decision": "steer", "action": "replace", "unit": "csv",
+                       "line": "PR #10 conflicts with main and unit csv has no session to ask, head " + "9" * 40 + ". Run faker-kit loop close csv --as superseded and launch csv-2"}
+        replaced, replaced_again = conflict_tick(replace_row), conflict_tick(replace_row)
+        step("conflict event gate: a unit with no session prints the replacement line once, for the bot to act on",
+             said_lines(replaced, replace_row["line"]) == 1 and self.silent(replaced_again), self.say(replaced))
         self.program("session-conflicts", json.dumps(CONFLICTS_QUIET))
         calls = self.calls()
         step("conflict gate: the action runs after loop reconcile and before the pickup and status reads on every tick",
@@ -1910,6 +1940,30 @@ class Gates:
         self.reset_wake()
         self.reset()
 
+    def conflicts_news(self) -> None:
+        step = self.run.step
+        self.reset()
+        self.reset_wake()
+        self.set_last_run(None)
+        self.serve(STATUS)
+        row = {"key": "conflict|shop|9|0123456789ab", "project": "shop", "pr": 9, "unit": "csv", "branch": "dispatch/unit-9", "url": "https://github.com/acme/shop/pull/9",
+               "line": "https://github.com/acme/shop/pull/9 (dispatch/unit-9) conflicts with main"}
+
+        def sent() -> list[str]:
+            return sorted(key for key in (self.wake_state() or {}).get("sent", []) if key.startswith("conflict|"))
+
+        self.say_news([], conflicts=[row])
+        self.tick(BABYSIT)
+        self.tick(BABYSIT)
+        step("conflict news: a conflicting unit pull request starts the chief's loop job once, records the row key and keeps the row for the chief in the seen-state file",
+             self.loop_runs() == 1 and sent() == [row["key"]] and [r["key"] for r in self.wake_file()["story"]["conflicts"]] == [row["key"]], json.dumps(sent()))
+        self.say_news([], conflicts=[])
+        self.tick(BABYSIT)
+        step("conflict news: once the conflict is resolved the key is forgotten and the loop job is not started again", sent() == [] and self.loop_runs() == 1, json.dumps(sent()))
+        self.program("news", None)
+        self.reset_wake()
+        self.reset()
+
     def done_news(self) -> None:
         step = self.run.step
         self.reset()
@@ -1961,6 +2015,71 @@ class Gates:
              drafted.returncode == 0 and self.loop_runs() == 3 and sent() == ["71|done|", "72|done|", "73|done|"] and again.returncode == 0 and self.loop_runs() == 3, self.say(drafted))
         self.program("news", None)
         self.program("loop-reconcile", json.dumps(RECONCILE_QUIET))
+        self.reset_wake()
+        self.reset()
+
+    def thread_news(self) -> None:
+        step = self.run.step
+        self.reset()
+        self.reset_wake()
+        self.set_last_run(None)
+        self.serve(STATUS)
+        where = "slack:C0CN11X9UBT:1733830000.000100"
+        post = "post to slack C0CN11X9UBT 1733830000.000100: "
+
+        def row(number: int, **changes: object) -> dict:
+            return {"project": "shop", "pr": number, "unit": f"csv-{number}", "origin": "chief", "url": f"https://github.com/acme/shop/pull/{number}", "state": "open", "draft": False,
+                    "ci": "other", "failed": [], "idle": 300.0, "merged_ago": None, "followup_ended": False, "asked": False, "owner_reason": "", "fixing": "nobody yet", "jobs": [],
+                    "title": "Add csv export", "ci_note": "not started: no runner", "finished_ago": None, "asks": [], "chat": where, **changes}
+
+        def posts(done: subprocess.CompletedProcess[str]) -> list[str]:
+            return [line for line in done.stdout.splitlines() if line.startswith("post to ")]
+
+        def posted() -> list[str]:
+            path = self.gates / self.bot / f"{BABYSIT}-thread.json"
+            return sorted(json.loads(path.read_text())) if path.is_file() else []
+
+        self.say_news([], story=[])
+        self.tick(BABYSIT)
+        self.say_news([], story=[row(71)])
+        working = self.tick(BABYSIT)
+        step("thread story: a pull request whose session has not finished prints no post line", working.returncode == 0 and posts(working) == [] and posted() == [], self.say(working))
+        self.say_news([], story=[row(71, finished_ago=30.0)])
+        finished = self.tick(BABYSIT)
+        again = self.tick(BABYSIT)
+        step("thread story: the tick that sees a Slack unit's pull request finished wakes the bot with one post line that names the channel and the thread and has the link, "
+             "the chief's loop job starts as before, and the next tick prints nothing and starts nothing",
+             finished.returncode == 0 and posts(finished) == [f"{post}https://github.com/acme/shop/pull/71 is ready for your review."] and "has news to post" in finished.stdout
+             and self.loop_runs() == 1 and posted() == ["shop#71|done|", "shop#71|msg|1"] and posts(again) == [] and self.loop_runs() == 1, self.say(finished))
+        self.say_news([], story=[row(71, finished_ago=5.0, idle=20.0), row(72, ci="red", ci_note="failed", failed=["build"], idle=600.0)])
+        red = self.tick(BABYSIT)
+        red_again = self.tick(BABYSIT)
+        step("thread story: a red head is one post line, with the link and no ids, and the chief's job starts for it too; the same red on the next tick prints nothing",
+             posts(red) == [f"{post}Checks failed on https://github.com/acme/shop/pull/72."] and self.loop_runs() == 2 and posts(red_again) == [] and "shop#72|red|1" in posted(), self.say(red))
+        self.say_news([], story=[row(72, ci="red", ci_note="failed", failed=["build"], idle=600.0), row(73, origin="owner", state="merged", ci_note="", merged_ago=60.0)])
+        merged = self.tick(BABYSIT)
+        step("thread story: a merged pull request of the thread's unit is one post line that says so", posts(merged) == [f"{post}https://github.com/acme/shop/pull/73 is merged."]
+             and "shop#73|merged|" in posted(), self.say(merged))
+        before = posted()
+        self.say_news([], story=[row(74, chat="desktop", finished_ago=60.0), row(75, chat="", finished_ago=60.0),
+                                 row(76, chat="slack:C0CN11X9UBT", finished_ago=60.0),
+                                 row(77, chat=f"slack:C0CN11X9UBT:{'1' * 70}", finished_ago=60.0),
+                                 row(78, chat="telegram:C0CN11X9UBT:1733830000.000100", finished_ago=60.0), row(79, chat="slack:#p-mai-tai:1733830000.000100", finished_ago=60.0)])
+        elsewhere = self.tick(BABYSIT)
+        step("thread story: a desktop unit, no origin, a malformed one, another surface and a channel name print no post line and write no key, while the chief's job still starts for them",
+             elsewhere.returncode == 0 and posts(elsewhere) == [] and posted() == before and self.loop_runs() == 4, self.say(elsewhere))
+        crowd = {f"shop#{n}|done|" for n in range(1000, 1450)} | {"shop#71|done|", "shop#71|msg|1"}
+        path = self.gates / self.bot / f"{BABYSIT}-thread.json"
+        path.write_text(json.dumps(sorted(crowd)))
+        live = [row(71, finished_ago=30.0), row(72, finished_ago=30.0)]
+        self.say_news([], story=live)
+        crowded = self.tick(BABYSIT)
+        later = self.tick(BABYSIT)
+        step("thread story: a pull request that is still followed keeps its keys when the told store is over its cap, so an old open pull request is never posted twice; "
+             "only the keys of pull requests no longer followed are trimmed, the lowest numbers first",
+             posts(crowded) == [f"{post}https://github.com/acme/shop/pull/72 is ready for your review."] and posts(later) == [] and {"shop#71|done|", "shop#72|done|"} <= set(posted())
+             and len(posted()) == 400 and "shop#1449|done|" in posted() and "shop#1000|done|" not in posted(), self.say(crowded))
+        self.program("news", None)
         self.reset_wake()
         self.reset()
 
@@ -2029,6 +2148,8 @@ def fake_wake_scenario(run: Run, hermes: Path, bot: str, chief: str, env: dict[s
         gates.chief_wake()
         gates.main_news()
         gates.writers_news()
+        gates.conflicts_news()
         gates.done_news()
+        gates.thread_news()
         gates.owner_asks()
         gates.loop()

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import calendar
+import hashlib
 import re
 import time
 from collections.abc import Callable
@@ -21,6 +22,7 @@ BRANCH = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._/-]{0,99}\Z")
 NO_ACTION = "none"
 REPOLL = "repoll"
 STEER = "steer"
+REPLACE = "replace"
 TELL_OWNER = "tell-owner"
 
 
@@ -96,6 +98,28 @@ def owner_line(facts: Facts, base: str, reason: str) -> str:
     if reason == "no-session":
         return f"PR #{facts.number} conflicts with {base} and its unit has no session to ask, head {facts.head}"
     return f"PR #{facts.number} conflicts with {base} and the follow-up was not delivered, head {facts.head}"
+
+
+def base_name(base: str) -> str:
+    return base if BRANCH.match(base) else "the base branch"
+
+
+def conflict_line(url: str, branch: str, base: str) -> str:
+    return f"{url} ({branch if BRANCH.match(branch) else 'its branch'}) conflicts with {base_name(base)}"
+
+
+def story_digest(head: str, base_sha: str) -> str:
+    return hashlib.sha256(f"{head}:{base_sha}".encode()).hexdigest()[:12]
+
+
+def replace_line(number: int, head: str, unit: str, next_unit: str, branch: str, base: str) -> str:
+    target = branch if BRANCH.match(branch) else "the pull request's branch"
+    into = base_name(base)
+    reason = f"conflicts with {into}, no session; replaced by {next_unit}"
+    return (f"PR #{number} conflicts with {into} and unit {unit} has no session to ask, head {head}. The kit never relaunches it (a second paid session); you replace it once, "
+            f"never while the first session can still push. Run faker-kit loop close {unit} --as superseded --reason \"{reason}\", then faker-kit loop unit {next_unit} "
+            f"--title \"<the unit's title>\" --pr {number}, write its brief (continue branch {target}, open no new pull request, merge origin/{into} by merge commit, never rebase or "
+            "force-push, resolve keeping both intents, run the unit's checks, push to the same pull request) and launch it with faker-kit launch. Launch one session only, and do not ask the owner")
 
 
 def followup_message(number: int, base: str) -> str:
