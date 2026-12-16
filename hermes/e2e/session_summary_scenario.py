@@ -259,7 +259,7 @@ def keep_open_steps(run: Run, board: Board, project: Callable[..., tuple[int, st
     watch()
     ended = {unit: facts(unit) for unit in ("kp-open", "kp-closed", "kp-recorded")}
     run.step("keep open 5: a merged and an unmerged-closed PR settle through the existing path (no revival), and the finish facts and last head stay as recorded",
-             ended["kp-open"]["State"] == "merged" and ended["kp-closed"]["State"] not in ("in-progress", "handed-out")
+             ended["kp-open"]["State"] == "merged" and ended["kp-closed"]["State"] == "abandoned" and ended["kp-recorded"]["State"] == "abandoned"
              and ended["kp-open"]["Finished"] == first["Finished"] and ended["kp-open"]["Head"] == head("b") and ended["kp-closed"]["Head"] == head("b"), json.dumps(ended))
     mutations = board.mutations()
     watch()
