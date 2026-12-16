@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from kanban_scenario import BOT, CHIEF, PROJECT, Board, json_of, ledger
+from pickup_scenario import card_body
 
 if TYPE_CHECKING:
+    from kanban_scenario import Board
     from run_dispatch_e2e import Run
 
 SESSION = "session_01E2Eabc"
@@ -187,3 +190,78 @@ def session_scenario(run: Run) -> None:
     run.step("launch: after the cutover a brief with no unit card refuses with the loop unit command, starts no session, and creates no card",
              nameless[0] != 0 and "faker-kit loop unit no-card-unit --part <id>" in nameless[2] and len(board.by_key()) == cards and claude_calls(run) == started + 1,
              nameless[2].strip() or nameless[1][:200])
+
+    keep_open_steps(run, board, project, comments, author)
+
+
+def keep_open_steps(run: Run, board: Board, project: Callable[..., tuple[int, str, str]], comments: Callable[..., None], author: str) -> None:
+    def key(unit: str) -> str:
+        return f"faker-kit:{PROJECT}:{unit}"
+
+    def field(unit: str, name: str) -> str:
+        return next((line.partition(": ")[2] for line in board.by_key()[key(unit)]["body"].splitlines() if line.startswith(f"{name}: ")), "")
+
+    def add(unit: str, session: str, **fields: str) -> None:
+        board.add_card(key(unit), unit, card_body(unit, "Keep the PR facts current", "none", run.clock - 4 * 3600, fields={"Run": f"90 session {session}", **fields}), BOT, "running")
+
+    def publish(number: int, unit: str, tip: str, ci: str | None, **extra: object) -> None:
+        def change(state: dict) -> None:
+            state["pulls"] = [p for p in state["pulls"] if p["number"] != number]
+            state["pulls"].append({**run.pull(number, tip), "body": f"Unit: {unit}\n\nchange", "branch": f"claude/{unit}", "labels": [{"name": "faker-kit"}], **extra})
+            state["check_runs"][tip] = [{"name": "ci", "conclusion": ci}]
+        run.update_gh(change)
+
+    def watch() -> dict:
+        code, out, err = project("loop", "reconcile")
+        assert code == 0, err
+        return json_of((code, out, err))
+
+    def facts(unit: str) -> dict[str, str]:
+        return {name: field(unit, name) for name in ("Finished", "Output", "Head", "Checks", "PRs", "State")}
+
+    for unit, number in (("kp-open", 931), ("kp-closed", 932)):
+        add(unit, f"session_01E2E{unit[3:]}")
+        publish(number, unit, head("a"), None)
+        comments(number, (author, "Closing summary:\nDone: the change.\nSkipped: none.\nOpen questions: none.\nBlockers: none."))
+    watch()
+    first = facts("kp-open")
+    claude = claude_calls(run)
+    run.step("keep open 1: the closing summary on an open pending PR finishes the card once, with the PR's head and pending checks",
+             "closing summary comment" in first["Finished"] and first["Head"] == head("a") and first["Checks"] == "pending" and first["PRs"] == "931", json.dumps(first))
+    publish(931, "kp-open", head("b"), "success")
+    publish(932, "kp-closed", head("b"), "success")
+    for number in (931, 932):
+        comments(number, (author, "Closing summary:\nDone: the change.\nSkipped: none.\nOpen questions: none.\nBlockers: none."))
+    watch()
+    moved = facts("kp-open")
+    run.step("keep open 2: after Finished, a new head with green CI refreshes the same card's Head and Checks, and Finished and Output are untouched",
+             moved["Head"] == head("b") and moved["Checks"] == "settled" and moved["Finished"] == first["Finished"] and moved["Output"] == first["Output"]
+             and len([c for c in board.by_key().values() if c["title"] == "kp-open"]) == 1 and claude_calls(run) == claude, json.dumps(moved))
+    mutations = board.mutations()
+    watch()
+    run.step("keep open 3: the same event again edits nothing and runs no claude",
+             board.mutations() == mutations and facts("kp-open") == moved and claude_calls(run) == claude, json.dumps(facts("kp-open")))
+
+    add("kp-recorded", "session_01E2Erecorded", Finished=f"{run.clock} closing summary comment (inferred from GitHub)", Output="GitHub facts: PR #933 open",
+        PRs="933", Head=head("c"), Checks="pending")
+    run.update_gh(lambda state: state["pulls"].append(
+        {**run.pull(933, head("d")), "body": "Unit: someone-else", "branch": "claude/kp-recorded", "labels": [{"name": "faker-kit"}]}))
+    run.update_gh(lambda state: state["check_runs"].__setitem__(head("d"), [{"name": "ci", "conclusion": "success"}]))
+    seen = facts("kp-recorded")
+    watch()
+    recorded = facts("kp-recorded")
+    run.step("keep open 4: a recorded open PR that slug lookup does not return is still read, so Head and Checks follow it while Finished and Output stay",
+             recorded["Head"] == head("d") and recorded["Checks"] == "settled" and recorded["Finished"] == seen["Finished"] and recorded["Output"] == seen["Output"], json.dumps(recorded))
+
+    run.update_gh(lambda state: next(p for p in state["pulls"] if p["number"] == 931).update(state="closed", merged_at="2026-10-20T00:00:00Z", merge_commit_sha=head("b")))
+    run.update_gh(lambda state: next(p for p in state["pulls"] if p["number"] == 932).update(state="closed", merged_at=None))
+    run.update_gh(lambda state: next(p for p in state["pulls"] if p["number"] == 933).update(state="closed", merged_at=None))
+    watch()
+    ended = {unit: facts(unit) for unit in ("kp-open", "kp-closed", "kp-recorded")}
+    run.step("keep open 5: a merged and an unmerged-closed PR settle through the existing path (no revival), and the finish facts and last head stay as recorded",
+             ended["kp-open"]["State"] == "merged" and ended["kp-closed"]["State"] not in ("in-progress", "handed-out")
+             and ended["kp-open"]["Finished"] == first["Finished"] and ended["kp-open"]["Head"] == head("b") and ended["kp-closed"]["Head"] == head("b"), json.dumps(ended))
+    mutations = board.mutations()
+    watch()
+    run.step("keep open 6: repeating the event after the PRs ended edits nothing, so no receipt is repeated and no closed unit comes back",
+             board.mutations() == mutations and {unit: facts(unit) for unit in ended} == ended and claude_calls(run) == claude, json.dumps(ended))
