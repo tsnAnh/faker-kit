@@ -159,16 +159,16 @@ class Reader:
                      clean_text(str(detail.get("title") or ""), TITLE_CHARS), CI_UNREAD, self.finished_ago(item.unit, number), asks, item.chat)
         if state != OPEN or not head:
             return quiet
-        if quiet.draft:
-            return replace(quiet, owner_reason=DRAFT_REASON)
         runs, statuses = self.gh.check_runs(head), self.gh.statuses(head)
         kind = self.ci_state(head, runs, statuses).kind
         pending = any(check.outcome is Outcome.PENDING for check in parse_checks(runs, statuses))
         pushed = instant(((self.gh.commit(head).get("commit") or {}).get("committer") or {}).get("date"))
         quiet = replace(quiet, idle=None if pushed is None else max(0.0, self.now - pushed), ci_note=ci_words(kind, pending))
+        if quiet.draft:
+            quiet = replace(quiet, owner_reason=DRAFT_REASON)
         if kind == "passed":
             held = self.cards.get(unit_key(self.project, item.unit))
-            return replace(quiet, ci=CI_GREEN, owner_reason=owner_hold(held.header, head) if held is not None and held.header is not None else "")
+            return replace(quiet, ci=CI_GREEN, owner_reason=DRAFT_REASON if quiet.draft else owner_hold(held.header, head) if held is not None and held.header is not None else "")
         if kind != "failed" or pending:
             return quiet
         ended, fixing = self.red_facts(item.unit, number, quiet.draft, head)

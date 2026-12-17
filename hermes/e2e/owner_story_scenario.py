@@ -108,9 +108,11 @@ def owner_story_scenario(run: Run, check_run: Callable[..., dict]) -> None:
     run.step("news: a red head with every check finished names the failed checks and the job to read, and says a session was told only because the card holds the follow-up for that head",
              red.get("ci") == "red" and red.get("failed") == ["onboarding", "paywall"] and red.get("jobs") == [710, 711] and red.get("fixing", "").startswith("session told at ")
              and red.get("fixing", "").endswith(" UTC") and rows[72]["fixing"] == "nobody yet" and rows[72]["ci"] == "red", json.dumps([red, rows.get(72)]))
-    run.step("news: a green head is green, a head with a check still running is neither, a draft is not read for CI, a merged pull request carries how long ago it merged, "
+    run.step("news: a green head is green, a head with a check still running is neither, a draft is read for CI like any other head, a merged pull request carries how long ago it merged, "
              "and a replacement unit whose follow-up timed out is marked ended",
-             rows[73]["ci"] == "green" and rows[74]["ci"] == "other" and rows[75]["ci"] == "other" and rows[75]["draft"] is True and rows[80]["state"] == "merged" and rows[80]["merged_ago"] <= 700
+             rows[73]["ci"] == "green" and rows[74]["ci"] == "other" and rows[75]["ci"] == "red" and rows[75]["failed"] == ["build"] and rows[75]["draft"] is True
+             and rows[75]["owner_reason"] == "it is a draft waiting for the owner's review"
+             and rows[80]["state"] == "merged" and rows[80]["merged_ago"] <= 700
              and rows[81]["followup_ended"] is True and rows[72]["followup_ended"] is False and rows[71]["origin"] == "chief" and rows[72]["origin"] == "owner",
              json.dumps([rows[73], rows[74], rows[80], rows[81]])[:500])
     tracked = {row["number"]: row["state"] for row in now.get("tracked", [])}
@@ -131,9 +133,10 @@ def owner_story_scenario(run: Run, check_run: Callable[..., dict]) -> None:
     publish(now["story"])
     code, report, err = told_story([], "--told-stdin")
     found = by_pr(report)
-    run.step("loop story: with nothing told, a red head, a replacement that is stuck, and an owner's unit that merged each give one row, and a green head with no red told, a pending head, "
-             "a draft and a chief unit's merge give none",
-             code == 0 and sorted(found) == [71, 72, 80, 81, 82] and found[71]["events"] == ["red"] and found[72]["events"] == ["red"] and found[80]["events"] == ["merged"]
+    run.step("loop story: with nothing told, a red head, a replacement that is stuck, and an owner's unit that merged each give one row, and a green head with no red told, a pending head "
+             "and a chief unit's merge give none",
+             code == 0 and sorted(found) == [71, 72, 75, 80, 81, 82] and found[71]["events"] == ["red"] and found[75]["events"] == ["red"] and found[72]["events"] == ["red"]
+             and found[80]["events"] == ["merged"]
              and found[81]["events"] == ["red", "stuck"] and found[71]["fixing"].startswith("session told at ") and found[72]["fixing"] == "nobody yet", err + json.dumps(found)[:600])
     log = found[71]["log"] or ""
     run.step("loop story: the failed job's log gives the counts and the failing test names, fenced as outside data, and a log the job cannot give leaves the event without it",
@@ -255,7 +258,8 @@ def owner_story_scenario(run: Run, check_run: Callable[..., dict]) -> None:
     run.step("loop story: a finished unit's draft pull request is told once with its link, done and a question for the owner in the fixed wording that it is a draft waiting for their review, "
              "and a draft its session has not finished says nothing",
              drafted["events"] == ["done", "owner-decides"] and drafted["url"].endswith("/pull/89") and drafted["owner_reason"] == "it is a draft waiting for the owner's review"
-             and drafted["title"] == "Change 89 for visitors" and alone(row_of(75, finished_ago=None, owner_reason="it is a draft waiting for the owner's review")) == {}, json.dumps(drafted)[:400])
+             and drafted["title"] == "Change 89 for visitors"
+             and alone(row_of(75, finished_ago=None, ci="other", owner_reason="it is a draft waiting for the owner's review")) == {}, json.dumps(drafted)[:400])
     run.step("loop story: the row lists the keys of the open owner questions for that pull request so the chief puts them in the same item",
              done[86]["asks"] == finished[86]["asks"] and done[84]["asks"] == [], json.dumps(done[86])[:300])
     run.step("loop story: done is one key for the pull request and one message key, with no phase",
