@@ -167,8 +167,10 @@ class Reader:
         if quiet.draft:
             quiet = replace(quiet, owner_reason=DRAFT_REASON)
         if kind == "passed":
+            if quiet.draft:
+                return replace(quiet, ci=CI_GREEN)
             held = self.cards.get(unit_key(self.project, item.unit))
-            return replace(quiet, ci=CI_GREEN, owner_reason=DRAFT_REASON if quiet.draft else owner_hold(held.header, head) if held is not None and held.header is not None else "")
+            return replace(quiet, ci=CI_GREEN, owner_reason=owner_hold(held.header, head) if held is not None and held.header is not None else "")
         if kind != "failed" or pending:
             return quiet
         ended, fixing = self.red_facts(item.unit, number, quiet.draft, head)
