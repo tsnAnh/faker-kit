@@ -5271,6 +5271,7 @@ SCENARIOS: dict[str, Callable[[Ctx], None]] = {
     "session-conflicts": lambda c: session_conflicts_scenario.conflicts_scenario(c.run()),
     "session-ci": lambda c: session_ci_scenario.ci_scenario(c.run(), check_run, workflow_run, CI_PATH),
     "owner-story": scenario_owner_story,
+    "draft-ci": lambda c: install_wake_gate_scenario(c.run(), c.root / "draft-ci", lambda *a: importlib.import_module("draft_ci_scenario").draft_ci_scenario(*a, check_run, workflow_run, CI_PATH)),
     "session-ci-base": lambda c: session_ci_scenario.base_excuse_scenario(c.run(), check_run, workflow_run, CI_PATH),
     "aftermath": lambda c: importlib.import_module("aftermath_scenario").aftermath_scenario(c.run(), check_run, workflow_run, CI_PATH),
     "pending-merge": lambda c: pending_merge_scenario.pending_merge_scenario(c.run(), open_gates, OwnerBed),

@@ -169,12 +169,11 @@ def open_events(seen: Seen, scope: str, told: Collection[str]) -> list[str]:
 
 
 def draft_events(seen: Seen, scope: str, told: Collection[str]) -> list[str]:
-    if not done_now(seen):
-        return []
-    return ([DONE] if key(scope, DONE) not in told else []) + ([OWNER_DECIDES] if seen.owner_reason and owner_key(seen, scope) not in told else [])
+    finished = ([DONE] if key(scope, DONE) not in told else []) + ([OWNER_DECIDES] if seen.owner_reason and owner_key(seen, scope) not in told else []) if done_now(seen) else []
+    return finished + ci_events(seen, scope, told, False)
 
 
-def ci_events(seen: Seen, scope: str, told: Collection[str]) -> list[str]:
+def ci_events(seen: Seen, scope: str, told: Collection[str], owner_asks: bool = True) -> list[str]:
     phase = phase_of(scope, told)
     red_told = key(scope, RED, phase) in told
     if seen.ci == CI_RED:
@@ -184,7 +183,7 @@ def ci_events(seen: Seen, scope: str, told: Collection[str]) -> list[str]:
         return found
     if seen.ci != CI_GREEN:
         return []
-    return ([GREEN] if red_told and key(scope, GREEN, phase) not in told else []) + ([OWNER_DECIDES] if seen.owner_reason and owner_key(seen, scope) not in told else [])
+    return ([GREEN] if red_told and key(scope, GREEN, phase) not in told else []) + ([OWNER_DECIDES] if owner_asks and seen.owner_reason and owner_key(seen, scope) not in told else [])
 
 
 def decide(seen: Seen, scope: str, told: Collection[str]) -> Story | None:
