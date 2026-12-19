@@ -506,12 +506,17 @@ def landing_scenario(run: Run, machine_yaml: str, check_run: Callable[..., dict]
     count = len(starts())
     silent_machine = land()
     again_silent = land()
+    refused_silent = project("merge", "--pr", "46")
     plain_yaml.write_text(kept)
     owner_lines = [line for line in silent_machine["lines"] if line["key"] == f"46:{head_of(46)}:owner"]
     run.step("landing: a machine that takes no session reports starts no verification, holds the pull request for the owner, and says why in one line per head",
              len(starts()) == count and len(owner_lines) == 1 and "no webhook address" in owner_lines[0]["line"]
              and sorted(row["key"] for row in again_silent["lines"]) == sorted(row["key"] for row in silent_machine["lines"]) and 46 not in merged()
              and field("no-reporting", "Verify") == "", json.dumps(silent_machine)[:400])
+
+    run.step("landing: the refusal for a missing verification route sends technical recovery to the owning bot, keeps the owner's own merge and never lands the pull request",
+             refused_silent[0] != 0 and "technical recovery stays with the owning bot" in refused_silent[2] and "faker-kit refresh" in refused_silent[2]
+             and "--owner-approved" in refused_silent[2] and 46 not in merged() and len(starts()) == count, refused_silent[2][:400])
 
     chief = run.kit("loop", "land", bot=CHIEF, tool=cron)
     run.step("landing: loop land is a project bot's pass: the chief of staff is refused", chief[0] != 0 and "not one of" in chief[2], chief[2].strip()[:200])

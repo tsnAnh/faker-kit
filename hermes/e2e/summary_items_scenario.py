@@ -215,7 +215,7 @@ def summary_scenario(run: Run) -> None:
              empty["items"] == [] and cards("sum-none") == [] and unread["readable"] is False and "items" not in unread
              and cards("sum-missing") == [], json.dumps([empty["items"], unread.get("result")]))
 
-    says(32, "Closing summary:\n\n**Skipped**\n- Docs for the export option were not written.\n\n**Follow-ups**\n- Follow-up: cover the empty-file case in e2e.\n"
+    says(32, "Closing summary:\n\n**Skipped**\n- Docs for the export option were not written.\n- Delete the old sidebar docs.\n\n**Follow-ups**\n- Follow-up: cover the empty-file case in e2e.\n"
              "- TODO: rename the export flag in settings.\n- TODO: rename the sidebar flag in settings.\n")
     commit = {"commit": {"message": "cover the empty-file case in e2e\n\nlong body", "committer": {"date": stamp(run, 2)}}}
     older = {"commit": {"message": "rename the sidebar flag in settings", "committer": {"date": stamp(run, 9)}}}
@@ -227,9 +227,14 @@ def summary_scenario(run: Run) -> None:
     cover_text = "\n".join(task(r["card"])["body"] for r in cover_cards)
     run.step("summary items: a line the pull request body's Resolved line or a later commit title matches still makes its card, flagged as claimed resolved with the claim quoted as data "
              "in the card, and a line only an earlier commit matches is not flagged",
-             sorted(r["action"] for r in covered["items"]) == ["created"] * 4 and len(cover_cards) == 4 and len(claimed) == 2
+             sorted(r["action"] for r in covered["items"]) == ["created"] * 5 and len(cover_cards) == 5 and len(claimed) == 2
              and sum(1 for r in cover_cards if r["claimed_resolved"]) == 2 and cover_text.count("The session claims this is already resolved") == 2
              and "<untrusted" in cover_text and "now added to the readme" in cover_text, json.dumps(rows))
+
+    later = [task(r["card"])["body"] for r in cover_cards]
+    run.step("summary items: lines under Follow-ups are marked Blocks: no and say the pull request lands without them, while the Skipped lines in the same summary stay blocking",
+             sum("Blocks: no" in body and "lands without it" in body for body in later) == 3 and sum("Blocks: no" not in body for body in later) == 2,
+             json.dumps([("Blocks: no" in body) for body in later]))
 
     says(35, "Closing summary:\n\n**Skipped**\n- Delete the legacy export path.\n")
     says(36, "Closing summary:\n\n**Owner decisions**\n- Publish the export feature to the App Store this week, or hold the release?\n")
@@ -328,13 +333,13 @@ def summary_scenario(run: Run) -> None:
     stuck = json_of(project("loop", "reconcile"))
     cover_waiting = next((r for r in stuck["entries"]["waiting_on_units"] if r["id"] == "sum-cover"), {})
     run.step("reconcile: a merged pull request whose body and commit titles claim every item resolved still leaves the unit in progress, because the claims never close an item",
-             sorted(cover_waiting.get("items", [])) == sorted(r["card"] for r in cards("sum-cover")) and "sum-cover" not in stuck["entries"]["merged"]
+             sorted(cover_waiting.get("items", [])) == sorted(r["card"] for r in cards("sum-cover") if "Blocks: no" not in task(r["card"])["body"]) and "sum-cover" not in stuck["entries"]["merged"]
              and state_of("sum-cover") not in ("merged", "done"), json.dumps(stuck["entries"]["waiting_on_units"])[:300])
     for flagged in [r for r in cards("sum-cover") if r["claimed_resolved"]]:
         assert project("item", "close", flagged["card"], "--resolution", "checked the readme and the settings page, the work is there")[0] == 0
     partial = json_of(project("loop", "reconcile"))
     run.step("item close: closing only the claimed items by a project bot with a recorded resolution does not release the unit while the other items are open",
-             "sum-cover" not in partial["entries"]["merged"] and len(cards("sum-cover")) == 2, json.dumps(partial["entries"]["waiting_on_units"])[:200])
+             "sum-cover" not in partial["entries"]["merged"] and len(cards("sum-cover")) == 3, json.dumps(partial["entries"]["waiting_on_units"])[:200])
     for rest in cards("sum-cover"):
         assert project("item", "close", rest["card"], "--resolution", "done in a follow-up unit")[0] == 0
     freed = json_of(project("loop", "reconcile"))

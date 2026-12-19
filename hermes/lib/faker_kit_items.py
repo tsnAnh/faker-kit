@@ -26,6 +26,7 @@ FOLLOW_UP_WORK = "follow_up_work"
 VERIFICATION_MISSING = "verification_missing"
 NOTE = "note"
 SUMMARY_CLASSES = (OWNER_QUESTION, BOT_DECISION, FOLLOW_UP_WORK, VERIFICATION_MISSING, NOTE)
+NONBLOCKING_WHERE = "follow-ups ("
 NEEDED = {OWNER_QUESTION: "Answer the owner question", BOT_DECISION: "Decide the open question with the safe default",
           FOLLOW_UP_WORK: "Do the follow-up", VERIFICATION_MISSING: "Verify what was left unverified"}
 OPEN = "open"
@@ -136,6 +137,9 @@ def summary_text(item: Item, unit: str) -> str:
                  "Take the recommended or safest default, then run "
                  "`faker-kit item close <card> --resolution \"<the decision and why>\"`; the kit posts it on the pull request as "
                  "`Decided: <decision> (default)`. The unit stays in progress until then.")
+    if item.cls == FOLLOW_UP_WORK and item.where.startswith(NONBLOCKING_WHERE):
+        close = ("The session listed this under Follow-ups, so it does not hold the pull request: it lands without it. Do the follow-up as its own unit and close this item with the unit id, "
+                 "or close it with `faker-kit item close <card> --resolution TEXT`; only the owner waives it, through the chief.")
     brief = ("Brief note: make this a unit with `faker-kit loop unit <unit-id>` under your own rules, then close this item with the unit id as the resolution.",) if item.cls == FOLLOW_UP_WORK else ()
     claim = ("The session claims this is already resolved. That is a claim, never proof: check the work yourself, then close it with a recorded resolution.\n"
              + wrap_untrusted("claim by the session", item.claimed)) if item.claimed else ""
@@ -174,6 +178,8 @@ def new_item_card(item: Item, project: str, bot: str, repo: str, unit: str, now:
         fields["Where"] = item.where[:200]
     if item.claimed:
         fields["Claimed"] = "resolved"
+    if summary and item.cls == FOLLOW_UP_WORK and item.where.startswith(NONBLOCKING_WHERE):
+        fields["Blocks"] = "no"
     if summary and item.cls in WORK_CLASSES:
         fields["Route"] = route_of_text(item.cls, item.quote)
         if owner_only_text(item.cls, item.quote):
@@ -203,7 +209,7 @@ def open_item(card: Card) -> bool:
 
 def blocking(cards: list[Card], project: str, unit: str) -> list[Card]:
     return [c for c in cards if is_item(c, project) and open_item(c) and c.header and c.header.fields.get("Source") == SOURCE_SUMMARY
-            and c.header.fields.get("Unit") == unit and c.header.fields.get("Item") != NOTE]
+            and c.header.fields.get("Unit") == unit and c.header.fields.get("Item") != NOTE and c.header.fields.get("Blocks") != "no"]
 
 
 def steer_record(header: Header) -> tuple[str, str] | None:

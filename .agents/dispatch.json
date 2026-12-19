@@ -1,11 +1,6 @@
 {
-  "backend": "claude",
-  "max_in_flight": 5,
   "forbidden_paths": [
-    "infra/",
-    "*.lock",
-    "bun.lock",
-    "package-lock.json"
+    "infra/"
   ],
   "trusted_dispatchers": [
     "tsnAnh"
