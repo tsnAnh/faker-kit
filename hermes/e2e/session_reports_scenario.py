@@ -163,14 +163,21 @@ def reports_scenario(run: Run, machine_yaml: str) -> None:
                     "for last; do :; done\nprintf '%s\\n' \"$last\" | grep -F 'X-Gitlab-Token' > " + str(run.root / "echoed.txt") + "\nfold -w 40 " + str(run.root / "echoed.txt") + "\nexit 1\n")
     echo.chmod(0o755)
     echoed = project("launch", "--brief-file", brief("launched-b"), env={"FAKER_KIT_CLAUDE_BIN": str(echo)})
-    echoed_logs = "".join(path.read_text(errors="replace") for path in run.home.rglob("launch-*.log")) if hasattr(run, "home") else ""
+    echo_logs = sorted(run.home.rglob("launch-*.log"), key=lambda path: path.stat().st_mtime)
+    echoed_logs = echo_logs[-1].read_text(errors="replace") if echo_logs else ""
     sent_text = (run.root / "echoed.txt").read_text() if (run.root / "echoed.txt").exists() else ""
     values = re.findall(r"X-Gitlab-Token: ([^'\s]+)|launch=([0-9a-f]{16})&|key=([0-9a-f]{32})&", sent_text)
     values = [v for row in values for v in row if v]
-    run.step("session reports: a session command that echoes part of the status rule and fails leaks no token, launch id or key in the launch failure, the launch log, or the card",
-             echoed[0] != 0 and not any(secret in echoed[1] + echoed[2] + echoed_logs + card("launched-b")["body"] for secret in (*secrets_here, *values))
-             and len(values) == 3 and not field("launched-b", "Launch-nonce"),
-             echoed[2][:200])
+    def squashed(text: str) -> str:
+        return re.sub(r"\s+", "", text)
+
+    seen = squashed(echoed[1] + echoed[2] + echoed_logs + card("launched-b")["body"])
+    run.step("session reports: a session command that echoes the status rule across wrapped lines and fails writes a launch log with the redaction marker and a sanitized failure, and neither "
+             "the failure, the log nor the card holds the token, launch id or key, even with line breaks removed",
+             echoed[0] != 0 and "exited 1 before starting a session" in echoed[2] and len(echo_logs) > 0 and echoed_logs.count("[redacted status credential]") >= 3
+             and len(values) == 3 and len(sent_text) > 200 and not any(squashed(secret) in seen for secret in (*secrets_here, *values))
+             and not field("launched-b", "Launch-nonce"),
+             json.dumps([echoed[0], len(echo_logs), echoed_logs.count("[redacted status credential]"), len(values), len(sent_text)]) + echoed[2][:120])
     flag.unlink()
     again = project("launch", "--brief-file", brief("launched-b"))
     second = STATUS_RULE.search(claude_log()[-1]["argv"][-1]) if again[0] == 0 else None

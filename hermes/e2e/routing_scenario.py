@@ -63,6 +63,14 @@ def routing_scenario(run: Run, routing: ModuleType) -> None:
              code == 0 and mac(printed, MAPPED_PROJECT) and printed.get("routing") == "backend: t3code (NEEDS-MAC-TEST: yes, SwiftUI settings screen)"
              and claude_calls(run) == start + 1 and "max_in_flight" in str(printed.get("notice", "")), err or json.dumps(printed)[:300])
 
+    shipped = (HERMES.parent / ".agents" / "dispatch.json").read_text()
+    dispatch(run, shipped)
+    code, printed, err = launch(run, "shipped-no.md", "NEEDS-MAC-TEST: no docs only")
+    code2, printed2, err2 = launch(run, "shipped-yes.md", "NEEDS-MAC-TEST: yes SwiftUI settings screen")
+    run.step("shipped dispatch.json: with this repository's own file, no routes to Claude Code cloud and yes prints the T3 call, both with no ignored-setting notice, and the file is never edited",
+             code == 0 and cloud(printed) and "notice" not in printed and code2 == 0 and mac(printed2, MAPPED_PROJECT) and "notice" not in printed2
+             and run.gh_now()["files"][".agents/dispatch.json"] == shipped, err or err2 or json.dumps([printed, printed2])[:300])
+
     remove_dispatch(run)
     code, printed, err = launch(run, "no-file-no.md", "NEEDS-MAC-TEST: no scripts only")
     code2, printed2, err2 = launch(run, "no-file-yes.md", "NEEDS-MAC-TEST: YES iOS simulator run")
