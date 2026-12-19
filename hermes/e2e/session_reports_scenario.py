@@ -157,6 +157,20 @@ def reports_scenario(run: Run, machine_yaml: str) -> None:
     refused = project("launch", "--brief-file", brief("launched-b"), env={"E2E_CLAUDE_FAIL": str(flag)})
     run.step("session reports: a launch whose session fails to start releases the card, leaves no nonce on it and no report file",
              refused[0] != 0 and not field("launched-b", "Launch-nonce") and not reports().path("launched-b").exists(), refused[2][:200])
+    echo = run.root / "claude-echo"
+    echo.write_text("#!/bin/sh\n[ \"$1\" = \"--version\" ] && { echo '2.0.0 (Claude Code)'; exit 0; }\n"
+                    "[ \"$1\" = auth ] && { echo '{\"loggedIn\": true}'; exit 0; }\n"
+                    "for last; do :; done\nprintf '%s\\n' \"$last\" | grep -F 'X-Gitlab-Token' > " + str(run.root / "echoed.txt") + "\nfold -w 40 " + str(run.root / "echoed.txt") + "\nexit 1\n")
+    echo.chmod(0o755)
+    echoed = project("launch", "--brief-file", brief("launched-b"), env={"FAKER_KIT_CLAUDE_BIN": str(echo)})
+    echoed_logs = "".join(path.read_text(errors="replace") for path in run.home.rglob("launch-*.log")) if hasattr(run, "home") else ""
+    sent_text = (run.root / "echoed.txt").read_text() if (run.root / "echoed.txt").exists() else ""
+    values = re.findall(r"X-Gitlab-Token: ([^'\s]+)|launch=([0-9a-f]{16})&|key=([0-9a-f]{32})&", sent_text)
+    values = [v for row in values for v in row if v]
+    run.step("session reports: a session command that echoes part of the status rule and fails leaks no token, launch id or key in the launch failure, the launch log, or the card",
+             echoed[0] != 0 and not any(secret in echoed[1] + echoed[2] + echoed_logs + card("launched-b")["body"] for secret in (*secrets_here, *values))
+             and len(values) == 3 and not field("launched-b", "Launch-nonce"),
+             echoed[2][:200])
     flag.unlink()
     again = project("launch", "--brief-file", brief("launched-b"))
     second = STATUS_RULE.search(claude_log()[-1]["argv"][-1]) if again[0] == 0 else None
