@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import copy
+import fcntl
 import hashlib
 import hmac
 import http.client
@@ -143,7 +144,7 @@ from faker_kit_guard.policy import (
     load_policy,
     parse_policy,
 )
-from faker_kit_guard.t3code import SECRET_SHAPES, started_threads
+from faker_kit_guard.t3code import SECRET_SHAPES, seen_project_list, started_threads
 from faker_kit_hooks import EVENT_LAYERS, Answered, identity_verdict, repair_step, stale_events, stale_state, verdict
 from faker_kit_host import GITHUB_CODES, Tool, clean, envelope, reconcile_tunnel, run_tool
 from faker_kit_import import GITHUB_REPO, ImportRefused
@@ -197,6 +198,8 @@ from faker_kit_machine import (
     secret_env,
     stale_hook,
     stale_route,
+    with_machine_t3code_projects,
+    with_t3code_projects,
 )
 from faker_kit_merge import (
     CI_STUCK_KINDS,
@@ -316,7 +319,19 @@ from faker_kit_story_reader import NOBODY, Followed, asks_by_unit, conflict_rows
 from faker_kit_story_reader import Reader as StoryReader
 from faker_kit_subscriptions import SUBSCRIPTIONS_FILE, SubscriptionsError, read_store, sync_subscriptions
 from faker_kit_summary_scan import Tally, settle_summary, summary_lines, summary_of
-from faker_kit_t3code import READ_BACK_BYTES, T3CodeLauncher, check_t3code_backend, held_t3code, parse_settings, unit_id, unused_launch, verify_thread
+from faker_kit_t3code import (
+    READ_BACK_BYTES,
+    SEEDED_PROJECTS,
+    T3CodeLauncher,
+    check_listed_project,
+    check_t3code_backend,
+    held_t3code,
+    mapped_project,
+    parse_settings,
+    unit_id,
+    unused_launch,
+    verify_thread,
+)
 from faker_kit_text import pull_numbers
 from faker_kit_text import refresh as refresh_text
 from faker_kit_thread import NEEDS_DECISION, NEEDS_REPORT, THREAD_ID, THREAD_STATES, USAGE, park, record, verdict_for
@@ -383,9 +398,9 @@ UPDATED_AT = re.compile(r"\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z")
 LOOP_ACTIONS = {"chief": ("show", "set", "digest", "migrate", "reconcile", "backfill", "close", "check", "align", "title", "ci", "asks", "story", "told"),
                 "project": ("show", "set", "migrate", "unit", "reconcile", "ready", "land", "backfill", "close", "check", "title", "thread")}
 ROLE_COMMANDS = {
-    "project": {"launch", "merge", "status", "andon", "incidents", "issues", "loop", "news", "session", "item", "pickup", "host", "packet", "gateway", "batch"},
-    "bootstrap": {"add-project", "launch", "status", "andon", "refresh", "import", "gateway", "webhooks"},
-    "chief": {"status", "handoff", "packet", "loop", "item", "add-project", "merge", "refresh", "pickup", "host", "gateway", "webhooks", "canary"},
+    "project": {"launch", "merge", "status", "andon", "incidents", "issues", "loop", "news", "session", "item", "pickup", "host", "packet", "gateway", "batch", "t3"},
+    "bootstrap": {"add-project", "launch", "status", "andon", "refresh", "import", "gateway", "webhooks", "t3"},
+    "chief": {"status", "handoff", "launch", "packet", "loop", "item", "add-project", "merge", "refresh", "pickup", "host", "gateway", "webhooks", "canary", "t3"},
 }
 HOST_BOT_ROLES = ("chief", "project")
 CANARY_FEATURE = "canary"
@@ -626,7 +641,8 @@ class Kit:
         if target is None:
             return checks.report()
         backend = self.launch_override(caller, project, target, backend, checks)
-        text = checks.run(lambda: self.brief_text(caller.name if caller else "default", brief_file))
+        brief_owner = target.name if caller is not None and caller.role == "chief" else caller.name if caller else "default"
+        text = checks.run(lambda: self.brief_text(brief_owner, brief_file))
         route = None
         if text is not None:
             text = text.strip()
@@ -805,6 +821,33 @@ class Kit:
         if found.refusal:
             checks.run(partial(self.refuse, found.refusal))
         return found
+
+    def t3_map(self, caller: Bot | None, repo: str, project: str, listing: bytes | None) -> dict:
+        check_repo(repo)
+        found = mapped_project(project)
+        key = repo.lower()
+        if caller is not None and caller.role == "project" and str(caller.repo).lower() != repo.lower():
+            raise Refused(f"{caller.name} maps only its own repository {caller.repo}; the chief or the bootstrap bot maps another one")
+        if caller is not None and key not in {str(bot.repo).lower() for bot in self.policy().projects().values()}:
+            raise Refused(f"{repo} is not a project on this machine, so a bot does not map it; faker-kit status --all lists the projects and the bootstrap bot's add-project creates one")
+        if listing is None and caller is not None:
+            raise Refused(f"a bot maps only a project it found in the t3_project_list result: pipe that result to faker-kit t3 map {repo} {found} --list-stdin")
+        if listing is not None:
+            check_listed_project(listing, repo, found, (lambda digest: seen_project_list(self.home, caller.name, digest, self.now())) if caller is not None else None)
+        with (self.home / "t3-map.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            held = self.policy().t3code_projects
+            if caller is not None and any(other != key and project_id == found for other, project_id in {**SEEDED_PROJECTS, **held}.items()):
+                raise Refused(f"T3 project {found} already belongs to another repository; a bot maps a project to one repository only, and the owner maps a shared one from their own shell")
+            kept = self.home / "machine.yaml"
+            kept_text = with_machine_t3code_projects(kept.read_text(), {**load_machine(kept).t3code_projects, key: found}) if kept.exists() else None
+            if kept_text is not None and parse_machine_text(kept_text).t3code_projects.get(key) != found:
+                raise Refused("machine.yaml would not hold the mapping after the write, so nothing was changed; the owner adds it under guard.t3code_projects")
+            if held.get(key) != found:
+                self.write_guard(with_t3code_projects((self.home / "guard.yaml").read_text(), {**held, key: found}))
+            if kept_text is not None and kept_text != kept.read_text():
+                self.write_private(kept, kept_text)
+        return {"repo": key, "project": found, "mapped": True, "machine_file": kept_text is not None, "next": "run the launch again"}
 
     def held_t3_launch(self, caller: Bot | None, target: Bot, unit: str | None, dispatch: Dispatch | None) -> tuple[Kanban, Card] | None:
         if unit is None or dispatch is None or dispatch.backend != T3CODE_BACKEND or caller is None or caller.role != "project" or not cutover(self.home):
@@ -4636,6 +4679,13 @@ def parser() -> argparse.ArgumentParser:
     cmd.add_argument("--backend", help="t3code: launch this one unit on T3 Code on the owner's Mac, for a brief whose NEEDS-MAC-TEST line says yes; a project bot only, for its own repository")
     cmd.add_argument("--check", action="store_true", help="run every refusal launch would run, print them all, and start nothing")
     cmd.add_argument("--show-prompt", action="store_true", help="implies --check: print the first message a session gets and its size per component; starts and claims nothing")
+    cmd = sub.add_parser("t3", description="Map a repository to its T3 Code project: faker-kit t3 map OWNER/REPO PROJECT-ID --list-stdin. The id is the UUID t3_project_list shows; "
+                         "launch prints this command when the kit holds no project for the repository; it writes guard.yaml and machine.yaml, so an install keeps it")
+    steps = cmd.add_subparsers(dest="step", required=True)
+    step = steps.add_parser("map")
+    step.add_argument("repo")
+    step.add_argument("project")
+    step.add_argument("--list-stdin", action="store_true", help="the t3_project_list result on stdin; the project's repository URL must match OWNER/REPO")
     cmd = sub.add_parser("merge", allow_abbrev=False)
     cmd.add_argument("--pr", type=int)
     cmd.add_argument("--project")
@@ -4808,6 +4858,8 @@ def run_command(args: argparse.Namespace, kit: Kit, who: str, stdin: IO[bytes]) 
         return kit.add_project_envelope(added) if args.json else added
     if args.command == "launch":
         return kit.launch(caller, args.project, args.brief_file, args.model, args.effort, args.check, args.show_prompt, args.backend, args.origin)
+    if args.command == "t3":
+        return kit.t3_map(caller, args.repo, args.project, stdin.read(READ_BACK_BYTES + 1) if args.list_stdin else None)
     if args.command == "merge":
         return kit.merge_command(caller, args.pr, args.project, args.owner_approved, args.wait, args.everything, args.all_projects, args.match, args.cancel, args.pending)
     if args.command == "import":

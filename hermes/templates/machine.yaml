@@ -30,7 +30,7 @@ guard:
   max_in_flight_total: 500
   max_in_flight_per_project: 50
   max_in_flight_t3code: 4
-  # T3 Code projects for `faker-kit launch --backend t3code`, by repository. The kit ships a few; a line here wins.
+  # T3 Code projects for `faker-kit launch --backend t3code`, by repository. The kit ships a few; a line here wins. `faker-kit t3 map OWNER/REPO <project-id>` adds one here and in guard.yaml; an install replaces the whole guard.yaml map with this list.
   # t3code_projects:
   #   OWNER/REPO: <T3 project id>
   # Incident settings for `faker-kit incidents`, by repository. They stay on this machine, never in the repository.
