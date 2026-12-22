@@ -1361,9 +1361,10 @@ def launch_scenario(run: Run) -> None:
     chief = chief_skill.all_text()
     run.step("the chief skill runs an owner-invoked skill in its own turn and never hands the skill to a bot",
              "runs in your own turn, with your own tools" in chief and "Never hand the skill itself to a project bot or a cloud session." in chief, "")
-    run.step("the chief skill reads the code and asks the owner once before any handoff, skips that only for an obvious bug fix, and never approves a new pattern unasked",
+    run.step("the chief skill reads the code before any handoff, asks the owner only when the request is unclear, hands parts out in the same turn otherwise, "
+             "and never approves a new pattern unasked",
              "Before any `faker-kit handoff` or brief, read the files the change touches" in chief and "batch every open requirement into ONE `clarify` to the owner" in chief
-             and "Skip the clarify only for a pure bug fix whose expected behaviour is already obvious from the report." in chief
+             and "Ask only when the request is unclear" in chief and "hand the parts out in that same turn, with no question and no approval of the split" in chief
              and "Never approve a bot's design choice that adds a new pattern (a switch, screen, flag) without asking the owner." in chief
              and "then a line `Owner decisions: <the `owner_decisions` line `faker-kit handoff` printed>`, then a line `Requirements packet:" in chief, "")
     templates = [(HERMES / "templates" / name).read_text() for name in ("fix-issue-brief.md",)]
@@ -2808,10 +2809,10 @@ def install_scenario(run: Run, work: Path) -> None:
     chief_jobs_file = hermes / "profiles" / CHIEF / "jobs.json"
     chief_jobs = {j["name"]: j for j in json.loads(chief_jobs_file.read_text())} if chief_jobs_file.exists() else {}
     chief_soul = (hermes / "profiles" / CHIEF / "SOUL.md").read_text()
-    run.step("install.sh makes the chief an engineering lead that owns the loop: weekday loop and digest jobs, a briefs folder, and its role prompt",
+    run.step("install.sh makes the chief an engineering lead that owns the loop: daily loop and digest jobs, a briefs folder, and its role prompt",
              sorted(chief_jobs) == ["faker-kit-digest", "faker-kit-kanban-cleanup", "faker-kit-loop", "faker-kit-webhooks"] and all(j["enabled"] for j in chief_jobs.values())
              and all(j["skill"] == "chief" for n, j in chief_jobs.items() if n != "faker-kit-webhooks")
-             and chief_jobs["faker-kit-loop"]["schedule"] == "0 13,18 * * 1-5" and chief_jobs["faker-kit-digest"]["schedule"] == "0 9 * * 1-5"
+             and chief_jobs["faker-kit-loop"]["schedule"] == "0 13,18 * * *" and chief_jobs["faker-kit-digest"]["schedule"] == "0 9 * * *"
              and all(j["deliver"] == f"bot-chat:{CHIEF}" for j in chief_jobs.values()) and all("[SILENT]" in j["prompt"] for n, j in chief_jobs.items() if n != "faker-kit-webhooks")
              and (new / "briefs" / CHIEF).is_dir() and chief_soul.startswith((HERMES / "profiles" / "chief" / "SOUL.md").read_text().rstrip())
              and (hermes / "profiles" / CHIEF / "skills" / "chief").is_symlink(),

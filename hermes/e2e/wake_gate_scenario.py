@@ -1422,9 +1422,11 @@ class Gates:
              self.woke(both, LOOP_REASON) and json.loads(both.stdout.splitlines()[2]) == {"due_waiting": due, "to_report": [news]}, self.say(both))
         closed = part(16, "merged", prs=[22])
         dropped = part(17, "abandoned", prs=[23])
-        sorted_report = serve_loop([], [news, closed, dropped])
-        step("a merged or abandoned part under to_report goes to bot_report, never to_report, so the chief reports it without a card, and a blocked or ready-to-merge part stays under to_report",
-             self.woke(sorted_report, LOOP_REASON) and json.loads(sorted_report.stdout.splitlines()[2]) == {"due_waiting": [], "to_report": [news], "bot_report": [closed, dropped]},
+        kept = part(18, "taken-back", prs=[24])
+        sorted_report = serve_loop([], [news, closed, dropped, kept])
+        step("a merged or abandoned part goes to outcome_parts, so the chief tells its outcome, a taken-back part to bot_report, and a blocked or ready-to-merge part to to_report",
+             self.woke(sorted_report, LOOP_REASON) and json.loads(sorted_report.stdout.splitlines()[2])
+             == {"due_waiting": [], "to_report": [news], "outcome_parts": [closed, dropped], "bot_report": [kept]},
              self.say(sorted_report))
         bad = {"faker-kit loop --all exits non-zero": (lambda: self.program("loop", loop_json([]), code=1, err="faker-kit: refused: the loop store cannot be read"), "faker-kit loop --all exited 1"),
                "faker-kit loop --all prints no JSON": (lambda: self.program("loop", "nothing"), "faker-kit loop --all printed no JSON"),
@@ -1610,7 +1612,7 @@ class Gates:
             if not wakes(done.stdout):
                 return []
             report = json.loads(done.stdout.splitlines()[2])
-            return [*report.get("owner_story", []), *report.get("bot_story", [])]
+            return [*report.get("owner_story", []), *report.get("outcomes", []), *report.get("bot_story", [])]
 
         def heard() -> list[dict]:
             rows = told()
@@ -1726,6 +1728,13 @@ class Gates:
         left = json.loads(after_bots.stdout.splitlines()[2]) if wakes(after_bots.stdout) else {}
         step("story: marking the bot-handled keys told with no card leaves only the owner's row, and the gate then shows no bot_story",
              marked_bots.returncode == 0 and "bot_story" not in left and sorted(r["pr"] for r in left.get("owner_story", [])) == [91, 95], json.dumps(left)[:400])
+        landed = story_row(96, origin="owner", state="merged", merged_ago=30.0)
+        (self.gates.parent / "chief-news" / f"{self.bot}.json").write_text(json.dumps({"sent": [], "story": {"at": time.time(), "rows": [landed]}}))
+        noisy = self.mark_told(*(f"shop#96|msg|{n}" for n in range(1, 5)))
+        ended = self.tick(LOOP)
+        outcome = json.loads(ended.stdout.splitlines()[2]) if wakes(ended.stdout) else {}
+        step("story: a merged pull request of the owner's work is listed under outcomes, even after its four messages, so the owner always hears how the work ended",
+             noisy.returncode == 0 and [(r["pr"], r["events"]) for r in outcome.get("outcomes", [])] == [(96, ["merged"])] and "bot_story" not in outcome, json.dumps(outcome)[:400])
         if held is None:
             units.unlink()
         else:

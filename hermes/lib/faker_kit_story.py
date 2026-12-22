@@ -19,6 +19,7 @@ CONFLICT = "conflict"
 CONFLICT_KEY_PREFIX = "conflict|"
 EVENTS = (RED, STUCK, GREEN, OWNER_DECIDES, MERGED, DONE)
 ONCE_PER_PULL = (MERGED, DONE)
+ALWAYS_TOLD = (OWNER_DECIDES, MERGED)
 MESSAGE = "msg"
 MAX_MESSAGES = 4
 STUCK_IDLE_SECONDS = 90 * 60
@@ -197,7 +198,7 @@ def decide(seen: Seen, scope: str, told: Collection[str]) -> Story | None:
     else:
         events = []
     if messages_of(scope, told) >= MAX_MESSAGES:
-        events = [event for event in events if event == OWNER_DECIDES]
+        events = [event for event in events if event in ALWAYS_TOLD]
     if not events:
         return None
     phase = phase_of(scope, told)
