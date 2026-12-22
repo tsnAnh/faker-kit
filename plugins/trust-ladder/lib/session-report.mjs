@@ -4,6 +4,7 @@ import path from "node:path";
 
 const STATE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const SEND_TIMEOUT_MS = 4000;
+const BEAT_EVERY_MS = 5 * 60 * 1000;
 const SUMMARY_CHARS = 12_000;
 const TRANSCRIPT_HEAD_BYTES = 1024 * 1024;
 const STATUS_COMMAND = new RegExp(
@@ -23,8 +24,35 @@ export function reportsDir(env = process.env) {
   return path.join(env.CLAUDE_PLUGIN_DATA || path.join(os.tmpdir(), "faker-kit"), "reports");
 }
 
-function stateFile(dir, sessionId) {
-  return path.join(dir, `${String(sessionId || "default").replace(/[^A-Za-z0-9_.-]/g, "_")}.json`);
+function sessionFile(dir, sessionId, kind) {
+  return path.join(dir, `${String(sessionId || "default").replace(/[^A-Za-z0-9_.-]/g, "_")}.${kind}`);
+}
+
+const stateFile = (dir, sessionId) => sessionFile(dir, sessionId, "json");
+const beatFile = (dir, sessionId) => sessionFile(dir, sessionId, "beat");
+
+function createdStamp(file) {
+  try {
+    fs.writeFileSync(file, "", { flag: "wx", mode: 0o600 });
+    return true;
+  } catch (err) {
+    if (err.code === "EEXIST") return false;
+    throw err;
+  }
+}
+
+function claimBeat(file, now) {
+  if (createdStamp(file)) return true;
+  const stale = (name) => now - fs.statSync(name).mtimeMs >= BEAT_EVERY_MS;
+  if (!stale(file)) return false;
+  const taken = `${file}.${process.pid}`;
+  fs.renameSync(file, taken);
+  if (!stale(taken)) {
+    fs.renameSync(taken, file);
+    return false;
+  }
+  fs.rmSync(taken, { force: true });
+  return createdStamp(file);
 }
 
 export function loadReporting(dir, sessionId) {
@@ -59,12 +87,14 @@ export function pruneReporting(dir, now = Date.now()) {
   if (!fs.existsSync(dir)) return;
   for (const name of fs.readdirSync(dir)) {
     const file = path.join(dir, name);
-    if (fs.statSync(file).mtimeMs < now - STATE_TTL_MS) fs.rmSync(file, { force: true });
+    if (!fs.existsSync(file) || fs.statSync(file).mtimeMs >= now - STATE_TTL_MS) continue;
+    fs.rmSync(file, { force: true });
+    if (name.endsWith(".json")) fs.rmSync(file.replace(/\.json$/, ".beat"), { force: true });
   }
 }
 
-export async function sendReport(config, state, post = fetch, summary = "") {
-  const body = new URLSearchParams({ unit: config.unit, launch: config.launch, key: config.key, state, note: "", ...(summary && { summary }) });
+export async function sendReport(config, state, post = fetch, summary = "", beat = false) {
+  const body = new URLSearchParams({ unit: config.unit, launch: config.launch, key: config.key, state, note: "", ...(summary && { summary }), ...(beat && { beat: "1" }) });
   await post(config.url, {
     method: "POST",
     headers: { "X-Gitlab-Token": config.token, "Content-Type": "application/x-www-form-urlencoded" },
@@ -93,6 +123,11 @@ export async function handleReport(event, input, { dir = reportsDir(), post } = 
       saveReporting(dir, input.session_id, config);
     }
     if (config) await sendReport(config, "working", post);
+    return;
+  }
+  if (event === "beat") {
+    const config = loadReporting(dir, input.session_id);
+    if (config && claimBeat(beatFile(dir, input.session_id), Date.now())) await sendReport(config, "working", post, "", true);
     return;
   }
   if (event === "stop") {
