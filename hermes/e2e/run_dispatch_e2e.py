@@ -351,6 +351,8 @@ if args[0] == "api":
         read_fails("workflows_tree")
         wanted = urllib.parse.parse_qs(split.query).get("ref", [""])[0]
         sha = state.get("workflow_trees", {}).get(wanted, "workflows-main")
+        if sha is False:
+            fail("gh: Not Found (HTTP 404)")
         answer([{"name": "workflows", "type": "dir", "sha": sha}] if sha else [{"name": "CODEOWNERS", "type": "file", "sha": "co"}])
     elif route.startswith(prefix + "/contents/"):
         name = route[len(prefix + "/contents/"):]
@@ -1707,6 +1709,26 @@ def merge_scenario(run: Run) -> None:
 
     push_only = ci_run(event="push", pull_requests=[])
     rebase_hint = "workflows differ from main; rebase onto main"
+    def status_lines() -> tuple[int, dict[str, str], str]:
+        code, out, err = run.kit("status")
+        return code, {row.split(" ", 1)[0]: row for row in out.splitlines() if row.startswith("#")}, err.strip()
+
+    open_gates(run, 1, head)
+    _, before, _ = status_lines()
+    run.update_gh(lambda state: state.__setitem__("workflow_trees", {head: False}))
+    code, lines, err = status_lines()
+    run.step("status prints every pull request and exits 0 when a head has no .github folder, with its real merge state",
+             code == 0 and lines.get("#1", "").endswith(" | ready to merge") and len(lines) > 1 and lines == before, " | ".join(lines.values()) or err)
+    for name, trees in (("neither the head nor main has a .github folder", {head: False, "main": False}), ("only main has no .github folder", {"main": False})):
+        open_gates(run, 1, head)
+        run.update_gh(push_only)
+        run.update_gh(lambda state, trees=trees: state.__setitem__("workflow_trees", trees))
+        result = run.merge(1)
+        code, out, err = run.kit("status")
+        line = next((row for row in out.splitlines() if row.startswith("#1 ")), "")
+        run.step(f"a push run does not count when {name}, and status still prints the line",
+                 refused(result, ci_needle) and refused(result, rebase_hint) and untouched(result) and code == 0 and ci_needle in line,
+                 result[2].strip() + " | " + (line or err.strip()))
     for name, tree in (("workflows that differ from the default branch's", "workflows-stale"), ("no workflows folder", None)):
         open_gates(run, 1, head)
         run.update_gh(push_only)
