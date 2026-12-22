@@ -16,7 +16,7 @@ SECTION = ".agents/dispatch.json t3code"
 SETTINGS = ("project", "base_ref", "provider", "model")
 IGNORED_SETTINGS = ("max_in_flight",)
 PROJECT_ID = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._:-]{0,199}\Z")
-PROJECT_UUID = re.compile(r"\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
+PROJECT_UUID = re.compile(r"\A(?:mcp:)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
 PROJECT_PATH = re.compile(r"\A/[^\x00-\x1f\x7f]{1,4095}\Z")
 REF = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._/-]{0,199}\Z")
 SLUG = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}\Z")
@@ -96,7 +96,7 @@ def parse_settings(section: object, default_branch: str) -> T3Settings:
 def mapped_project(project: str) -> str:
     found = project.lower()
     if not PROJECT_UUID.match(found):
-        raise Refused("a T3 project id is the UUID that t3_project_list shows for the project; run it, take the id of the project for this repository, and map that")
+        raise Refused("a T3 project id is the UUID that t3_project_list shows for the project (keep an mcp: in front); run it, take the id of the project for this repository, and map that")
     return found
 
 
