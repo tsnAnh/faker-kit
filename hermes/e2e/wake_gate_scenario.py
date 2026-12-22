@@ -30,7 +30,7 @@ STUCK_REASON = "a unit session shows no push or status past its expected time, o
 RUN_FAILED = "the job's previous run after the last wake did not finish ok"
 SHAPE = "faker-kit loop --all printed an unexpected report shape"
 NO_PRS_PART = {"id": 1, "project": "shop", "state": "waiting", "waits_on": None}
-LOOP_REASON = "a waiting part is due, a part has news for the owner, something waits on the owner, or a pull request of the owner's work has a turn to tell"
+LOOP_REASON = "a waiting part is due, a part has news for the owner, something waits on the owner, or the owner's work has a turn to tell or went quiet"
 ISSUES_REASON = "faker-kit issues lists 1 issue(s) to handle"
 NO_PULLS = "no open pull requests"
 NOTICE_PREFIX = "faker-kit notice:"
@@ -1728,6 +1728,18 @@ class Gates:
         left = json.loads(after_bots.stdout.splitlines()[2]) if wakes(after_bots.stdout) else {}
         step("story: marking the bot-handled keys told with no card leaves only the owner's row, and the gate then shows no bot_story",
              marked_bots.returncode == 0 and "bot_story" not in left and sorted(r["pr"] for r in left.get("owner_story", [])) == [91, 95], json.dumps(left)[:400])
+        for event, route in (("silent", "outcomes"), ("not-picked-up-2h", "outcomes"), ("not-picked-up", "bot_story")):
+            quiet_key = "silent|shop|csv-97|1766000000" if event == "silent" else f"unpicked|shop|7|1766000000|{120 if event.endswith('2h') else 30}"
+            with self.fake_wrapper():
+                self.program("loop", loop_json([]))
+                self.program("loop-story", json.dumps({"story": [{"project": "shop", "line": "x", "events": [event], "keys": [quiet_key]}], "scopes": [], "forget": []}))
+                shown_quiet = self.tick(LOOP)
+                self.program("loop-story", None)
+                self.program("loop", None)
+            routed = json.loads(shown_quiet.stdout.splitlines()[2]) if wakes(shown_quiet.stdout) else {}
+            taken = self.mark_told(quiet_key)
+            step(f"story: a {event} row reaches the chief under {route} and never as a card, and its key can be marked told",
+                 [row["events"] for row in routed.get(route, [])] == [[event]] and "owner_story" not in routed and taken.returncode == 0, self.say(shown_quiet) + taken.stderr)
         landed = story_row(96, origin="owner", state="merged", merged_ago=30.0)
         (self.gates.parent / "chief-news" / f"{self.bot}.json").write_text(json.dumps({"sent": [], "story": {"at": time.time(), "rows": [landed]}}))
         noisy = self.mark_told(*(f"shop#96|msg|{n}" for n in range(1, 5)))

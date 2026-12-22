@@ -42,6 +42,8 @@ KEY = re.compile(r"\A[0-9a-f]{32}\Z")
 NEVER_STARTED_SECONDS = 20 * 60
 IDLE_SECONDS = 15 * 60
 IDLE_THRESHOLDS = (IDLE_SECONDS, 3 * IDLE_SECONDS)
+QUIET_SECONDS = 30 * 60
+BEAT = "1"
 NOTE_CHARS = 300
 ANSWER_CHARS = 2000
 FOLLOWUP_CHARS = 6000
@@ -88,6 +90,7 @@ class Fields:
     note: str
     session: str
     summary: str = ""
+    beat: bool = False
 
 
 def reporting_for(webhook_url: str | None, bot: str, project: str, webhook_secret: str) -> Reporting | None:
@@ -114,6 +117,23 @@ class Report:
     head: str = ""
     summary: str = ""
     summary_at: float | None = None
+    alive: float | None = None
+    beats: bool = False
+
+    @property
+    def heard_at(self) -> float:
+        return self.at if self.alive is None else self.alive
+
+    @property
+    def unanswered(self) -> bool:
+        return self.at > self.heard_at
+
+    def quiet_since(self, now: float) -> float | None:
+        effective = self.effective
+        since = max(self.heard_at, self.at)
+        if not self.beats or effective is None or effective[0] != WORKING or self.unit.endswith(VERIFY_SUFFIX) or now - since < QUIET_SECONDS:
+            return None
+        return since
 
     @property
     def reported(self) -> bool:
@@ -186,14 +206,15 @@ def read_report(path: Path) -> Report | None:
     return Report(unit, nonce, launched, session if isinstance(session, str) else None, state, text_of(data.get("note")), at,
                   explicit if isinstance(explicit, str) else None, text_of(data.get("explicit_note")), number(data.get("explicit_at")),
                   number(data.get("answering")), number(data.get("answered")), bound if isinstance(bound, int) and not isinstance(bound, bool) else None,
-                  text_of(data.get("head")), text_of(data.get("summary")), number(data.get("summary_at")))
+                  text_of(data.get("head")), text_of(data.get("summary")), number(data.get("summary_at")),
+                  number(data.get("alive")), data.get("beats") is True)
 
 
 def fields_of(report: Report) -> dict[str, object]:
     return {"version": VERSION, "unit": report.unit, "nonce": report.nonce, "launched": report.launched, "session": report.session, "state": report.state, "note": report.note,
             "at": report.at, "explicit_state": report.explicit_state, "explicit_note": report.explicit_note, "explicit_at": report.explicit_at,
             "answering": report.answering, "answered": report.answered, "pr": report.pr, "head": report.head,
-            "summary": report.summary, "summary_at": report.summary_at}
+            "summary": report.summary, "summary_at": report.summary_at, "alive": report.alive, "beats": report.beats}
 
 
 def parse_report(raw: bytes, known: tuple[str, ...] = ()) -> Fields:
@@ -206,7 +227,7 @@ def parse_report(raw: bytes, known: tuple[str, ...] = ()) -> Fields:
     if not isinstance(data, dict):
         raise ReportRefused("the report is not a JSON object")
     found: dict[str, str] = {}
-    for name in ("unit", "launch", "key", "state", "note", "session"):
+    for name in ("unit", "launch", "key", "state", "note", "session", "beat"):
         value = data.get(name, "")
         if not isinstance(value, str) or len(value) > FIELD_CHARS:
             raise ReportRefused("the report holds a field that is not short text")
@@ -220,9 +241,11 @@ def parse_report(raw: bytes, known: tuple[str, ...] = ()) -> Fields:
         raise ReportRefused("the report carries no valid launch")
     if found["state"] not in STATES:
         raise ReportRefused("the report names no known state")
+    if found["beat"] not in ("", BEAT) or (found["beat"] and found["state"] != WORKING):
+        raise ReportRefused("the report carries a sign of life it does not know")
     if found["session"] and not SESSION_ID.match(found["session"]):
         found["session"] = ""
-    return Fields(found["unit"], found["launch"], found["key"], found["state"], clean_note(found["note"], known), found["session"], clean_summary(said, known))
+    return Fields(found["unit"], found["launch"], found["key"], found["state"], clean_note(found["note"], known), found["session"], clean_summary(said, known), bool(found["beat"]))
 
 
 class SessionReports:
@@ -244,6 +267,10 @@ class SessionReports:
 
     def read(self, unit: str) -> Report | None:
         return read_report(self.path(unit)) if UNIT.match(unit) else None
+
+    def current(self, unit: str, nonce: str) -> Report | None:
+        report = self.read(unit)
+        return report if report is not None and report.nonce == nonce else None
 
     def rested_at(self, unit: str) -> float | None:
         report = self.read(unit)
@@ -278,20 +305,20 @@ class SessionReports:
             else:
                 self.write(before)
 
-    def record(self, unit: str, nonce: str, state: str, note: str, session: str = "", summary: str = "") -> Outcome:
+    def record(self, unit: str, nonce: str, state: str, note: str, session: str = "", summary: str = "", heard: bool = True) -> Outcome:
         with self.locked():
             found = self.read(unit)
             if found is None or not hmac.compare_digest(found.nonce, nonce):
                 raise ReportRefused("the report is not for this unit's current launch")
             now = self.now()
             known = session or found.session
+            found = replace(found, alive=now if heard else found.heard_at)
             said = bool(summary) and summary != found.summary
             if said:
                 found = replace(found, summary=summary, summary_at=now)
             if state in WAKING:
                 if found.explicit_state == state and found.explicit_note == note and found.explicit_at is not None:
-                    if said:
-                        self.write(found)
+                    self.write(found)
                     return Outcome(state, said, not said)
                 self.write(replace(found, session=known, state=state, note=note, at=now, explicit_state=state, explicit_note=note, explicit_at=now, answering=None, answered=None))
                 return Outcome(state, True, False)
@@ -300,6 +327,16 @@ class SessionReports:
             else:
                 self.write(replace(found, session=known, state=WORKING, note="", at=now, explicit_state=None, explicit_note="", explicit_at=None, answering=None, answered=None))
             return Outcome(state, said, False)
+
+    def beat(self, unit: str, nonce: str) -> Outcome:
+        with self.locked():
+            found = self.read(unit)
+            if found is None or not hmac.compare_digest(found.nonce, nonce):
+                raise ReportRefused("the report is not for this unit's current launch")
+            now = self.now()
+            started = found if found.reported else replace(found, state=WORKING, at=now)
+            self.write(replace(started, alive=now, beats=True))
+            return Outcome(WORKING, False, False)
 
     def begin_answer(self, unit: str) -> Report:
         with self.locked():
@@ -328,7 +365,7 @@ class SessionReports:
             now = self.now()
             for path in sorted(self.folder.glob("*.json")):
                 report = read_report(path)
-                if report is None or path.name.startswith(".") or (report.unit not in keep or now - max(report.at, report.launched) >= KEEP_SECONDS):
+                if report is None or path.name.startswith(".") or (report.unit not in keep or now - max(report.at, report.heard_at, report.launched) >= KEEP_SECONDS):
                     with contextlib.suppress(OSError):
                         path.unlink()
                     removed.append(path.stem)
@@ -344,6 +381,8 @@ def crossings(reports: list[Report], now: float) -> dict[str, str]:
         if effective is None:
             if now - report.launched >= NEVER_STARTED_SECONDS:
                 found[f"{report.unit}|{report.nonce}|never"] = report.unit
+        elif (quiet := report.quiet_since(now)) is not None:
+            found[f"{report.unit}|{report.nonce}|quiet|{int(quiet)}"] = report.unit
         elif effective[0] == IDLE:
             found.update({f"{report.unit}|{report.nonce}|idle|{int(effective[2])}|{limit}": report.unit for limit in IDLE_THRESHOLDS if now - effective[2] >= limit})
     return found

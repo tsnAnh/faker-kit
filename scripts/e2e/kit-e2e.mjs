@@ -216,11 +216,54 @@ step("the session report hook does nothing for a session without the status comm
   };
 });
 
-step("the plugin registers the report hook on UserPromptSubmit and Stop with a 5 second timeout", () => {
+const beatRun = await (async () => {
+  const data = tmp("beats");
+  const dir = path.join(data, "reports");
+  const sent = [];
+  const post = async (url, init) => { sent.push(Object.fromEntries(init.body)); return {}; };
+  const beat = (session, extra = {}) => reporting.handleReport("beat", { session_id: session, tool_name: "Bash", ...extra }, { dir, post });
+  const counts = [];
+  const count = () => counts.push(sent.length);
+  const transcript = path.join(data, "t.jsonl");
+  fs.writeFileSync(transcript, `${JSON.stringify({ type: "user", message: { content: statusLine() } })}\n`);
+  await beat("s1", { transcript_path: transcript });
+  count();
+  reporting.saveReporting(dir, "s1", reporting.parseStatusCommand(statusLine()));
+  await Promise.all([beat("s1"), beat("s1"), beat("s1")]);
+  await beat("s1");
+  count();
+  const stamp = path.join(dir, "s1.beat");
+  const age = (file, ms) => fs.existsSync(file) && fs.utimesSync(file, new Date(Date.now() - ms), new Date(Date.now() - ms));
+  age(stamp, 4 * 60 * 1000);
+  await beat("s1");
+  count();
+  age(stamp, 5 * 60 * 1000 + 1000);
+  await beat("s1");
+  count();
+  reporting.saveReporting(dir, "down", reporting.parseStatusCommand(statusLine("https://hermes.invalid/p/pal/webhooks/pal-session")));
+  const down = run("node", [REPORT_HOOK, "beat"], { input: JSON.stringify({ session_id: "down" }), env: { ...process.env, CLAUDE_PLUGIN_DATA: data } });
+  const downStamped = exists(dir, "down.beat");
+  age(path.join(dir, "s1.json"), 8 * 24 * 60 * 60 * 1000);
+  reporting.pruneReporting(dir);
+  return { counts, sent, down, downStamped, left: fs.readdirSync(dir).sort() };
+})();
+
+step("a tool call of a session with a saved status command sends one sign of life with beat=1 at most every 5 minutes, and a session with none sends nothing, even with the command in its transcript", () => ({
+  ok: JSON.stringify(beatRun.counts) === JSON.stringify([0, 1, 1, 2]) && beatRun.sent.every((body) => body.state === "working" && body.beat === "1" && body.unit === "fix-login" && !("summary" in body)),
+  observed: { counts: beatRun.counts, states: beatRun.sent.map((body) => [body.state, body.beat]) },
+}));
+
+step("a sign of life that cannot be sent exits 0 with no output, and pruning a session's saved command takes its stamp with it", () => ({
+  ok: beatRun.down.status === 0 && beatRun.down.stdout === "" && beatRun.down.stderr === "" && beatRun.downStamped && JSON.stringify(beatRun.left) === JSON.stringify(["down.beat", "down.json"]),
+  observed: { down: beatRun.down.status, left: beatRun.left },
+}));
+
+step("the plugin registers the report hook on UserPromptSubmit and Stop with a 5 second timeout, and on every tool call in the background", () => {
   const hooks = JSON.parse(read(TRUST_LADDER, "hooks", "hooks.json")).hooks;
   const reportCommands = (event) => hooks[event].flatMap((group) => group.hooks).filter((hook) => hook.command.includes("session-report-hook.mjs"));
   return {
-    ok: reportCommands("UserPromptSubmit").length === 1 && reportCommands("Stop").length === 1 && [...reportCommands("UserPromptSubmit"), ...reportCommands("Stop")].every((hook) => hook.timeout === 5),
+    ok: reportCommands("UserPromptSubmit").length === 1 && reportCommands("Stop").length === 1 && [...reportCommands("UserPromptSubmit"), ...reportCommands("Stop")].every((hook) => hook.timeout === 5)
+      && hooks.PostToolUse?.length === 1 && hooks.PostToolUse[0].matcher === undefined && reportCommands("PostToolUse").length === 1 && reportCommands("PostToolUse")[0].async === true,
     observed: { userPromptSubmit: reportCommands("UserPromptSubmit").length, stop: reportCommands("Stop").length },
   };
 });

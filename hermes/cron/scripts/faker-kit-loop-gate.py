@@ -4,6 +4,7 @@ import sys
 import time
 
 import faker_kit_gate as gate
+import faker_kit_story as story
 import faker_kit_told as told
 
 KIT_OWNED = True
@@ -12,7 +13,8 @@ PART_KEYS = ("id", "project", "state", "prs", "waits_on")
 MAX_TOLD_STORY = 600
 MAX_NOTICE_PULLS = 12
 OWNER_STORY, OUTCOMES, BOT_STORY = "owner_story", "outcomes", "bot_story"
-STORY_ROUTES = {"owner-decides": OWNER_STORY, "merged": OUTCOMES}
+STORY_ROUTES = {story.OWNER_DECIDES: OWNER_STORY, story.MERGED: OUTCOMES, story.SILENT: OUTCOMES, story.UNPICKED_LATE: OUTCOMES}
+KEPT_PREFIXES = (story.MAIN_KEY_PREFIX, story.SILENT_KEY_PREFIX, story.UNPICKED_KEY_PREFIX)
 OWNER_PART_STATES = ("blocked", "ready-to-merge")
 OUTCOME_PART_STATES = ("merged", "abandoned")
 
@@ -127,7 +129,7 @@ def owner_story() -> list[dict]:
 
     def forget(kept: set[str]) -> set[str]:
         kept = kept - forgotten
-        return {key for key in kept if key.split("|", 1)[0] in scopes or key.startswith("main|")} if len(kept) > MAX_TOLD_STORY else kept
+        return {key for key in kept if key.split("|", 1)[0] in scopes or key.startswith(KEPT_PREFIXES)} if len(kept) > MAX_TOLD_STORY else kept
 
     gate.keep_told(JOB, told.STORY, forget)
     return rows
@@ -172,7 +174,7 @@ def main() -> None:
         gate.quiet()
         return
     gate.say(
-        "The loop gate woke this tick because a waiting part is due, a part has news for the owner, something waits on the owner, or a pull request of the owner's work has a turn to tell.",
+        "The loop gate woke this tick because a waiting part is due, a part has news for the owner, something waits on the owner, or the owner's work has a turn to tell or went quiet.",
         *notices,
         "faker-kit loop:",
         json.dumps({"due_waiting": due, "to_report": to_report, **{name: rows for name, rows in news.items() if rows}}, sort_keys=True),
