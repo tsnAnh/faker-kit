@@ -10,6 +10,7 @@ from faker_kit_attachments import Attachment
 from faker_kit_gh import Refused
 from faker_kit_guard.t3code import LAUNCH_TOOL, LAUNCH_TTL_SECONDS, RECORD_KEEP_SECONDS, RECORD_VERSION, launches_dir, listing_digest, locked, message_digest, read_record, record_path, write_private
 from faker_kit_launch import DISPATCH_FILE, Dispatch, LaunchResult
+from faker_kit_sign_ins import T3_SIGN_IN, day
 
 SECTION = ".agents/dispatch.json t3code"
 SETTINGS = ("project", "base_ref", "provider", "model")
@@ -206,7 +207,9 @@ def held_t3code(section: object, repo: str, machine_projects: Mapping[str, str])
                   f"pipe that result to faker-kit t3 map {repo} <project-id> --list-stdin, then run this launch again")
 
 
-def check_t3code_backend(dispatch: Dispatch, brief_name: str) -> None:
+def check_t3code_backend(dispatch: Dispatch, brief_name: str, signed_in_until: float | None, now: float) -> None:
+    if signed_in_until is not None and signed_in_until <= now:
+        raise Refused(f"launch is blocked: the bots' sign-in to T3 Code ended on {day(signed_in_until)}; the owner signs in again {T3_SIGN_IN}, then launch again")
     try:
         parse_settings(dispatch.t3code, dispatch.default_branch)
         unit_id(brief_name)

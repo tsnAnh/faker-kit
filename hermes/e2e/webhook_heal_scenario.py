@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import fcntl
 import json
+import os
 import re
 import stat
 import subprocess
@@ -202,6 +203,7 @@ def webhook_heal_scenario(c: Ctx) -> None:
     rename_scenario(c.run("heal-rename"))
     rate_limit_scenario(c.run("heal-rate"))
     watchdog_scenario(c.run("heal-watchdog"))
+    sign_in_scenario(c.run("heal-sign-ins"))
 
 
 def hooks_scenario(run: Run) -> None:
@@ -924,6 +926,54 @@ def quiet_news_steps(run: Run, bed: Bed) -> None:
     run.step("a failed launch starts the project's babysit job once when it is due again after 15 minutes, and not before",
              (launches(14), launches(2), launches(10)) == (0, 1, 0), json.dumps(bed.spawned[-3:]))
     run.team.joinpath("kanban-cutover.json").unlink()
+
+
+def sign_in_scenario(run: Run) -> None:
+    bed = Bed(run)
+    folder = run.hermes / "mcp-tokens"
+    folder.mkdir(exist_ok=True)
+    token, secret = folder / "t3code.json", "t3-access-value-1"
+
+    def t3(days: float, **more: object) -> None:
+        token.write_text(json.dumps({"access_token": secret, "expires_at": run.clock + days * 86400, **more}))
+
+    def told(advance: float = 600) -> list[str]:
+        return bed.report(advance=advance)["told"]
+
+    quiet = [told(0)]
+    t3(10)
+    quiet.append(told())
+    t3(-1, **{"refresh_token": "renews-by-itself"})
+    quiet.append(told())
+    token.write_text("not json")
+    quiet.append(told())
+    run.step("sign-ins: with no T3 Code sign-in, one that ends in ten days, one that renews itself, or a file that cannot be read, the owner hears nothing",
+             quiet == [[], [], [], []], json.dumps(quiet))
+    t3(2)
+    soon, again, next_day = told(), told(), told(86400)
+    t3(-0.1)
+    ended = told(86400)
+    t3(30)
+    renewed = told()
+    token.unlink()
+    started = folder / "t3code.client.json"
+    started.write_text("{}")
+    os.utime(started, (run.clock - 60, run.clock - 60))
+    unfinished = told(86400)
+    started.unlink()
+    run.step("sign-ins: a T3 Code sign-in that ends within three days is told once a day with its date and where to sign in, then that it ended, "
+             "a sign-in that was started and never finished is told as ended, "
+             "and nothing once it is renewed; the token is never shown",
+             len(soon) == 1 and "The sign-in to T3 Code that the bots share ends on " in soon[0] and "Apps, T3 Code" in soon[0] and again == [] and next_day == soon
+             and len(ended) == 1 and " ended on " in ended[0] and renewed == []
+             and len(unfinished) == 1 and " ended on " in unfinished[0] and secret not in json.dumps([soon, ended]), json.dumps([soon, again, next_day, ended, renewed, unfinished]))
+    os.environ["E2E_CLAUDE_LOGIN_ENDS"] = datetime.fromtimestamp(run.clock + 2 * 86400, UTC).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    try:
+        claude = told()
+    finally:
+        del os.environ["E2E_CLAUDE_LOGIN_ENDS"]
+    run.step("sign-ins: the Claude Code login of this machine is told the same way, with the command that renews it",
+             len(claude) == 1 and "The sign-in to Claude Code on this machine ends on " in claude[0] and "claude auth login" in claude[0] and told() == [], json.dumps(claude))
 
 
 def watchdog_scenario(run: Run) -> None:
