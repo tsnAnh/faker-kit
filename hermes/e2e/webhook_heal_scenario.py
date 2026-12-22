@@ -42,6 +42,10 @@ def iso(epoch: float) -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch))
 
 
+def delivery_time(epoch: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S.885069284Z", time.gmtime(epoch))
+
+
 def stamped(epoch: float) -> str:
     return datetime.fromtimestamp(epoch, UTC).isoformat()
 
@@ -130,7 +134,7 @@ class Bed:
         self.gh(repo, lambda state: state.setdefault("deliveries", {}).__setitem__(str(hook), rows))
 
     def row(self, ident: int, guid: str, event: str, status: int, age: float, action: str | None = None) -> dict:
-        return {"id": ident, "guid": guid, "delivered_at": iso(self.run.clock - age), "redelivery": False, "duration": 0.3, "status": "x", "status_code": status, "event": event, "action": action}
+        return {"id": ident, "guid": guid, "delivered_at": delivery_time(self.run.clock - age), "redelivery": False, "duration": 0.3, "status": "x", "status_code": status, "event": event, "action": action}
 
     def job(self, bot: str, change: Callable[[dict], None]) -> None:
         path = self.run.hermes / "profiles" / bot / "jobs.json"

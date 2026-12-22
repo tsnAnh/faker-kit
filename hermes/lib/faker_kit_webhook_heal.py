@@ -1,10 +1,8 @@
 from __future__ import annotations
 
-import calendar
 import contextlib
 import fcntl
 import json
-import time
 from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
@@ -191,7 +189,7 @@ def failed_status(code: int) -> bool:
 
 def stamp(text: object) -> float | None:
     try:
-        return float(calendar.timegm(time.strptime(str(text), "%Y-%m-%dT%H:%M:%SZ")))
+        return datetime.fromisoformat(str(text)).timestamp()
     except ValueError:
         return None
 
