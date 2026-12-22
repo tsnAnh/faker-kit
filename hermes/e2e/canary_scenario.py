@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
@@ -24,6 +26,7 @@ DAY = 86400
 STAMP = "%Y-%m-%dT%H:%M:%SZ"
 TASK = "Canary task for project"
 FAULT = "Canary fault:"
+OUTCOME = '[message_agent outcome from the scheduled job "Canary", not your user. That run sent a request to @{bot} and has ended.]\n\nOutcome: @{bot} {what}.\nStatus: settled'
 CANARY = '\ncanary:\n  bot: {bot}\n  at: "09:00"\n'
 
 
@@ -66,6 +69,13 @@ def canary_scenario(run: Run, machine_yaml: str) -> None:
 
     def reports() -> SessionReports:
         return SessionReports(run.team, BOT, lambda: run.clock)
+
+    chat = run.hermes / "profiles" / CHIEF / "state.db"
+
+    def reaches_chief(what: str) -> None:
+        with contextlib.closing(sqlite3.connect(chat)) as store, store:
+            store.execute("CREATE TABLE IF NOT EXISTS messages (role TEXT, content TEXT, timestamp REAL)")
+            store.execute("INSERT INTO messages VALUES ('user', ?, ?)", (OUTCOME.format(bot=BOT, what=what), run.clock))
 
     def silent(said: dict) -> bool:
         return said["kind"] is None and said["text"] == ""
@@ -126,6 +136,7 @@ def canary_scenario(run: Run, machine_yaml: str) -> None:
     launched = status()
     run.clock += 3 * MINUTE
     reports().record(unit, "0123456789abcdef", "working", "")
+    reaches_chief("answered")
     quiet_ticks.append(tick())
     reported = status()
     run.clock += 10 * MINUTE
@@ -140,8 +151,8 @@ def canary_scenario(run: Run, machine_yaml: str) -> None:
              first is None and all(silent(s) for s in quiet_ticks) and [launched["stage"], reported["stage"], opened["stage"], done["stage"]] == ["launched", "reported", "opened", "idle"]
              and done["history"][-1]["ok"] is True and done["history"][-1]["key"] == key, json.dumps(done["history"]))
     run.step("the state keeps each step's duration in seconds so slowdowns can be measured",
-             done["history"][-1]["durations"] == {"launched": 2 * MINUTE, "reported": 3 * MINUTE, "opened": 10 * MINUTE, "merged": 6 * MINUTE}
-             and reported["durations"] == {"launched": 2 * MINUTE, "reported": 3 * MINUTE} and "deadline_seconds" in done, json.dumps(done["history"][-1]))
+             done["history"][-1]["durations"] == {"launched": 2 * MINUTE, "reported": 3 * MINUTE, "opened": 10 * MINUTE, "merged": 6 * MINUTE, "answered": 5 * MINUTE}
+             and reported["durations"] == {"launched": 2 * MINUTE, "reported": 3 * MINUTE, "answered": 5 * MINUTE} and "deadline_seconds" in done, json.dumps(done["history"][-1]))
     run.step("later ticks the same day start nothing and say nothing", all(silent(tick()) for _ in range(2)) and status()["stage"] == "idle", json.dumps(status()["history"]))
 
     run.clock = morning + DAY
@@ -166,6 +177,7 @@ def canary_scenario(run: Run, machine_yaml: str) -> None:
     reports().launch(unit, "fedcba9876543210")
     run.clock += 3 * MINUTE
     reports().record(unit, "fedcba9876543210", "working", "")
+    reaches_chief("answered")
     waiting = tick()
     run.clock += 55 * MINUTE
     quiet = tick()
@@ -192,9 +204,38 @@ def canary_scenario(run: Run, machine_yaml: str) -> None:
     fourth = tick()
     run.step("the check resumes the day after a skipped day", fourth["kind"] == "task", json.dumps(fourth)[:200])
 
+    def lands(number: int, name: str) -> None:
+        reports().launch(name, "00112233445566aa")
+        run.clock += MINUTE
+        add_pull(number, run.clock)
+        merge_pull(number, run.clock + MINUTE, line_for(day_of(run.clock), key_for(day_of(run.clock), REPO)))
+        run.clock += 2 * MINUTE
+
+    lands(2, "canary-mute")
+    reaches_chief("answered")
+    unseen = tick()
+    run.clock += 31 * MINUTE
+    mute = tick()
+    run.step("a pull request that merged from a session that never reported is a failed check, not a filled-in step",
+             silent(unseen) and mute["kind"] == "fault" and mute["stage"] == "reported" and status()["history"][-1]["ok"] is False
+             and "reported" not in status()["history"][-1]["durations"], json.dumps([mute, status()["history"][-1]])[:400])
+
+    run.clock = morning + 5 * DAY
+    fifth = tick()
+    lands(3, "canary-lost-answer")
+    reports().record("canary-lost-answer", "00112233445566aa", "working", "")
+    reaches_chief("did not answer within the delivery bound")
+    unanswered = tick()
+    run.clock += 31 * MINUTE
+    lost = tick()
+    run.step("a merged pull request whose bot's answer never reached the chief is a failed check that names the answer, and a failed delivery is no answer",
+             fifth["kind"] == "task" and silent(unanswered) and lost["kind"] == "fault" and lost["stage"] == "answered" and "answer did not reach the chief of staff" in lost["text"]
+             and "within 30 minutes" in lost["text"] and silent(tick()) and status()["history"][-1]["failed_stage"] == "answered", json.dumps(lost)[:300])
+    chat.unlink()
+
     Board(run)
     ledger(run)
-    run.clock = morning + 5 * DAY
+    run.clock = morning + 6 * DAY
     machine.write_text(plain)
     code, _, err = chief("loop", "migrate", "--apply")
     assert code == 0, err
