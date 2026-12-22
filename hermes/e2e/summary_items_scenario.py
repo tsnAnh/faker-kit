@@ -172,25 +172,28 @@ def summary_scenario(run: Run) -> None:
 
     mutations, claude, written = board.mutations(), claude_calls(run), gh_writes()
     dry = summary("sum-all", "--dry-run")
-    run.step("summary items --dry-run: lists the five cards and the note it would write, and edits no card, sends no message and writes nothing to GitHub",
-             sorted(r["action"] for r in dry["items"]) == ["would create"] * 5 + ["would list"] and board.mutations() == mutations and claude_calls(run) == claude
+    run.step("summary items --dry-run: lists the six cards and the note it would write, and edits no card, sends no message and writes nothing to GitHub",
+             sorted(r["action"] for r in dry["items"]) == ["would create"] * 6 + ["would list"] and board.mutations() == mutations and claude_calls(run) == claude
              and gh_writes() == written and cards("sum-all") == [], json.dumps(actions(dry)))
 
     first = summary("sum-all")
     made = cards("sum-all")
-    expected = [("follow_up_work", "created")] * 3 + [("bot_decision", "created"), ("verification_missing", "created")]
-    run.step("summary items: a real Closing summary makes one card per item with the right class, the note is listed, not carded, and a Skipped line, "
-             "a check hosted CI runs anyway and a run nobody waited for make none",
+    expected = [("follow_up_work", "created")] * 3 + [("bot_decision", "created"), ("left_out", "created"), ("verification_missing", "created")]
+    run.step("summary items: a real Closing summary makes one card per item with the right class, the note is listed, not carded, and the Skipped lines, "
+             "a check hosted CI runs anyway and a run nobody waited for share one card",
              sorted((r["class"], r["action"]) for r in first["items"] if r["class"] != "note") == sorted(expected) and sorted(r["class"] for r in made) ==
-             ["bot_decision", "follow_up_work", "follow_up_work", "follow_up_work", "verification_missing"] and all(r["pr"] == "31" and r["unit"] == "sum-all" for r in made)
+             ["bot_decision", "follow_up_work", "follow_up_work", "follow_up_work", "left_out", "verification_missing"] and all(r["pr"] == "31" and r["unit"] == "sum-all" for r in made)
              and any(r["class"] == "note" and r["action"] == "listed" for r in first["items"]), json.dumps(actions(first)))
     texts = {r["class"] + str(i): task(r["card"]) for i, r in enumerate(made)}
     quotes = ("Should exported files be named by date?", "Docs for the export option were not written.", "TODO: add a retry to the upload step.",
-              "Follow-up: cover the empty-file case in e2e.", "Not verified on a device: the iOS layout of the export sheet.")
+              "Follow-up: cover the empty-file case in e2e.", "Not verified on a device: the iOS layout of the export sheet.",
+              "- No dark mode mockup: the brief left it out.\n- The full suite was not run again, the tree did not change.\n- local checks not run: pytest, no database in this container.\n"
+              "- CI on the new head not awaited, per the unit rule.")
     bodies = "\n".join(t["body"] for t in texts.values())
     run.step("summary items: each card carries its quote verbatim, source summary, unit and pull request, and a title that starts with the action needed",
              all(q in bodies for q in quotes) and all("Source: summary" in t["body"] and "Unit: sum-all" in t["body"] and "PRs: 31" in t["body"] for t in texts.values())
              and sorted(t["title"].split(" on #31")[0] for t in texts.values()) == ["Decide the open question with the safe default", "Do the follow-up", "Do the follow-up", "Do the follow-up",
+                                                                                                  "Judge what the session left out",
                                                                                                   "Verify what was left unverified"]
              and all(re.fullmatch(r"[A-Z][A-Za-z -]+ on #31 \(sum-all\) \[[0-9a-f]{12}\]", t["title"]) and not any(q[:18] in t["title"] for q in quotes) for t in texts.values()),
              json.dumps(sorted(t["title"][:60] for t in texts.values())))
@@ -208,7 +211,7 @@ def summary_scenario(run: Run) -> None:
     mutations = board.mutations()
     swept = scanned()
     run.step("item scan: a pull request that is still open keeps every item its closing summary left open, so the owner question stays on the board and the unit stays in progress",
-             len(cards("sum-all")) == 5 and cards("sum-all", "archived") == [] and sum(1 for r in cards("sum-all") if r["class"] == "bot_decision") == 1
+             len(cards("sum-all")) == 6 and cards("sum-all", "archived") == [] and sum(1 for r in cards("sum-all") if r["class"] == "bot_decision") == 1
              and not any(r.get("action") == "closed" for r in swept["items"]) and histories("sum-all") == [] and "RESOLVED" not in json.dumps(swept),
              json.dumps([histories("sum-all"), swept["items"]])[:400])
 
@@ -249,11 +252,23 @@ def summary_scenario(run: Run) -> None:
     blocker = "local checks not run: the export sheet on an iPhone, no device in this container"
     says(39, f"Closing summary:\n\n**Done**\n- Pushed the change.\n\n**Skipped**\n- None\n\n**Open questions**\n- None\n\n**Blockers**\n- {blocker}\n")
     notrun = summary("sum-notrun")
-    notrun_card = task(cards("sum-notrun")[0]["card"]) if len(cards("sum-notrun")) == 1 else {}
+    notrun_card = next((task(r["card"]) for r in cards("sum-notrun") if r["class"] == "verification_missing"), {})
     run.step("summary items: the Blockers line `local checks not run: <check>, <why>` makes one verification_missing card that quotes it verbatim when it needs a device, "
-             "and none when the hosted checks the merge gate waits for run it",
-             by_ci["items"] == [] and actions(notrun) == [("verification_missing", "created")] and blocker in notrun_card.get("body", "")
+             "and joins the one card of what was left out when hosted CI runs it",
+             actions(by_ci) == [("left_out", "created")] and actions(notrun) == [("verification_missing", "created")] and blocker in notrun_card.get("body", "")
              and notrun_card.get("title", "").startswith("Verify what was left unverified on #39"), json.dumps(actions(notrun)))
+
+    lookalike = "CI decides whether the price migration is safe, nobody has checked it"
+    says(39, f"Closing summary:\n\n**Skipped**\n- The old export page stays.\n- The csv icon stays grey.\n\n**Blockers**\n- {lookalike}\n")
+    second = summary("sum-notrun")
+    says(39, f"Closing summary:\n\n**Skipped**\n- The csv icon stays grey.\n- No German text.\n- The old export page stays.\n\n**Blockers**\n- {lookalike}\n")
+    third = summary("sum-notrun")
+    left = [task(r["card"])["body"] for r in cards("sum-notrun") if r["class"] == "left_out"]
+    held_by = [f for f in json.loads(project("loop", "check")[1])["findings"] if f["class"] == "summary_item_open" and f["subject"] == "unit sum-notrun"]
+    run.step("summary items: a blocker that only talks about CI keeps its own card, a later summary puts only its new lines on a new card, and a unit with such a card open stays in progress",
+             actions(second) == [("follow_up_work", "created"), ("left_out", "created")] and actions(third) == [("follow_up_work", "exists"), ("left_out", "created")] and len(left) == 3
+             and sum("No German text." in body for body in left) == 1 and sum("The csv icon stays grey." in body for body in left) == 1 and len(held_by) == 1,
+             json.dumps([actions(second), actions(third), len(left)]))
 
     says(40, "Closing summary:\n\n**Owner decisions**\n- Delete the abandoned customers' exports after a week?\n")
     abandoned = summary("sum-abandoned")
@@ -306,8 +321,8 @@ def summary_scenario(run: Run) -> None:
              and all(f["needs_action"] and "faker-kit item close <card> --resolution TEXT" in f["fix"] and "faker-kit item waive" in f["fix"] for f in open_items),
              json.dumps(open_items)[:300])
     shown = [r for r in listing() if r["unit"] == "sum-all"]
-    run.step("item list: summary items show their source, class and unit", len(shown) == 5 and {r["source"] for r in shown} == {"summary"}
-             and {r["class"] for r in shown} == {"follow_up_work", "bot_decision", "verification_missing"}, json.dumps(shown[:2]))
+    run.step("item list: summary items show their source, class and unit", len(shown) == 6 and {r["source"] for r in shown} == {"summary"}
+             and {r["class"] for r in shown} == {"follow_up_work", "bot_decision", "left_out", "verification_missing"}, json.dumps(shown[:2]))
 
     land(35)
     land(36)
@@ -373,8 +388,8 @@ def summary_scenario(run: Run) -> None:
     open_before = len(cards("sum-all"))
     scanned()
     run.step("item scan: a merged pull request closes every item it left open with the plain reason `PR #N merged`, and a second scan changes nothing",
-             open_before == 4 and cards("sum-all") == [] and len(cards("sum-all", "archived")) == 5
-             and histories("sum-all").count("History: closed: PR #31 merged") == 4 and scanned()["items"] == [], json.dumps(histories("sum-all"))[:200])
+             open_before == 5 and cards("sum-all") == [] and len(cards("sum-all", "archived")) == 6
+             and histories("sum-all").count("History: closed: PR #31 merged") == 5 and scanned()["items"] == [], json.dumps(histories("sum-all"))[:200])
 
     work = run.root / "gate"
     scripts = work / "scripts"

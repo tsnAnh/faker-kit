@@ -5,10 +5,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from faker_kit_item_dispatch import DISPATCHED, dispatch_line, route_of, undispatched
-from faker_kit_items import BOT_DECISION, NOTE, OWNER_QUESTION, WORK_CLASSES, Item, new_item_card, owner_only_text, route_of_text, summary_key
+from faker_kit_items import BOT_DECISION, LEFT_OUT, NOTE, OWNER_QUESTION, WORK_CLASSES, Item, new_item_card, owner_only_text, route_of_text, summary_key
 from faker_kit_kanban import Card, Kanban
 from faker_kit_session_card import with_notes
-from faker_kit_summary_items import extract
+from faker_kit_summary_items import extract, together
 
 KIT_OWNED = True
 
@@ -39,11 +39,18 @@ def settle_summary(tally: Tally, unit_card: Card, read: Summary, dry_run: bool) 
     held = {c.key: c for c in tally.kanban.cards(True) if c.key}
     rows: list[dict] = []
     notes = [(i.ident, i.quote) for i in items if i.cls == NOTE]
-    for item in (i for i in items if i.cls != NOTE):
+    seen = {ident for card in held.values() for ident in lines_held(card, tally.project, read.unit)}
+    left = [i for i in items if i.cls == LEFT_OUT and i.ident not in seen and summary_key(tally.project, i.ident) not in held]
+    for item in (*(i for i in items if i.cls not in (NOTE, LEFT_OUT)), *together(read.unit, left)):
         rows.append(settle_item(tally, held, item, read, dry_run))
     if notes:
         rows.append(settle_notes(tally, unit_card, notes, dry_run))
     return {"unit": read.unit, "pr": read.pr, "items": rows}
+
+
+def lines_held(card: Card, project: str, unit: str) -> list[str]:
+    fields = card.header.fields if card.header else {}
+    return fields.get("Lines", "").split() if fields.get("Project") == project and fields.get("Unit") == unit else []
 
 
 def settle_item(tally: Tally, held: dict[str, Card], item: Item, read: Summary, dry_run: bool) -> dict:
@@ -109,6 +116,10 @@ def summary_lines(units: list[dict]) -> list[dict]:
                         "It is yours to decide, never the owner's: take the recommended or safest default, "
                         f"then run faker-kit item close {item['card']} --resolution \"<the decision and why>\"; the kit posts it on the pull request as Decided: <decision> (default). "
                         "The unit stays in progress until then")
+            elif item["class"] == LEFT_OUT:
+                text = (f"{where}: the closing summary lists steps the session skipped or left to hosted CI, all on this one card (read it with faker-kit item list). Judge them together: "
+                        "most need nothing, real unfinished work becomes its own unit, "
+                        f"then run faker-kit item close {item['card']} --resolution \"<your verdict, and the units you made>\"; the unit stays in progress until then")
             elif item["class"] in WORK_CLASSES:
                 if item.get("owner_only") or not (item["action"] == "created" or item.get("dispatch")):
                     continue

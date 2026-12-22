@@ -24,10 +24,12 @@ OWNER_QUESTION = "owner_question"
 BOT_DECISION = "bot_decision"
 FOLLOW_UP_WORK = "follow_up_work"
 VERIFICATION_MISSING = "verification_missing"
+LEFT_OUT = "left_out"
 NOTE = "note"
-SUMMARY_CLASSES = (OWNER_QUESTION, BOT_DECISION, FOLLOW_UP_WORK, VERIFICATION_MISSING, NOTE)
+SUMMARY_CLASSES = (OWNER_QUESTION, BOT_DECISION, FOLLOW_UP_WORK, VERIFICATION_MISSING, LEFT_OUT, NOTE)
 NEEDED = {OWNER_QUESTION: "Answer the owner question", BOT_DECISION: "Decide the open question with the safe default",
-          FOLLOW_UP_WORK: "Do the follow-up", VERIFICATION_MISSING: "Verify what was left unverified"}
+          FOLLOW_UP_WORK: "Do the follow-up", VERIFICATION_MISSING: "Verify what was left unverified",
+          LEFT_OUT: "Judge what the session left out"}
 OPEN = "open"
 WAIVED = "waived"
 CLOSED_STATES = ("closed", WAIVED)
@@ -41,7 +43,8 @@ QUOTE_BLOCK = re.compile(r'<untrusted source="[^"]*">\n(.*?)\n</untrusted>', re.
 LINE_SUFFIX = re.compile(r":\d+\Z")
 TWINNED = (THREAD_UNRESOLVED, COMMENT_OPEN)
 CLASS_WORDS = {CHANGES_REQUESTED: "changes requested", COMMENT_OPEN: "review comment", THREAD_UNRESOLVED: "unresolved thread",
-               OWNER_QUESTION: "owner question", BOT_DECISION: "open question to decide", FOLLOW_UP_WORK: "follow-up work", VERIFICATION_MISSING: "missing verification", NOTE: "note"}
+               OWNER_QUESTION: "owner question", BOT_DECISION: "open question to decide", FOLLOW_UP_WORK: "follow-up work", VERIFICATION_MISSING: "missing verification",
+               LEFT_OUT: "work left out", NOTE: "note"}
 WORK_CLASSES = (FOLLOW_UP_WORK, VERIFICATION_MISSING)
 ROUTE_CODE, ROUTE_DEVICE, ROUTE_HOST = "code", "device", "host"
 DEVICE_WORDS = re.compile(r"\b(?:devices?|iphone|ipad|ios|android|simulator|emulator|xcode|macos|on a mac|testflight|screen ?shots?|needs-mac-test)\b", re.I)
@@ -65,6 +68,7 @@ class Item:
     url: str
     opened: float
     claimed: str = ""
+    lines: tuple[str, ...] = ()
 
     @property
     def kind(self) -> str:
@@ -136,6 +140,10 @@ def summary_text(item: Item, unit: str) -> str:
                  "Take the recommended or safest default, then run "
                  "`faker-kit item close <card> --resolution \"<the decision and why>\"`; the kit posts it on the pull request as "
                  "`Decided: <decision> (default)`. The unit stays in progress until then.")
+    if item.cls == LEFT_OUT:
+        close = ("Judge every line together, in one go. Most need nothing: a step the brief ruled out, or a check hosted CI runs before any merge. "
+                 "Make a line that is real unfinished work its own unit with `faker-kit loop unit <unit-id>`, then close this one card with "
+                 "`faker-kit item close <card> --resolution \"<your verdict, and the units you made>\"`. The unit stays in progress until then.")
     brief = ("Brief note: make this a unit with `faker-kit loop unit <unit-id>` under your own rules, then close this item with the unit id as the resolution.",) if item.cls == FOLLOW_UP_WORK else ()
     claim = ("The session claims this is already resolved. That is a claim, never proof: check the work yourself, then close it with a recorded resolution.\n"
              + wrap_untrusted("claim by the session", item.claimed)) if item.claimed else ""
@@ -174,6 +182,8 @@ def new_item_card(item: Item, project: str, bot: str, repo: str, unit: str, now:
         fields["Where"] = item.where[:200]
     if item.claimed:
         fields["Claimed"] = "resolved"
+    if item.lines:
+        fields["Lines"] = " ".join(item.lines)
     if summary and item.cls in WORK_CLASSES:
         fields["Route"] = route_of_text(item.cls, item.quote)
         if owner_only_text(item.cls, item.quote):

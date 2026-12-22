@@ -199,5 +199,5 @@ def liveness_steps(run: Run, board: Board) -> None:
     settled = classes("lv-fin")
     body = board.by_key()[key("lv-fin")]["body"]
     board.edit_card(key("lv-fin"), body=body.replace("Finished: ", f"Owner-hold: {803:030x}{2:010x} it changes a price\nFinished: ", 1))
-    run.step("session liveness 6: a finished unit whose checks still run, or whose pull request waits on the owner, is never parked_pr",
+    run.step("session liveness 7: a finished unit whose checks still run, or whose pull request waits on the owner, is never parked_pr",
              in_ci == [] and settled == ["parked_pr"] and classes("lv-fin") == [], json.dumps([in_ci, settled, findings("lv-fin")])[:400])
