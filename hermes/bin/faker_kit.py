@@ -191,6 +191,7 @@ from faker_kit_machine import (
     identity_event,
     load_machine,
     parse_machine_text,
+    probed_events,
     read_kept_machine_text,
     read_machine_text,
     route_url,
@@ -198,6 +199,7 @@ from faker_kit_machine import (
     secret_env,
     stale_hook,
     stale_route,
+    subscribed,
     with_machine_t3code_projects,
     with_t3code_projects,
 )
@@ -4534,7 +4536,7 @@ class Kit:
 
     def probe_event_layers(self, bot: str, repo: str, base_url: str | None, secret: str, gateway_up: bool) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
         made = routes(bot)
-        sent = {event: name for name, route in made.items() for event in github_events(route)}
+        sent = {event: name for name, route in made.items() for event in probed_events(route)}
         if not secret or not gateway_up:
             return dict.fromkeys(sent, "unverifiable"), {event: dict.fromkeys(EVENT_LAYERS, "unverifiable") for event in sent}
         registered = self.hook_events(repo)
@@ -4563,7 +4565,7 @@ class Kit:
                 verdicts[event] = "not delivered"
             elif refused:
                 verdicts[event] = f"ignored: {refused.why}"
-            elif registered is not None and event not in registered.get(name, set()):
+            elif registered is not None and not subscribed(registered.get(name, set()), event):
                 verdicts[event] = "not delivered"
             elif registered is None or len(answers) < 2 or not all(isinstance(a, int) for _, a in answers):
                 verdicts[event] = "unverifiable"
@@ -4573,7 +4575,7 @@ class Kit:
 
     @staticmethod
     def github_layer(registered: dict[str, set[str]] | None, name: str, event: str) -> str:
-        return "unverifiable" if registered is None else ("delivered" if event in registered.get(name, set()) else "not delivered")
+        return "unverifiable" if registered is None else ("delivered" if subscribed(registered.get(name, set()), event) else "not delivered")
 
     @staticmethod
     def probe_withheld(answer: int | str, event: str) -> str | None:
