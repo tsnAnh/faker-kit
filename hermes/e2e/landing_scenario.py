@@ -297,6 +297,10 @@ def landing_scenario(run: Run, machine_yaml: str, check_run: Callable[..., dict]
              len(starts()) == count and spent["verifying"] == [] and owner_keys == sorted([f"8:{head_of(8)}:recovery", f"11:{head_of(11)}:recovery"])
              and asked == [] and merged() == [1, 2, 3, 4, 5, 6],
              json.dumps(spent)[:700])
+    refusals = [project("merge", "--pr", str(number)) for number in (8, 11)]
+    run.step("landing: the bot's own merge of a pull request with its verifications used up refuses and keeps the owner's own merge",
+             all(code != 0 and "cannot merge by itself" in err and "--owner-approved" in err for code, _, err in refusals) and merged() == [1, 2, 3, 4, 5, 6],
+             " | ".join(err.strip()[:200] for _, _, err in refusals))
 
     pr(12, "moved-other", additions=500)
     pr(13, "moved-same", additions=500)
