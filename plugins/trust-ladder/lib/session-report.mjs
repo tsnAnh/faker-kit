@@ -7,17 +7,27 @@ const SEND_TIMEOUT_MS = 4000;
 const BEAT_EVERY_MS = 5 * 60 * 1000;
 const SUMMARY_CHARS = 12_000;
 const TRANSCRIPT_HEAD_BYTES = 1024 * 1024;
-const STATUS_COMMAND = new RegExp(
-  "curl -sS -m 20 --retry 3 '(https://[a-z0-9.-]+\\.[a-z]{2,}(?::[0-9]{1,5})?/p/([a-z0-9][a-z0-9_-]{0,63})/webhooks/\\2-session)' "
-    + "-H 'X-Gitlab-Token: ([0-9a-f]{64})' "
-    + "-d 'unit=([a-z0-9][a-z0-9-]{0,63})&launch=([0-9a-f]{16})&key=([0-9a-f]{32})&state=STATE'",
-  "g",
-);
+const BOT = "[a-z0-9][a-z0-9_-]{0,63}";
+const SESSION_URL = `https://[a-z0-9.-]+\\.[a-z]{2,}(?::[0-9]{1,5})?/p/(?<bot>${BOT})/webhooks/\\k<bot>-session`;
+const TOKEN = "X-Gitlab-Token: (?<token>[0-9a-f]{64})";
+const FIELDS = " -d 'unit=(?<unit>[a-z0-9][a-z0-9-]{0,63})&launch=(?<launch>[0-9a-f]{16})&key=(?<key>[0-9a-f]{32})&state=STATE'";
+const CLOUD_COMMAND = new RegExp(`curl -sS -m 20 --retry 3 '(?<url>${SESSION_URL})' -H '${TOKEN}'${FIELDS}`, "g");
+const MAC_COMMAND = new RegExp(`curl -K \\\\?"\\$HOME/\\.config/faker-kit/session-(?<linked>${BOT})\\.curl\\\\?"${FIELDS}`, "g");
+const LINK = new RegExp(`^url = "(?<url>${SESSION_URL})"\\nheader = "${TOKEN}"\\n`);
 
 export function parseStatusCommand(text) {
   if (typeof text !== "string") return null;
-  const found = [...text.matchAll(STATUS_COMMAND)].at(-1);
-  return found ? { url: found[1], token: found[3], unit: found[4], launch: found[5], key: found[6] } : null;
+  const found = [CLOUD_COMMAND, MAC_COMMAND].flatMap((shape) => [...text.matchAll(shape)]).sort((a, b) => a.index - b.index).at(-1);
+  if (!found) return null;
+  const { url, token, linked, unit, launch, key } = found.groups;
+  return linked ? { linked, unit, launch, key } : { url, token, unit, launch, key };
+}
+
+function destination(config, home = os.homedir()) {
+  if (!config.linked) return config;
+  const found = LINK.exec(fs.readFileSync(path.join(home, ".config", "faker-kit", `session-${config.linked}.curl`), "utf8"));
+  if (found?.groups.bot !== config.linked) throw new Error("this Mac is not linked for that project bot");
+  return found.groups;
 }
 
 export function reportsDir(env = process.env) {
@@ -65,7 +75,8 @@ export function loadReporting(dir, sessionId) {
 
 export function saveReporting(dir, sessionId, config) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const command = `curl -sS -m 20 --retry 3 '${config.url}' -H 'X-Gitlab-Token: ${config.token}' -d 'unit=${config.unit}&launch=${config.launch}&key=${config.key}&state=STATE'`;
+  const target = config.linked ? `curl -K "$HOME/.config/faker-kit/session-${config.linked}.curl"` : `curl -sS -m 20 --retry 3 '${config.url}' -H 'X-Gitlab-Token: ${config.token}'`;
+  const command = `${target} -d 'unit=${config.unit}&launch=${config.launch}&key=${config.key}&state=STATE'`;
   fs.writeFileSync(stateFile(dir, sessionId), `${JSON.stringify({ command })}\n`, { mode: 0o600 });
 }
 
@@ -95,9 +106,10 @@ export function pruneReporting(dir, now = Date.now()) {
 
 export async function sendReport(config, state, post = fetch, summary = "", beat = false) {
   const body = new URLSearchParams({ unit: config.unit, launch: config.launch, key: config.key, state, note: "", ...(summary && { summary }), ...(beat && { beat: "1" }) });
-  await post(config.url, {
+  const { url, token } = destination(config);
+  await post(url, {
     method: "POST",
-    headers: { "X-Gitlab-Token": config.token, "Content-Type": "application/x-www-form-urlencoded" },
+    headers: { "X-Gitlab-Token": token, "Content-Type": "application/x-www-form-urlencoded" },
     body,
     redirect: "error",
     signal: AbortSignal.timeout(SEND_TIMEOUT_MS),

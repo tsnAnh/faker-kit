@@ -1,11 +1,21 @@
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import hmac
+import http.server
 import json
+import os
+import pty
 import re
+import stat
+import subprocess
 import sys
-from typing import TYPE_CHECKING
+import threading
+from collections.abc import Callable
+from pathlib import Path
+from typing import TYPE_CHECKING, ClassVar
+from urllib.parse import parse_qsl
 
 from kanban_scenario import BOT, CHIEF, PROJECT, Board, ledger
 from pickup_scenario import card_body, cron
@@ -17,6 +27,7 @@ from webhook_hot_load_scenario import PalReader, read_env
 if TYPE_CHECKING:
     from run_dispatch_e2e import Ctx, Run
 
+KIT_BIN = Path(__file__).resolve().parent.parent / "bin" / "faker_kit.py"
 SUBSCRIPTIONS = "webhook_subscriptions.json"
 KINDS = ("pr", "issues")
 STATUS = re.compile(r"X-Gitlab-Token: ([0-9a-f]{64})' -d 'unit=[a-z0-9-]+&launch=([0-9a-f]{16})&key=([0-9a-f]{32})&")
@@ -214,6 +225,73 @@ def rotation_steps(run: Run) -> None:
              len(values) >= 16 and not leaked, f"{len(values)} values, {len(outputs)} outputs, {len(leaked)} leaked")
 
 
+class Receiver(http.server.BaseHTTPRequestHandler):
+    heard: ClassVar[list[tuple[str, str]]] = []
+
+    def do_POST(self) -> None:
+        self.heard.append((self.headers.get("X-Gitlab-Token", ""), self.rfile.read(int(self.headers["Content-Length"])).decode()))
+        self.send_response(200)
+        self.end_headers()
+
+    def log_message(self, *_: object) -> None:
+        return
+
+
+def typed_link(run: Run) -> tuple[int, str]:
+    screen, terminal = pty.openpty()
+    done = subprocess.Popen([sys.executable, str(KIT_BIN), "webhooks", "link"], env={**os.environ, **run.env()}, stdin=subprocess.DEVNULL, stdout=terminal, stderr=terminal)
+    os.close(terminal)
+    seen = b""
+    with contextlib.suppress(OSError):
+        while part := os.read(screen, 4096):
+            seen += part
+    os.close(screen)
+    return done.wait(), seen.decode()
+
+
+def link_steps(run: Run, project: Callable[..., tuple[int, str, str]], brief: Callable[[str, str], str], clean: Callable[..., bool], hook_value: str) -> None:
+    by_bot = project("webhooks", "link")
+    by_chief = run.kit("webhooks", "link", bot=CHIEF)
+    script = run.kit("webhooks", "link", bot=None)
+    typed, printed = typed_link(run)
+    run.step("webhook link: only the owner's shell may link a Mac, and the secrets go to a pipe, never to a terminal",
+             by_bot[0] == by_chief[0] == 1 and "own shell" in by_bot[2] + by_chief[2] and clean(by_bot[1] + by_bot[2] + by_chief[1] + by_chief[2]) and script[0] == 0
+             and typed == 1 and "only writes to a pipe" in printed and clean(printed + script[2] + (run.team / "session-link.json").read_text()), by_bot[2] + by_chief[2] + script[2] + printed)
+    mac = run.root / "mac"
+    folder = mac / ".config" / "faker-kit"
+    folder.mkdir(parents=True)
+    (folder / "session-gone-bot.curl").write_text("old")
+    installed = [subprocess.run(["sh"], input=script[1], env={"HOME": str(mac), "PATH": "/usr/bin:/bin"}, capture_output=True, text=True, check=False) for _ in range(2)]
+    linked = folder / f"session-{BOT}.curl"
+    run.step("webhook link: the script leaves one private file per project bot on the Mac, drops the file of a bot that is gone, and prints no secret",
+             all(done.returncode == 0 and clean(done.stdout + done.stderr) for done in installed) and [p.name for p in folder.iterdir()] == [linked.name]
+             and stat.S_IMODE(linked.stat().st_mode) == 0o600 and stat.S_IMODE(folder.stat().st_mode) == 0o700 and derived(hook_value) in linked.read_text(), installed[1].stdout + installed[1].stderr)
+
+    shown_prompt = project("launch", "--brief-file", brief("on-mac-linked", "yes simulator"), "--show-prompt")
+    launched = project("launch", "--brief-file", brief("on-mac-linked", "yes simulator"))
+    reprinted = project("launch", "--brief-file", brief("on-mac-linked", "yes simulator"))
+    call = json.loads(launched[1])
+    message = call["call"]["args"]["message"]
+    command = re.search(r"run this to say where you are, and never print or commit its token: `([^`]+)`", message)
+    run.step("webhook link: a T3 launch then carries a status command that names the Mac's private file, with no address and no token, and a reprint is the same message",
+             command is not None and call["reports"] == "on" and f'curl -K "$HOME/.config/faker-kit/session-{BOT}.curl"' in command[1] and "<key>" in shown_prompt[1]
+             and BASE not in message and clean("".join((*shown_prompt, *launched, *reprinted)[1::3])) and json.loads(reprinted[1])["call"] == call["call"], launched[2] + message[-400:])
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Receiver)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    linked.write_text(linked.read_text().replace(address(BOT, f"{BOT}-session"), f"http://127.0.0.1:{server.server_port}/"))
+    ran = subprocess.run(["sh", "-c", (command[1] if command else "false").replace("STATE", "blocked").replace("ONE LINE", "needs the store login")],
+                         env={"HOME": str(mac), "PATH": "/usr/bin:/bin"}, capture_output=True, text=True, check=False)
+    server.shutdown()
+    sent_token, body = Receiver.heard[-1] if Receiver.heard else ("", "")
+    fields = dict(parse_qsl(body))
+    taken = project("session", "report", stdin=json.dumps(fields).encode())
+    run.step("webhook link: that command, run as printed in the Mac's shell, sends the project's token and a report the kit takes, which wakes the bot with what the session said",
+             ran.returncode == 0 and sent_token == derived(hook_value) and taken[0] == 0 and json.loads(taken[1]) == {
+                 "state": "blocked", "wake": True, "duplicate": False, "unit": "on-mac-linked", "note": json.loads(taken[1])["note"]} and "needs the store login" in taken[1],
+             ran.stderr + taken[1] + taken[2])
+
+
 def launch_steps(run: Run) -> None:
     hook_value = "rotate-e2e-launch-value"
     token = derived(hook_value)
@@ -239,7 +317,7 @@ def launch_steps(run: Run) -> None:
     assert run.kit("pickup", "off", bot=CHIEF, tool=cron)[0] == 0
     assert run.kit("loop", "migrate", "--apply", bot=CHIEF)[0] == 0
     assert project("loop", "migrate", "--apply")[0] == 0
-    for unit in ("on-mac", "on-cloud", "cloud-fails", "after-rotation"):
+    for unit in ("on-mac", "on-mac-linked", "on-mac-rotated", "on-cloud", "cloud-fails", "after-rotation"):
         assert project("loop", "unit", unit, "--title", f"Visitors see {unit}")[0] == 0
     dispatch(run, T3_GOOD)
 
@@ -255,10 +333,13 @@ def launch_steps(run: Run) -> None:
         path.write_text(json.dumps({**json.loads(path.read_text()), "used": True}))
     refused = project("launch", "--brief-file", brief("on-mac", "yes simulator"))
     card = board.by_key()[f"faker-kit:{PROJECT}:on-mac"]["body"]
-    run.step("webhook rotate: a T3 launch call, its preview, its reprint, its failure and its prepared record carry no status command or session value, and no report is expected",
-             shown[0] == 0 and launched[0] == 0 and reprinted[0] == 0 and refused[0] == 1 and message and "Closing summary rule" in message
+    run.step("webhook rotate: before the owner links a Mac, a T3 launch call, its preview, its reprint, its failure and its prepared record carry no status command or session value, "
+             "and no report is expected",
+             shown[0] == 0 and launched[0] == 0 and reprinted[0] == 0 and refused[0] == 1 and message and "Closing summary rule" in message and json.loads(launched[1])["reports"].startswith("off")
              and not any(word in shown[1] + message for word in ("Status rule", "X-Gitlab-Token", "-session'")) and "Launch-nonce" not in card
              and not (run.team / "reports" / BOT / "on-mac.json").exists() and clean("".join(outputs) + records + card), launched[2] + refused[2] + message[-200:])
+
+    link_steps(run, project, brief, clean, hook_value)
 
     preview = project("launch", "--brief-file", brief("on-cloud", "no unit tests only"), "--show-prompt")
     cloud = project("launch", "--brief-file", brief("on-cloud", "no unit tests only"))
@@ -291,6 +372,10 @@ def launch_steps(run: Run) -> None:
     rotated = run.kit("webhooks", "rotate", bot=BOT, post=gateway)
     outputs.append(rotated[1] + rotated[2])
     old_session = (report("on-cloud", nonce, key), hit(token))
+    unlinked = project("launch", "--brief-file", brief("on-mac-rotated", "yes simulator"))
+    run.step("webhook rotate: after a rotation a T3 launch asks for no report until the owner links the Mac again, and the rotation says so",
+             unlinked[0] == 0 and "Status rule" not in json.loads(unlinked[1])["call"]["args"]["message"] and json.loads(unlinked[1])["reports"].startswith("off")
+             and "faker-kit webhooks link" in json.loads(rotated[1])["notice"], unlinked[2] + rotated[1][-300:])
     relaunched = project("launch", "--brief-file", brief("after-rotation", "no unit tests only"))
     new_token, new_nonce, new_key = status_of_last_session()
     new_session = (report("after-rotation", new_nonce, new_key), hit(new_token))
