@@ -383,6 +383,8 @@ def crossings(reports: list[Report], now: float) -> dict[str, str]:
                 found[f"{report.unit}|{report.nonce}|never"] = report.unit
         elif (quiet := report.quiet_since(now)) is not None:
             found[f"{report.unit}|{report.nonce}|quiet|{int(quiet)}"] = report.unit
+        elif effective[0] in (DONE, FAILED) and now - effective[2] >= QUIET_SECONDS:
+            found[f"{report.unit}|{report.nonce}|parked|{int(effective[2])}"] = report.unit
         elif effective[0] == IDLE:
             found.update({f"{report.unit}|{report.nonce}|idle|{int(effective[2])}|{limit}": report.unit for limit in IDLE_THRESHOLDS if now - effective[2] >= limit})
     return found

@@ -179,3 +179,25 @@ def liveness_steps(run: Run, board: Board) -> None:
     run.step("session liveness 5: a unit silent for over 24 hours is in the digest check lines with its age, and every finished unit is still listed once",
              any("unit lv-amb-b" in line and ("no_push:" in line or "silent_session:" in line) and " for 2" in line for line in again["check"])
              and sorted(row["unit"] for row in again["finished"] if row["unit"] in units) == sorted(units), json.dumps(again["check"])[:300])
+
+    parked = findings("lv-fin")
+    pull(803, "lv-fin", 1, 60)
+    assert project("loop", "reconcile")[0] == 0
+    moved = classes("lv-fin")
+    run.clock += 31 * 60
+    assert project("loop", "reconcile")[0] == 0
+    still = classes("lv-fin")
+    run.step("session liveness 6: a finished unit whose open pull request nothing has moved for 30 minutes is parked_pr with the commands that say what holds it, a new push clears it, "
+             "and 30 more quiet minutes list it again",
+             [f["class"] for f in parked] == ["parked_pr"] and "faker-kit loop land --dry-run" in parked[0]["line"] and parked[0]["daily"] is True and moved == [] and still == ["parked_pr"],
+             json.dumps([parked, moved, still])[:600])
+    pull(803, "lv-fin", 2, 40 * 60, pending=True)
+    assert project("loop", "reconcile")[0] == 0
+    in_ci = classes("lv-fin")
+    pull(803, "lv-fin", 2, 40 * 60)
+    assert project("loop", "reconcile")[0] == 0
+    settled = classes("lv-fin")
+    body = board.by_key()[key("lv-fin")]["body"]
+    board.edit_card(key("lv-fin"), body=body.replace("Finished: ", f"Owner-hold: {803:030x}{2:010x} it changes a price\nFinished: ", 1))
+    run.step("session liveness 6: a finished unit whose checks still run, or whose pull request waits on the owner, is never parked_pr",
+             in_ci == [] and settled == ["parked_pr"] and classes("lv-fin") == [], json.dumps([in_ci, settled, findings("lv-fin")])[:400])

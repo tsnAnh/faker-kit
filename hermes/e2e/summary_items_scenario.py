@@ -26,13 +26,16 @@ COMMENT = """Closing summary:
 - Not verified on a device: the iOS layout of the export sheet.
 
 **Skipped**
-- Docs for the export option were not written.
+- No dark mode mockup: the brief left it out.
+- The full suite was not run again, the tree did not change.
 
 **Open questions**
 - Should exported files be named by date?
 
 **Blockers**
-- None.
+- Docs for the export option were not written.
+- local checks not run: pytest, no database in this container.
+- CI on the new head not awaited, per the unit rule.
 
 **Follow-ups**
 - TODO: add a retry to the upload step.
@@ -176,7 +179,8 @@ def summary_scenario(run: Run) -> None:
     first = summary("sum-all")
     made = cards("sum-all")
     expected = [("follow_up_work", "created")] * 3 + [("bot_decision", "created"), ("verification_missing", "created")]
-    run.step("summary items: a real Closing summary makes one card per item with the right class, and the note is listed, not carded",
+    run.step("summary items: a real Closing summary makes one card per item with the right class, the note is listed, not carded, and a Skipped line, "
+             "a check hosted CI runs anyway and a run nobody waited for make none",
              sorted((r["class"], r["action"]) for r in first["items"] if r["class"] != "note") == sorted(expected) and sorted(r["class"] for r in made) ==
              ["bot_decision", "follow_up_work", "follow_up_work", "follow_up_work", "verification_missing"] and all(r["pr"] == "31" and r["unit"] == "sum-all" for r in made)
              and any(r["class"] == "note" and r["action"] == "listed" for r in first["items"]), json.dumps(actions(first)))
@@ -215,7 +219,7 @@ def summary_scenario(run: Run) -> None:
              empty["items"] == [] and cards("sum-none") == [] and unread["readable"] is False and "items" not in unread
              and cards("sum-missing") == [], json.dumps([empty["items"], unread.get("result")]))
 
-    says(32, "Closing summary:\n\n**Skipped**\n- Docs for the export option were not written.\n\n**Follow-ups**\n- Follow-up: cover the empty-file case in e2e.\n"
+    says(32, "Closing summary:\n\n**Blockers**\n- Docs for the export option were not written.\n\n**Follow-ups**\n- Follow-up: cover the empty-file case in e2e.\n"
              "- TODO: rename the export flag in settings.\n- TODO: rename the sidebar flag in settings.\n")
     commit = {"commit": {"message": "cover the empty-file case in e2e\n\nlong body", "committer": {"date": stamp(run, 2)}}}
     older = {"commit": {"message": "rename the sidebar flag in settings", "committer": {"date": stamp(run, 9)}}}
@@ -231,20 +235,24 @@ def summary_scenario(run: Run) -> None:
              and sum(1 for r in cover_cards if r["claimed_resolved"]) == 2 and cover_text.count("The session claims this is already resolved") == 2
              and "<untrusted" in cover_text and "now added to the readme" in cover_text, json.dumps(rows))
 
-    says(35, "Closing summary:\n\n**Skipped**\n- Delete the legacy export path.\n")
+    says(35, "Closing summary:\n\n**Blockers**\n- Delete the legacy export path.\n")
     says(36, "Closing summary:\n\n**Owner decisions**\n- Publish the export feature to the App Store this week, or hold the release?\n")
     says(37, "Closing summary:\n\nNotes: the export uses a comma separator.\n")
     land_made, ask_made, note_made = summary("sum-land"), summary("sum-ask"), summary("sum-note")
-    run.step("summary items: a skipped line makes follow_up_work, an Owner decisions line owner_question, and a Notes-only summary makes no card",
+    run.step("summary items: a Blockers line makes follow_up_work, an Owner decisions line owner_question, and a Notes-only summary makes no card",
              actions(land_made) == [("follow_up_work", "created")] and actions(ask_made) == [("owner_question", "created")] and actions(note_made) == [("note", "listed")]
              and cards("sum-note") == [], json.dumps([actions(land_made), actions(ask_made), actions(note_made)]))
 
-    blocker = "local checks not run: flutter test, no Flutter SDK in this container"
+    covered_line = "local checks not run: flutter test, no Flutter SDK in this container"
+    says(39, f"Closing summary:\n\n**Done**\n- Pushed the change.\n\n**Blockers**\n- {covered_line}\n")
+    by_ci = summary("sum-notrun")
+    blocker = "local checks not run: the export sheet on an iPhone, no device in this container"
     says(39, f"Closing summary:\n\n**Done**\n- Pushed the change.\n\n**Skipped**\n- None\n\n**Open questions**\n- None\n\n**Blockers**\n- {blocker}\n")
     notrun = summary("sum-notrun")
     notrun_card = task(cards("sum-notrun")[0]["card"]) if len(cards("sum-notrun")) == 1 else {}
-    run.step("summary items: the Blockers line `local checks not run: <check>, <why>` makes one verification_missing card that quotes it verbatim",
-             actions(notrun) == [("verification_missing", "created")] and blocker in notrun_card.get("body", "")
+    run.step("summary items: the Blockers line `local checks not run: <check>, <why>` makes one verification_missing card that quotes it verbatim when it needs a device, "
+             "and none when the hosted checks the merge gate waits for run it",
+             by_ci["items"] == [] and actions(notrun) == [("verification_missing", "created")] and blocker in notrun_card.get("body", "")
              and notrun_card.get("title", "").startswith("Verify what was left unverified on #39"), json.dumps(actions(notrun)))
 
     says(40, "Closing summary:\n\n**Owner decisions**\n- Delete the abandoned customers' exports after a week?\n")

@@ -7,15 +7,16 @@ from pathlib import Path
 
 from faker_kit_cards import CHIEF_KEY, completion_pending, hold, part_entry, refresh_work, unit_key
 from faker_kit_gh import scrub
-from faker_kit_items import CLASS_WORDS, SOURCE_SUMMARY
+from faker_kit_item_dispatch import owner_only
+from faker_kit_items import CLASS_WORDS, OWNER_QUESTION, SOURCE_SUMMARY
 from faker_kit_items import by_unit as items_by_unit
 from faker_kit_kanban import EXTERNAL, Card, EvidenceRow, Header, Kanban, KanbanError
-from faker_kit_liveness import compact_output, fix_text, flag_of, saw_text, stamp_time
+from faker_kit_liveness import compact_output, fix_text, flag_of, last_message_at, saw_text, stamp_time
 from faker_kit_loop import CLOSED, Loop
 from faker_kit_passes import Budget, Checkpoint, Reach, out_of_time
 from faker_kit_pickup import needs_brief
 from faker_kit_reports import OPS_FIELD, Report
-from faker_kit_session_card import steered, steered_at
+from faker_kit_session_card import owner_hold, steered, steered_at
 from faker_kit_text import refresh
 
 EXPIRY_WINDOW = 30 * 60
@@ -45,6 +46,10 @@ def summary_items_summary(waiting: list[Card]) -> str:
 
 def is_summary_item(card: Card) -> bool:
     return card.header is not None and card.header.fields.get("Source") == SOURCE_SUMMARY
+
+
+def owner_item(card: Card) -> bool:
+    return card.header is not None and (card.header.fields.get("Item") == OWNER_QUESTION or owner_only(card))
 
 
 def open_card(card: Card) -> bool:
@@ -276,7 +281,9 @@ def check(kanban: Kanban, role: str, project: str | None, open_units: dict[tuple
             if not live and card.status in ("ready", "todo"):
                 free = free_slots(cards, fields.get("Project", "")) if free_slots is not None else None
                 tally("waiting_on_dependency" if card.status == "todo" or fields.get("Waits-on") else "waiting_on_cap" if free == 0 else "truly_idle", card)
-            flag = flag_of(fields, stamp_time(steered_at(card.header)), now, bool(live and live.get("pr")), report_of(card) if report_of is not None else None) if live else None
+            owner_waits = bool(owner_hold(card.header, fields.get("Head", ""))) or any(owner_item(c) for c in summaries)
+            flag = flag_of(fields, stamp_time(steered_at(card.header)), now, bool(live and live.get("pr")), report_of(card) if report_of is not None else None, last_message_at(card.header),
+                           owner_waits) if live else None
             if flag is not None:
                 session = session_label(card.header)
                 said = f"{saw_text(flag, str(session))}; finished: {fields['Finished']}; output: {compact_output(fields)}" if fields.get("Finished") else saw_text(flag, str(session))
