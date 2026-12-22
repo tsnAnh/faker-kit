@@ -20,7 +20,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import t3code
+from . import cards, t3code
 
 GUARD_VERSION = 2
 BOTS_VERSION = 1
@@ -1388,6 +1388,9 @@ def decide(policy: Policy, profile: str, tool_name: str, args: dict, now: Callab
     if tool_name == t3code.LAUNCH_TOOL:
         problem = t3code.launch_problem(policy.home, bot.name, args, now())
         return block(f"{tool_name} {problem}") if problem else None
+    card = cards.card_problem(policy.home, bot.name, tool_name, args)
+    if card:
+        return block(f"{tool_name} {card}")
     if not policy.ask_owner or bot.role != "bootstrap" or tool_name in policy.read_only_tools:
         return None
     command = str(args.get("command", "")) if tool_name == "terminal" else ""

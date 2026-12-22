@@ -3101,6 +3101,29 @@ def install_scenario(run: Run, work: Path) -> None:
     run.step("install.sh never links faker-kit into a folder outside the home folder, and says so",
              shared.returncode == 0 and not (shared_bin / "faker-kit").exists() and "outside your home folder" in shared.stderr, shared.stderr.strip()[-200:])
 
+    def owner_kit(*argv: str) -> subprocess.CompletedProcess[str]:
+        credential = state / "host-secret"
+        owned = argv[:1] == ("install",) and credential.exists()
+        return subprocess.run([str(hermes / "bin" / "faker-kit"), *argv, *(["--secret-stdin"] if owned else [])], env=env, input=credential.read_text() if owned else None,
+                              capture_output=True, text=True, timeout=300)
+
+    kept_machine, guard_file, crm_id = state / "machine.yaml", state / "guard.yaml", "8d1a3c52-6f0e-4b7a-9c1d-2e5f7a9b0c13"
+    before_map = kept_machine.read_text()
+    mapped_t3 = owner_kit("t3", "map", "Acme/Crm", crm_id)
+    in_machine = yaml.safe_load(kept_machine.read_text())["guard"].get("t3code_projects")
+    guard_text = guard_file.read_text()
+    guard_file.write_text(re.sub(r"^t3code_projects:\n(?:[ \t]+[^\n]*\n)*", "", guard_text, flags=re.M))
+    reinstalled = owner_kit("install", "--config", str(kept_machine))
+    run.step("t3 map writes the lowercased repository and the project id into machine.yaml and guard.yaml, and a later install --config of the kept machine.yaml keeps it",
+             mapped_t3.returncode == 0 and in_machine == {"acme/crm": crm_id} and f'acme/crm: "{crm_id}"' in guard_text and reinstalled.returncode == 0
+             and yaml.safe_load(guard_file.read_text()).get("t3code_projects") == {"acme/crm": crm_id} and "trusted_authors:" in kept_machine.read_text(),
+             (mapped_t3.stderr + reinstalled.stderr).strip()[-200:])
+    plain = work / "plain-machine.yaml"
+    plain.write_text(before_map.replace("guard:\n", "guard:\n  t3code_projects:\n    acme/cart: proj-cart\n", 1))
+    replaced_whole = owner_kit("install", "--config", str(plain))
+    run.step("install --config replaces the whole map: a repository that t3 map added and the new machine file does not list is gone from guard.yaml, the machine file's own entry is there",
+             replaced_whole.returncode == 0 and yaml.safe_load(guard_file.read_text()).get("t3code_projects") == {"acme/cart": "proj-cart"}, replaced_whole.stderr.strip()[-160:])
+
 
 def install_gate_scenario(run: Run, work: Path) -> None:
     _, hermes, _, _, _, env, install, _, _ = install_bed(run, work)
@@ -3952,7 +3975,7 @@ def profile_validation_scenario(run: Run, other: Run) -> None:
     code, out, err = other.kit("add-project", "acme/chiefchk", "--check", bot=CHIEF)
     checked = json.loads(out) if code == 0 else {}
     code_write, out_write, err_write = other.kit("add-project", "acme/chiefchk", bot=CHIEF)
-    code_other, _, err_other = other.kit("launch", "--project", "crm", "--brief-file", "unused.md", bot=CHIEF)
+    code_other, _, err_other = other.kit("issues", bot=CHIEF)
     run.step("the chief of staff runs add-project only with --check, which writes nothing; without it add-project refuses and writes nothing",
              code == 0 and checked.get("profile") == "missing" and code_write == 1 and "--check" in err_write and not out_write
              and code_other == 1 and "not one of its commands" in err_other and state() == with_chief, (err or err_write or out).strip()[:300])
@@ -5101,7 +5124,7 @@ def host_secret_scenario(run: Run, work: Path) -> None:
     granted = real("host", "status", "--json", "--secret-stdin", stdin=shown.encode() + b"\n", env={"HERMES_HOME": profile_home})
     run.step("a correct secret is what grants the owner commands, not the environment: it is accepted whatever the profile home says, and still no bot gets a command outside its role",
              json.loads(granted.stdout)["code"] != "request_refused" and shown.encode() not in granted.stdout + granted.stderr
-             and "is not one of its commands" in call("launch", "--brief-file", "x", bot=CHIEF)[2], granted.stdout.decode()[:200])
+             and "is not one of its commands" in call("issues", bot=CHIEF)[2], granted.stdout.decode()[:200])
 
     compared: list[tuple[bytes, bytes]] = []
     real_compare = faker_kit.hmac.compare_digest

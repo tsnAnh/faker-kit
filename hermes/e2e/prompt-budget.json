@@ -14,9 +14,9 @@
     "babysit_wake_bytes": 27500
   },
   "chief_skill": {
-    "core_bytes": 20880,
-    "loop_wake_bytes": 22230,
-    "digest_wake_bytes": 21800
+    "core_bytes": 21030,
+    "loop_wake_bytes": 22380,
+    "digest_wake_bytes": 21950
   },
-  "operating_bytes": 12210
+  "operating_bytes": 12370
 }
