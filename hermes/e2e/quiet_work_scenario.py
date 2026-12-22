@@ -71,6 +71,30 @@ def quiet_work_scenario(run: Run) -> None:
     run.step("quiet work: a told silence is told once; a session that comes back forgets it, and its next two silent hours are a new row",
              once == {} and back.get("forget") == row.get("keys") and "gone" in later and later["gone"]["keys"] != row.get("keys"), json.dumps([back.get("forget"), sorted(later)]))
 
+    def parked(told: list[str] | None = None) -> dict[str, dict]:
+        return {row["unit"]: row for row in story(told or [])["story"] if "parked" in row["events"]}
+
+    over = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(run.clock))
+    unit("over", 1, PRs="81", Head=head, Checks="settled", Finished=f"{over} closing summary")
+    unit("over-in-ci", 1, PRs="82", Head=head, Checks="pending", Finished=f"{over} closing summary")
+    unit("over-owner", 1, PRs="83", Head=head, Checks="settled", Finished=f"{over} closing summary", **{"Owner-hold": f"{head} it changes a price"})
+    unit("over-asked", 1, PRs="84", Head=head, Checks="settled", Finished=f"{over} closing summary")
+    unit("over-again", 1, PRs="85", Head=head, Checks="settled", Finished=f"{over} closing summary")
+    unit("over-empty", 1, Finished=f"{over} nothing", Output="GitHub facts: no output (no push)")
+    run.clock += 110 * 60
+    before = set(parked()) & {"over", "over-in-ci", "over-owner", "over-asked", "over-again", "over-empty"}
+    heard("over-again", alive=run.clock)
+    run.clock += 11 * 60
+    asked_owner = [f"{PROJECT}#84|owner-decides|0123456789ab"]
+    held_up = {name: found for name, found in parked(asked_owner).items() if name.startswith("over")}
+    told_once = parked([*asked_owner, *held_up.get("over", {}).get("keys", [])])
+    board.edit_card(f"faker-kit:{PROJECT}:over", body=re.sub(r"(?m)^Checks: .*$", f"Checks: settled\nPushed: {run.clock - 60}", board.by_key()[f"faker-kit:{PROJECT}:over"]["body"]))
+    after_push = story([*asked_owner, *held_up.get("over", {}).get("keys", [])])
+    run.step("quiet work: a pull request nothing has moved for two hours after its session finished is told once with its link, not while its checks run, it waits on the owner, the owner was already "
+             "asked about it or its session is heard from again, and a new push forgets it",
+             before == set() and sorted(held_up) == ["over"] and held_up["over"]["url"].endswith("/pull/81") and "over" not in told_once
+             and held_up["over"]["keys"][0] in after_push["forget"], json.dumps([sorted(before), held_up, after_push.get("forget")])[:600])
+
     def part(ident: int, **fields: str) -> None:
         body = card_body(str(ident), "Let visitors sort", "none", run.clock, kind="part", fields={"Key": f"faker-kit:chief:{ident}", **fields})
         board.add_card(f"faker-kit:chief:{ident}", f"part {ident}", body, CHIEF)

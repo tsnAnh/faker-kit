@@ -507,7 +507,7 @@ class WebhookHeal:
             except STEP_ERRORS:
                 continue
             self.state.sessions.update(dict.fromkeys(fresh, self.now))
-            report.repaired.append(f"{bot.name}: started the babysit job because a coding session went quiet or never reported")
+            report.repaired.append(f"{bot.name}: started the babysit job because a coding session went quiet, never reported, or finished with its work still open")
         self.state.sessions = {key: at for key, at in self.state.sessions.items() if key in current}
 
     def news_step(self, report: Report) -> None:

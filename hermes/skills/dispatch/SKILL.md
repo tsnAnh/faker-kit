@@ -75,7 +75,7 @@ Briefs come only from the owner's message in Desktop and the repository's files.
 | `references/launch-a-unit.md` | The owner asks for work, you plan or brief a unit, a wake line starts `Ready card to pick up:` or `faker-kit loop reconcile:` and says a unit was blocked, or you are about to run `faker-kit launch` |
 | `references/t3code.md` | A brief says `NEEDS-MAC-TEST: yes`, `faker-kit launch` printed `"backend": "t3code"`, or a unit of `units.tsv` runs with backend `t3code` |
 | `references/pr-problems.md` | A wake line starts `faker-kit session conflicts:`, `faker-kit item scan:` or `faker-kit session ci:`, or a gate reads `CI billing blocked`, `CI never started`, `CI queued over threshold` or `CI running over limit` |
-| `references/session-health.md` | A wake line starts `faker-kit loop check:` and names `no_push`, `silent_session`, `replace`, `finished_no_output` or `never_started`, or a line starts `faker-kit session:` |
+| `references/session-health.md` | A wake line starts `faker-kit loop check:` and names `no_push`, `silent_session`, `replace`, `finished_no_output`, `never_started` or `parked_pr`, or starts `faker-kit session:` |
 | `references/merge.md` | The owner asks you to merge (after you run the command named under `Merging`), a wake line starts `faker-kit loop land:` or `Merge request:`, a merge refuses, or the owner asks about the merge rules |
 | `references/other-bots.md` | Another bot's message started the turn and says `Work from the chief of staff:`, `Owner said (verbatim):`, `Chief of staff asks:` or a follow-up, you are in a group chat, or you need a requirements packet |
 | `references/incidents.md` | The owner asks you to check for incidents or says one is under way |

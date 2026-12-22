@@ -7,10 +7,10 @@ from dataclasses import dataclass, field
 from faker_kit_asks import owner_asks, pull_url
 from faker_kit_card_watch import chief_part, live_unit, open_card, unit_card
 from faker_kit_kanban import Card
-from faker_kit_liveness import SILENCE_SECONDS, number, span, stamp_time
+from faker_kit_liveness import FACTS, NO_OUTPUT, SILENCE_SECONDS, last_message_at, number, span, stamp_time, still_since
 from faker_kit_reports import BLOCKED, DONE, FAILED, IDLE, Report
 from faker_kit_session_card import ci_followups, conflict_followups, owner_hold, steered_at
-from faker_kit_story import SILENT, SILENT_KEY_PREFIX, UNPICKED, UNPICKED_KEY_PREFIX, UNPICKED_LATE
+from faker_kit_story import OWNER_DECIDES, PARKED, SILENT, SILENT_KEY_PREFIX, UNPICKED, UNPICKED_KEY_PREFIX, UNPICKED_LATE
 from faker_kit_story_reader import KIT_UNIT_PREFIXES
 from faker_kit_text import pull_numbers, summary_of
 
@@ -29,6 +29,8 @@ class QuietWork:
     def untold(self, told: Collection[str]) -> list[dict]:
         found = []
         for row in self.rows:
+            if PARKED in row["events"] and any(key.startswith(f"{row['project']}#{row['pr']}|{OWNER_DECIDES}|") for key in told):
+                continue
             fresh = [(event, key) for event, key in zip(row["events"], row["keys"], strict=True) if key not in told]
             if fresh:
                 found.append({**row, "events": [event for event, _ in fresh], "keys": [key for _, key in fresh]})
@@ -123,6 +125,30 @@ def unpicked_parts(cards: list[Card], repos: dict[str, str], held_back: Callable
     return work
 
 
+def parked_units(cards: list[Card], repos: dict[str, str], report_of: ReportOf, now: float) -> QuietWork:
+    work = QuietWork()
+    asked = {(row["project"], row["unit"]) for row in owner_asks([card for card in cards if not card.archived], repos)}
+    for card in cards:
+        if card.header is None or not unit_card(card, None) or not open_card(card) or card.slug.startswith(KIT_UNIT_PREFIXES):
+            continue
+        project, pulls = card.header.fields.get("Project", ""), pull_numbers(card.header)
+        if project not in repos or not pulls or card.header.fields.get("Output", "").startswith(FACTS + NO_OUTPUT):
+            continue
+        report = report_of(card)
+        since = still_since(card.header.fields, last_message_at(card.header), report)
+        if since is None:
+            continue
+        key = f"{SILENT_KEY_PREFIX}{project}|{card.slug}|{int(since)}"
+        work.held.add(key)
+        if now - since < SILENCE_SECONDS or waits_on_owner(card, report, asked):
+            continue
+        url, still, did = pull_url(repos[project], str(pulls[-1])), span(now - since), bot_action(card, report)
+        work.rows.append({"project": project, "unit": card.slug, "title": card.title, "pr": pulls[-1], "url": url, "still_for": still, "bot_did": did,
+                          "line": f"{card.title} of {project}: the session finished and nothing has moved its open pull request for {still} ({url}); its bot: {did}",
+                          "events": [PARKED], "keys": [key]})
+    return work
+
+
 def quiet_work(cards: list[Card], repos: dict[str, str], report_of: ReportOf, held_back: Callable[[str], bool], now: float) -> QuietWork:
-    units, parts = silent_units(cards, repos, report_of, now), unpicked_parts(cards, repos, held_back, now)
-    return QuietWork([*units.rows, *parts.rows], units.held | parts.held)
+    found = (silent_units(cards, repos, report_of, now), parked_units(cards, repos, report_of, now), unpicked_parts(cards, repos, held_back, now))
+    return QuietWork([row for work in found for row in work.rows], {key for work in found for key in work.held})
