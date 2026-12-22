@@ -6,6 +6,7 @@ from faker_kit_card_watch import ENDED_THREADS
 from faker_kit_gh import scrub
 from faker_kit_kanban import Card, Kanban, KanbanError
 from faker_kit_reports import OPS_FIELD
+from faker_kit_review import REVIEW_KIND
 from faker_kit_text import refresh
 
 THREAD_STATES = ("running", *ENDED_THREADS)
@@ -24,10 +25,12 @@ def verdict_for(card: Card) -> str:
     return NEEDS_REPORT if card.header is not None and card.header.fields.get(OPS_FIELD) else NEEDS_VERDICT
 
 
-def record(kanban: Kanban, card: Card, state: str, thread: str | None, repo: str) -> Card:
+def record(kanban: Kanban, card: Card, state: str, thread: str | None, repo: str, now: float) -> Card:
     header = card.header
     assert header is not None
     changes: dict[str, str | None] = {"Thread-state": state, **({"Thread": thread} if thread else {})}
+    if header.fields.get(OPS_FIELD) == REVIEW_KIND:
+        changes["Updated"] = str(float(now))
     kanban.edit_body_if_changed(card.id, refresh(header.with_fields(changes), card.title, repo), header)
     fresh = kanban.find_card(card.key or "")
     return fresh if fresh is not None and fresh.header is not None else card

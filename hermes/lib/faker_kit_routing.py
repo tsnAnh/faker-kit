@@ -16,11 +16,13 @@ NEEDS_MAC_TEST_FORMAT = (
 )
 NEEDS_MAC_TEST_LINE = re.compile(r"^NEEDS-MAC-TEST:[ \t]*(.*?)[ \t]*$", re.M)
 ANSWER = re.compile(r"(yes|no)\b[ \t]*(.*)\Z", re.I)
+DELIVERABLE_REVIEW = re.compile(r"^DELIVERABLE:[ \t]*review\b.*$", re.M | re.I)
 CHANGES_LINE = re.compile(r"^CHANGES:[ \t]*(.*?)[ \t]*$", re.M)
 REPOSITORY_CHANGE = re.compile(r"(?i:repository)[ \t]*:[ \t]*\S")
 OWNER_DECISIONS_LINE = re.compile(r"^OWNER DECISIONS:[ \t]*(\S.*?)[ \t]*$", re.M)
 BACKEND_PLACE = {DEFAULT_BACKEND: "Claude Code cloud", T3CODE_BACKEND: "T3 Code on the owner's Mac"}
 NO_REASON = "no reason given"
+REVIEW_REASON = "DELIVERABLE: review runs read-only on T3 Code"
 
 
 @dataclass(frozen=True)
@@ -50,7 +52,13 @@ def line_choice(lines: list[str]) -> tuple[str, str, tuple[str, ...]]:
     return answer.group(1).lower(), f"NEEDS-MAC-TEST: {answer.group(1).lower()}, {shown(answer.group(2)) or NO_REASON}", tuple(notes)
 
 
+def is_review_brief(text: str) -> bool:
+    return DELIVERABLE_REVIEW.search(text) is not None
+
+
 def route_brief(text: str, forced: str | None) -> Route:
+    if is_review_brief(text):
+        return Route(T3CODE_BACKEND, REVIEW_REASON)
     answer, reason, notes = line_choice(NEEDS_MAC_TEST_LINE.findall(text))
     chosen = T3CODE_BACKEND if answer == "yes" else DEFAULT_BACKEND
     if forced is not None and forced != chosen:

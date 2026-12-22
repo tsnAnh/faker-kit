@@ -449,7 +449,7 @@ def replaced_part(kanban: Kanban, project: str, unit_id: str) -> int | None:
 
 
 def create_unit(kanban: Kanban, bot: str, project: str, repo: str, unit_id: str, part: int | None, prs: list[int], now: float, home: Path, title: str | None = None,
-                origin: str | None = None) -> dict:
+                origin: str | None = None, review: bool = False) -> dict:
     if not UNIT_ID.match(unit_id):
         raise LoopError("a unit id is lowercase letters, digits, and hyphens, at most 64 characters")
     reserved = reserved_refusal(unit_id)
@@ -473,6 +473,7 @@ def create_unit(kanban: Kanban, bot: str, project: str, repo: str, unit_id: str,
                 raise LoopError(f"no part {part} for {project}; ask the chief which part this unit serves")
             outcome = part_entry(parent)["outcome"]
             inherited = parent.header.fields.get("Origin")
+        outcome = "verified" if review else outcome
         chosen = origin or inherited
         held_origin: str | None = None
         registered = False
@@ -812,7 +813,7 @@ def verified_unit(kanban: Kanban, home: Path, role: str, project: str | None, ta
         raise LoopError(f"card {card.id} is already closed; nothing was changed")
     if fields.get("Outcome", DEFAULT_OUTCOME) != "verified":
         raise LoopError(f"card {card.id} is done by {fields.get('Outcome', DEFAULT_OUTCOME)}, not by a verified report: "
-                        "only an ops or mockup unit of a part handed off with --outcome verified closes this way; nothing was changed")
+                        "only an ops, mockup or review unit with the verified outcome closes this way; nothing was changed")
     if not fields.get(OPS_FIELD):
         raise LoopError(f"card {card.id} was not launched from an owner-approved CHANGES: none brief, so it is not an ops unit and only a merged pull request completes it; nothing was changed")
     if fields.get("Thread-state") != "completed" and not fields.get("Finished"):

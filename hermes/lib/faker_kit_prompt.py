@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from faker_kit_ci_rule import CI_FOOTER, CI_RULE
 from faker_kit_coding_rule import SESSION_CODING_FOOTER, SESSION_CODING_RULE
 from faker_kit_mockup import MOCKUP_FOOTER, MOCKUP_RULE, surface_footer
+from faker_kit_review import REVIEW_FOOTER
+from faker_kit_routing import is_review_brief
 
 BRIEF_NOTICE_CHARS = 6_000
 BRIEF_NOTICE = "brief is {chars} chars; the usual brief is under 3,000: cut recited rules and hypotheses"
@@ -86,6 +88,9 @@ def parts_of(brief: str, repo: str, unit: str | None = None, previous: str | Non
     def named(text: str) -> str:
         return text.replace(UNIT_PLACEHOLDER, unit) if unit else text
 
+    if is_review_brief(brief):
+        return [Part("brief", brief), *([Part("previous attempt", previous)] if previous else []), Part("review rule", REVIEW_FOOTER),
+                *([Part("reference images", refs)] if refs else [])]
     footers = (("mockup rule", MOCKUP_RULE, MOCKUP_FOOTER),) if mockup else (
         ("closing summary", SUMMARY_RULE, SUMMARY_FOOTER),
         ("CI", CI_RULE, CI_FOOTER),

@@ -1338,17 +1338,13 @@ def launch_scenario(run: Run) -> None:
     run.step("the length limit applies to the brief before the footers and is unchanged", code == 1 and "longer than 60000" in err
              and not run.kit("launch", "--brief-file", str(run.brief("edge.md", edge_head + "x" * (faker_kit.MAX_BRIEF_CHARS - len(edge_head)))))[0], err.strip())
     sessions_decided = len(run.claude_log.read_text().splitlines())
-    reason = 'the brief must list the owner\'s decisions on an OWNER DECISIONS: line; write "none: <why>" when there are none'
-    missing = run.kit("launch", "--brief-file", str(run.brief("no-decisions.md", "/faker-mode\n\nGOAL: add a toggle.\n", decided=False)))
-    empty = run.kit("launch", "--brief-file", str(run.brief("empty-decisions.md", "/faker-mode\n\nGOAL: add a toggle.\nOWNER DECISIONS:   \nSCOPE: x.\n", decided=False)))
-    inline = run.kit("launch", "--brief-file", str(run.brief("inline-decisions.md", "/faker-mode\n\nGOAL: add a toggle. OWNER DECISIONS: none: x\n", decided=False)))
-    run.step("launch refuses a brief with no OWNER DECISIONS: line, an empty one, or the words in the middle of a line, with the one-line reason, and starts nothing",
-             all(code == 1 and err.strip().endswith(reason) for code, _, err in (missing, empty, inline)) and len(run.claude_log.read_text().splitlines()) == sessions_decided,
-             " | ".join(err.strip() for _, _, err in (missing, empty, inline)))
+    missing = run.kit("launch", "--brief-file", str(run.brief("no-decisions.md", f"/faker-mode\n\nGOAL: add a toggle.\n{CHANGES_FIXTURE_LINE}\n{MAC_TEST_FIXTURE_LINE}\n", decided=False)))
+    run.step("launch starts a brief with no OWNER DECISIONS: line: no empty boilerplate is required",
+             missing[0] == 0 and len(run.claude_log.read_text().splitlines()) == sessions_decided + 1, missing[2].strip())
     answered = run.kit("launch", "--brief-file", str(run.brief(
         "with-decisions.md", "/faker-mode\n\nGOAL: add a toggle.\nOWNER DECISIONS: the Pal app shows it as a catalog row with an Allow button.\n"
         + CHANGES_FIXTURE_LINE + "\n" + MAC_TEST_FIXTURE_LINE + "\n", decided=False)))
-    run.step("launch starts a brief that lists the owner's decisions", answered[0] == 0 and len(run.claude_log.read_text().splitlines()) == sessions_decided + 1, answered[2].strip())
+    run.step("launch starts a brief that lists the owner's decisions", answered[0] == 0 and len(run.claude_log.read_text().splitlines()) == sessions_decided + 2, answered[2].strip())
     seen_rule = json.loads(run.claude_log.read_text().splitlines()[-1])["argv"][1]
     sentence = "Never ask on a technical or implementation question: copy the existing pattern or take the safest default"
     run.step("the launch footer tells the session never to ask a technical question, to list its default under Defaults taken, and to keep Owner decisions to the owner-only classes, once",
@@ -5330,6 +5326,7 @@ SCENARIOS: dict[str, Callable[[Ctx], None]] = {
     "session-reports": lambda c: importlib.import_module("session_reports_scenario").reports_scenario(c.run(), MACHINE_YAML),
     "open-prs": lambda c: importlib.import_module("open_prs_scenario").open_prs_scenario(c.run(), check_run, workflow_run, CI_PATH),
     "landing": lambda c: importlib.import_module("landing_scenario").landing_scenario(c.run(), MACHINE_YAML, check_run, workflow_run, CI_PATH),
+    "review": lambda c: importlib.import_module("review_scenario").review_scenario(c.run()),
     "kanban-text": lambda c: kanban_text_scenario.kanban_text_scenario(c.run()),
     "kanban-backfill": lambda c: kanban_text_scenario.kanban_backfill_scenario(c.run()),
     "kanban-close": lambda c: kanban_text_scenario.kanban_close_scenario(c.run()),

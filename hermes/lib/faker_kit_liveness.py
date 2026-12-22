@@ -5,6 +5,7 @@ import time
 from dataclasses import dataclass
 
 from faker_kit_reports import BLOCKED, IDLE, IDLE_SECONDS, NEVER_STARTED_SECONDS, NONCE_FIELD, OPS_FIELD, STATE_FIELD
+from faker_kit_review import REVIEW_KIND
 
 KIT_OWNED = True
 
@@ -69,6 +70,7 @@ class Flag:
     age: float
     pushed: float | None
     long: bool
+    reports_only: bool = False
 
 
 def flag_of(fields: dict[str, str], steer_at: float | None, now: float, open_pr: bool = False) -> Flag | None:
@@ -81,10 +83,15 @@ def flag_of(fields: dict[str, str], steer_at: float | None, now: float, open_pr:
         steer_at = None
     if fields.get("Finished"):
         return Flag(FINISHED_NO_OUTPUT, now - launched, pushed, False) if fields.get("Output", "").startswith(FACTS + NO_OUTPUT) and not ops else None
-    if open_pr and pushed is None:
-        return None
     reported = reported_state(fields)
     if reported is not None and reported[0] == BLOCKED:
+        return None
+    if fields.get(OPS_FIELD) == REVIEW_KIND:
+        progress = max(v for v in (number(fields, "Updated"), launched, reported[1] if reported else None) if v is not None)
+        if now - progress < SILENCE_SECONDS or now - launched < TIMEBOX_SECONDS:
+            return None
+        return Flag(SILENT, now - progress, None, now - launched >= STUCK_LONG_SECONDS, True)
+    if open_pr and pushed is None:
         return None
     seen = [v for v in (pushed, number(fields, "Updated"), launched, reported[1] if reported else None) if v is not None]
     no_output = not fields.get("PRs") and pushed is None
@@ -112,8 +119,9 @@ def flag_of(fields: dict[str, str], steer_at: float | None, now: float, open_pr:
 
 def fix_text(flag: Flag, unit: str, session: str, steered: bool, has_pr: bool = False, t3code: bool = False, ops: bool = False) -> str:
     if ops and flag.cls == SILENT:
-        return (f"an ops or mockup unit has no pull request to wait for: read its session ({session}); when it finished, record faker-kit loop thread {unit} --state completed, then close it with "
-                f"printf '%s' \"<its report, or a mockup's final message>\" | faker-kit loop close {unit} --as verified --evidence -; "
+        return (f"an ops, mockup or review unit has no pull request to wait for: read its session ({session}); when it finished, record "
+                f"faker-kit loop thread {unit} --state completed, then close it with "
+                f"printf '%s' \"<its report, a review's findings, or a mockup's final message>\" | faker-kit loop close {unit} --as verified --evidence -; "
                 f"when it is stuck or gone, faker-kit loop close {unit} --as abandoned --reason \"<why>\"")
     if flag.cls == FINISHED_NO_OUTPUT:
         return (f"session unresponsive and nothing readable on GitHub; replace with a fresh brief: write a new brief, run faker-kit loop close {unit} --as superseded --reason TEXT, "
@@ -133,6 +141,8 @@ def fix_text(flag: Flag, unit: str, session: str, steered: bool, has_pr: bool = 
 
 
 def saw_text(flag: Flag, session: str) -> str:
+    if flag.reports_only:
+        return f"{flag.cls}: no report progress for {hours(flag.age)}, session {session}"
     last = f"last push {stamp_of(flag.pushed)}" if flag.pushed is not None else "last push none"
     what = {NO_PUSH: "no pull request or branch commit since launch", SILENT: "no push or card change", REPLACE: "still no push since the steer",
             NEVER_STARTED: "the session never reported, so it may not have started",

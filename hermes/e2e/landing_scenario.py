@@ -245,13 +245,14 @@ def landing_scenario(run: Run, machine_yaml: str, check_run: Callable[..., dict]
     assert report(6, "failed", version=1, note="still wrong")[0] == 0
     comment(6)
     twice = land()
-    owner_lines = [line for line in twice["lines"] if line["key"] == f"6:{head_of(6, 1)}:owner"]
-    run.step("landing: a second rejection steers nothing, holds the pull request for the owner, and states it in one line with the link",
-             len(steers()) == 2 and [row["pr"] for row in twice["holds"] if row["owner"]] == [6] and len(owner_lines) == 1 and "pull/6" in owner_lines[0]["line"]
-             and "ask the owner" in owner_lines[0]["line"]
+    owner_lines = [line for line in twice["lines"] if line["key"] == f"6:{head_of(6, 1)}:recovery"]
+    run.step("landing: a second rejection steers nothing, holds the pull request, and wakes the owning bot with the recovery step and the link in one line, asking neither the chief nor the owner",
+             len(steers()) == 2 and [row["pr"] for row in twice["holds"] if row["owner"]] == []
+             and not [line for line in twice["lines"] if line["key"].startswith("6:") and line["key"].endswith(":owner")] and len(owner_lines) == 1 and "pull/6" in owner_lines[0]["line"]
+             and "fixes them on the same branch" in owner_lines[0]["line"] and "ask neither the chief nor the owner" in owner_lines[0]["line"]
              and merged() == [1, 2, 3, 4, 5] and len(starts()) == 7, json.dumps(twice)[:600])
     refusal = project("merge", "--pr", "6")
-    run.step("landing: the bot's own merge of a twice-rejected pull request refuses and says the owner decides", refusal[0] != 0 and "cannot merge by itself" in refusal[2]
+    run.step("landing: the bot's own merge of a twice-rejected pull request refuses and keeps the owner's own merge", refusal[0] != 0 and "cannot merge by itself" in refusal[2]
     and "--owner-approved" in refusal[2]
              and merged() == [1, 2, 3, 4, 5], refusal[2].strip()[:300])
     owner = run.kit("merge", "--pr", "6", "--owner-approved", bot=BOT)
@@ -288,9 +289,12 @@ def landing_scenario(run: Run, machine_yaml: str, check_run: Callable[..., dict]
     count = len(starts())
     run.clock = t0 + 50 * MINUTE
     spent = land()
-    owner_keys = sorted(line["key"] for line in spent["lines"] if line["key"].endswith(":owner"))
-    run.step("landing: a lost retry is not retried again: two used and none approved holds the pull request for the owner with one line each, and no third session starts",
-             len(starts()) == count and spent["verifying"] == [] and owner_keys == sorted([f"8:{head_of(8)}:owner", f"11:{head_of(11)}:owner"]) and merged() == [1, 2, 3, 4, 5, 6],
+    owner_keys = sorted(line["key"] for line in spent["lines"] if line["key"].endswith(":recovery"))
+    asked = [line["key"] for line in spent["lines"] if line["key"].endswith(":owner")]
+    run.step("landing: a lost retry is not retried again: two used and none approved holds the pull request and wakes the owning bot with one recovery line each, "
+             "asks no owner, and starts no third session",
+             len(starts()) == count and spent["verifying"] == [] and owner_keys == sorted([f"8:{head_of(8)}:recovery", f"11:{head_of(11)}:recovery"])
+             and asked == [] and merged() == [1, 2, 3, 4, 5, 6],
              json.dumps(spent)[:700])
 
     pr(12, "moved-other", additions=500)
@@ -508,9 +512,12 @@ def landing_scenario(run: Run, machine_yaml: str, check_run: Callable[..., dict]
     again_silent = land()
     refused_silent = project("merge", "--pr", "46")
     plain_yaml.write_text(kept)
-    owner_lines = [line for line in silent_machine["lines"] if line["key"] == f"46:{head_of(46)}:owner"]
-    run.step("landing: a machine that takes no session reports starts no verification, holds the pull request for the owner, and says why in one line per head",
-             len(starts()) == count and len(owner_lines) == 1 and "no webhook address" in owner_lines[0]["line"]
+    owner_lines = [line for line in silent_machine["lines"] if line["key"] == f"46:{head_of(46)}:recovery"]
+    run.step("landing: a machine that takes no session reports starts no verification, holds the pull request, and wakes the owning bot with the recovery step, "
+             "asking neither the chief nor the owner, in one line per head",
+             len(starts()) == count and len(owner_lines) == 1 and "no webhook address" in owner_lines[0]["line"] and "faker-kit refresh" in owner_lines[0]["line"]
+             and not [line for line in silent_machine["lines"] if line["key"].startswith("46:") and line["key"].endswith(":owner")] and field("no-reporting", "Owner-hold") == ""
+             and [row["owner"] for row in silent_machine["holds"] if row["pr"] == 46] == [False]
              and sorted(row["key"] for row in again_silent["lines"]) == sorted(row["key"] for row in silent_machine["lines"]) and 46 not in merged()
              and field("no-reporting", "Verify") == "", json.dumps(silent_machine)[:400])
 
@@ -536,9 +543,10 @@ def landing_scenario(run: Run, machine_yaml: str, check_run: Callable[..., dict]
     with_mac = land()
     handoff = next((line["line"] for line in with_mac["lines"] if line["key"] == f"60:{head_of(60)}:mac"), "")
     held_then, held_now = field("needs-mac", "Owner-hold"), [row["owner"] for row in with_mac["holds"] if row["pr"] == 60]
-    run.step("landing: a pull request the cloud rejected twice is kept for the owner on its card, and with a T3 project for the repository the bot hands it to the Mac and nobody asks the owner",
-             any(line["key"] == f"60:{head_of(60)}:owner" and "the chief ask the owner" in line["line"] for line in no_mac["lines"]) and held_now == [False] and held_then == ""
-             and held_first.startswith(f"{head_of(60)} the verification found problems twice")
+    run.step("landing: a pull request the cloud rejected twice wakes the owning bot with the recovery step, not the chief or owner, "
+             "and with a T3 project for the repository the bot hands it to the Mac",
+             any(line["key"] == f"60:{head_of(60)}:recovery" and "fixes them on the same branch" in line["line"] and "the chief ask the owner" not in line["line"] for line in no_mac["lines"])
+             and not any(line["key"] == f"60:{head_of(60)}:owner" for line in no_mac["lines"]) and held_now == [False] and held_then == "" and held_first == ""
              and "NEEDS-MAC-TEST: yes" in handoff and "on its own branch dispatch/" in handoff and "loop close needs-mac --as superseded" in handoff and "loop unit needs-mac-2" in handoff
              and "--pr 60" in handoff, json.dumps([held_first, held_then, held_now, handoff[:700]]))
     closed = project("loop", "close", "needs-mac", "--as", "superseded", "--reason", "continued on the Mac by needs-mac-2")
