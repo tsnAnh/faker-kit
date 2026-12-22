@@ -4,7 +4,7 @@ import calendar
 import time
 from dataclasses import dataclass
 
-from faker_kit_reports import BLOCKED, IDLE, IDLE_SECONDS, NEVER_STARTED_SECONDS, NONCE_FIELD, OPS_FIELD, STATE_FIELD
+from faker_kit_reports import BLOCKED, IDLE, IDLE_SECONDS, NEVER_STARTED_SECONDS, NONCE_FIELD, OPS_FIELD, STATE_FIELD, Report
 
 KIT_OWNED = True
 
@@ -63,15 +63,28 @@ def hours(seconds: float) -> str:
     return f"{max(seconds, 0) / 3600:.1f} h"
 
 
+def span(seconds: float) -> str:
+    return f"{int(max(seconds, 0) // 60)} min" if seconds < SILENCE_SECONDS else hours(seconds)
+
+
 @dataclass(frozen=True)
 class Flag:
     cls: str
     age: float
     pushed: float | None
     long: bool
+    quiet_since: float | None = None
 
 
-def flag_of(fields: dict[str, str], steer_at: float | None, now: float, open_pr: bool = False) -> Flag | None:
+def quiet_flag(report: Report | None, launched: float, pushed: float | None, steer_at: float | None, now: float) -> Flag | None:
+    since = report.quiet_since(now) if report is not None else None
+    if report is None or since is None:
+        return None
+    steer_spent = steer_at is not None and now - steer_at >= STEER_WINDOW_SECONDS and (pushed is None or pushed <= steer_at)
+    return Flag(REPLACE if report.unanswered or steer_spent else SILENT, now - report.heard_at, pushed, now - launched >= STUCK_LONG_SECONDS, since)
+
+
+def flag_of(fields: dict[str, str], steer_at: float | None, now: float, open_pr: bool = False, report: Report | None = None) -> Flag | None:
     launched = launched_at(fields)
     if launched is None:
         return None
@@ -79,6 +92,9 @@ def flag_of(fields: dict[str, str], steer_at: float | None, now: float, open_pr:
     pushed = number(fields, "Pushed")
     if steer_at is not None and steer_at < launched:
         steer_at = None
+    quiet = quiet_flag(report, launched, pushed, steer_at, now)
+    if quiet is not None:
+        return quiet
     if fields.get("Finished"):
         return Flag(FINISHED_NO_OUTPUT, now - launched, pushed, False) if fields.get("Output", "").startswith(FACTS + NO_OUTPUT) and not ops else None
     if open_pr and pushed is None:
@@ -86,7 +102,7 @@ def flag_of(fields: dict[str, str], steer_at: float | None, now: float, open_pr:
     reported = reported_state(fields)
     if reported is not None and reported[0] == BLOCKED:
         return None
-    seen = [v for v in (pushed, number(fields, "Updated"), launched, reported[1] if reported else None) if v is not None]
+    seen = [v for v in (pushed, number(fields, "Updated"), launched, reported[1] if reported else None, report.heard_at if report is not None and report.beats else None) if v is not None]
     no_output = not fields.get("PRs") and pushed is None
     if no_output and reported is not None and reported[0] == IDLE and steer_at is not None and now - max(reported[1], steer_at) >= IDLE_SECONDS:
         return Flag(REPLACE, now - max(reported[1], steer_at), pushed, now - launched >= STUCK_LONG_SECONDS)
@@ -137,6 +153,8 @@ def saw_text(flag: Flag, session: str) -> str:
     what = {NO_PUSH: "no pull request or branch commit since launch", SILENT: "no push or card change", REPLACE: "still no push since the steer",
             NEVER_STARTED: "the session never reported, so it may not have started",
             FINISHED_NO_OUTPUT: "finished with no output (inferred from GitHub only)"}[flag.cls]
+    if flag.quiet_since is not None:
+        return f"{flag.cls}: no sign of life{' after it was already asked' if flag.cls == REPLACE else ''} for {span(flag.age)}, {last}, session {session}"
     return f"{flag.cls}: {what} for {hours(flag.age)}, {last}, session {session}"
 
 

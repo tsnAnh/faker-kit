@@ -85,7 +85,7 @@ def origin_thread_scenario(run: Run, check_run: Callable[..., dict]) -> None:
         news_file.parent.mkdir(parents=True, exist_ok=True)
         news_file.write_text(json.dumps({"sent": [], "story": {"at": run.clock, "rows": list(rows.values())}}))
         said = run.kit("loop", "story", "--told-stdin", bot=CHIEF, stdin=json.dumps({"told": told}).encode())
-        return {row["pr"]: row for row in json.loads(said[1])["story"]} if said[0] == 0 else {}
+        return {row["pr"]: row for row in json.loads(said[1])["story"] if "pr" in row} if said[0] == 0 else {}
 
     chief = chief_story([])
     run.step("story to origin: the chief still gets its own line for a unit that has a chat origin (done, red, merged), exactly as for a desktop unit and a unit with none, "

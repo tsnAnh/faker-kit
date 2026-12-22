@@ -19,6 +19,8 @@ from faker_kit_machine import github_events, route_url, routes, secret_env, sess
 from faker_kit_public_path import Redirected
 from faker_kit_reports import SessionReports
 from gate_scenario import QUIET
+from kanban_scenario import Board
+from pickup_scenario import card_body
 from wake_gate_scenario import Gates
 from webhook_hot_load_scenario import PalReader, delivery
 
@@ -857,6 +859,46 @@ def install_scenario(run: Run, hermes: Path, bot: str, chief: str, env: dict[str
     )
 
 
+def quiet_news_steps(run: Run, bed: Bed) -> None:
+    board = Board(run)
+    run.team.joinpath("kanban-cutover.json").write_text(json.dumps({"version": 1, "at": run.clock}))
+    folder = run.hermes / "profiles" / CHIEF
+    folder.mkdir(parents=True, exist_ok=True)
+    folder.joinpath("jobs.json").write_text(json.dumps([{"id": "job-loop", "name": "faker-kit-loop", "schedule": "0 13 * * *", "enabled": True, "last_run": f"{stamped(run.clock)}  ok"}]))
+    start = ["hermes", "-p", CHIEF, "cron", "run", "job-loop", "--if-needed"]
+
+    def part(ident: int, project: str, bot: str) -> None:
+        body = card_body(str(ident), "Add search", "none", run.clock, project=project, kind="part", fields={"Key": f"faker-kit:chief:{ident}", "Bot": bot})
+        board.add_card(f"faker-kit:chief:{ident}", f"part {ident}", body, CHIEF)
+
+    def ticked(minutes: float) -> tuple[int, list[list[str]]]:
+        before = len(bed.spawned)
+        bed.report(advance=minutes * 60)
+        return bed.spawned[before:].count(start), [call for call in bed.since() if any(word in " ".join(call) for word in ("pulls", "commits", "check-runs"))]
+
+    part(1, "aa", "aa-bot")
+    part(2, "bb", "bb-bot")
+    machine = run.team / "machine.yaml"
+    plain = machine.read_text()
+    machine.write_text(plain + '\ncanary:\n  bot: bb-bot\n  at: "09:00"\n')
+    early, due, repeated = ticked(29), ticked(2), ticked(10)
+    told = json.loads(run.kit("loop", "story", "--told-stdin", bot=CHIEF, stdin=b'{"told": []}')[1])["story"]
+    marked = run.kit("loop", "told", *(piece for row in told for key in row["keys"] for piece in ("--key", key)), bot=CHIEF)
+    calm = ticked(65)
+    run.step("a part no bot picked up for 30 minutes starts the chief's loop job once from the ten-minute tick, with no GitHub read for it, "
+             "never for the daily test's project, and not again once told",
+             (early[0], due[0], repeated[0], calm[0]) == (0, 1, 0, 0) and due[1] == [] and [(row["project"], row["part"]) for row in told] == [("aa", 1)] and marked[0] == 0,
+             json.dumps([early[0], due[0], repeated[0], calm[0], told]) + marked[2])
+    machine.write_text(plain)
+    board.edit_card("faker-kit:chief:2", status="archived")
+    board.edit_card("faker-kit:chief:1", status="archived")
+    body = card_body("silent-unit", "Add search", "none", run.clock, project="aa", fields={"Bot": "aa-bot", "Run": "9 session session_01E2Equiet", "Launch-at": str(run.clock)})
+    board.add_card("faker-kit:aa:silent-unit", "AA-1 Search the shop", body, "aa-bot", "running")
+    run.step("a session silent for two hours starts the chief's loop job once from the same tick, and not before",
+             (ticked(115)[0], ticked(6)[0], ticked(10)[0]) == (0, 1, 0), json.dumps(bed.spawned[-2:]))
+    run.team.joinpath("kanban-cutover.json").unlink()
+
+
 def watchdog_scenario(run: Run) -> None:
     bed = Bed(run)
     aa, bb, cc = "aa-bot", "bb-bot", "cc-bot"
@@ -917,6 +959,20 @@ def watchdog_scenario(run: Run) -> None:
     before = len(starts(aa))
     bed.report(advance=3 * 3600)
     run.step("a blocked unit is not a time crossing: the report itself already woke the job", len(starts(aa)) == before, json.dumps(bed.spawned))
+
+    reports(cc).launch("beating", "0123456789abcdef")
+    reports(cc).beat("beating", "0123456789abcdef")
+    before = len(starts(cc))
+    bed.report(advance=29 * 60)
+    early = len(starts(cc)) - before
+    bed.report(advance=60)
+    bed.report()
+    once = len(starts(cc)) - before
+    reports(cc).beat("beating", "0123456789abcdef")
+    bed.report(advance=31 * 60)
+    run.step("a session that sent signs of life and none for 30 minutes starts the babysit job once, and again once after it came back and went silent again",
+             (early, once, len(starts(cc)) - before) == (0, 1, 2), json.dumps([early, once, len(starts(cc)) - before]))
+    quiet_news_steps(run, bed)
 
     tick = {"now": 0.0}
 

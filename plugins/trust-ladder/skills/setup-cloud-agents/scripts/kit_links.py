@@ -13,6 +13,7 @@ LAST_PLUGIN = "team-workflows"
 KINDS = ("skills", "agents")
 REPORT_HOOK = Path("plugins") / FIRST_PLUGIN / "hooks" / "session-report-hook.mjs"
 REPORT_EVENTS = {"UserPromptSubmit": "user-prompt-submit", "Stop": "stop"}
+BEAT_EVENT, BEAT_ARGUMENT = "PostToolUse", "beat"
 REPORT_TIMEOUT_SECONDS = 5
 REFRESH_SCRIPT = Path("plugins") / FIRST_PLUGIN / "skills" / "setup-cloud-agents" / "scripts" / "kit-refresh.sh"
 REFRESH_TIMEOUT_SECONDS = 60
@@ -84,13 +85,18 @@ def apply(kit: Path, config: Path) -> dict[str, int]:
     return counts
 
 
-def kit_hooks(kit: Path, config: Path) -> list[tuple[str, str, int]]:
+def report_command(script: Path, argument: str) -> str:
+    return f'f={shlex.quote(str(script))}; [ -f "$f" ] && node "$f" {argument}; exit 0'
+
+
+def kit_hooks(kit: Path, config: Path) -> list[tuple[str, dict[str, object]]]:
     report, refresh = kit.resolve() / REPORT_HOOK, kit.resolve() / REFRESH_SCRIPT
-    found: list[tuple[str, str, int]] = []
+    found: list[tuple[str, dict[str, object]]] = []
     if report.is_file():
-        found += [(event, f'f={shlex.quote(str(report))}; [ -f "$f" ] && node "$f" {argument}; exit 0', REPORT_TIMEOUT_SECONDS) for event, argument in REPORT_EVENTS.items()]
+        found += [(event, {"command": report_command(report, argument), "timeout": REPORT_TIMEOUT_SECONDS}) for event, argument in REPORT_EVENTS.items()]
+        found.append((BEAT_EVENT, {"command": report_command(report, BEAT_ARGUMENT), "async": True}))
     if refresh.is_file():
-        found.append(("SessionStart", f'f={shlex.quote(str(refresh))}; [ -f "$f" ] && bash "$f" {shlex.quote(str(config))}; exit 0', REFRESH_TIMEOUT_SECONDS))
+        found.append(("SessionStart", {"command": f'f={shlex.quote(str(refresh))}; [ -f "$f" ] && bash "$f" {shlex.quote(str(config))}; exit 0', "timeout": REFRESH_TIMEOUT_SECONDS}))
     return found
 
 
@@ -98,10 +104,10 @@ def register_hooks(kit: Path, config: Path) -> None:
     path = config / "settings.json"
     settings = json.loads(path.read_text().strip() or "{}") if path.exists() else {}
     before = json.dumps(settings)
-    for event, command, timeout in kit_hooks(kit, config):
+    for event, wanted in kit_hooks(kit, config):
         groups = settings.setdefault("hooks", {}).setdefault(event, [])
-        if not any(hook.get("command") == command for group in groups for hook in group.get("hooks", [])):
-            groups.append({"hooks": [{"type": "command", "command": command, "timeout": timeout}]})
+        if not any(hook.get("command") == wanted["command"] for group in groups for hook in group.get("hooks", [])):
+            groups.append({"hooks": [{"type": "command", **wanted}]})
     if json.dumps(settings) == before:
         return
     pending = path.with_name(path.name + ".pending")

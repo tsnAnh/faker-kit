@@ -3,7 +3,7 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import json
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -18,6 +18,7 @@ from faker_kit_host import clean
 from faker_kit_machine import ROUTE_JOBS, Machine, MachineError, github_events, route_url, routes, secret_env
 from faker_kit_reports import SessionReports, crossings
 from faker_kit_subscriptions import SUBSCRIPTIONS_FILE, SubscriptionsError, sync_subscriptions
+from faker_kit_told import LOOP_JOB
 
 STATE_DIR = "webhooks"
 STATE_FILE = "heal.json"
@@ -27,6 +28,7 @@ CALL_SECONDS = 20.0
 MIN_CALL_SECONDS = 2.0
 DAY_SECONDS = 86400.0
 KEEP_SECONDS = 2 * DAY_SECONDS
+NEWS_AGAIN_SECONDS = 3600.0
 RENAME_EVERY_SECONDS = 6 * 3600.0
 MAX_TRIES = 3
 REFUSED_STATUSES = (401, 404)
@@ -57,9 +59,10 @@ class Ports(Protocol):
     def adopt_renames(self) -> list[dict]: ...
     def github_hook(self, repo: str, url: str, events: list[str], secret: str, renew_secret: bool = False) -> str: ...
     def ping_routes(self, bot: str, hooks: list[dict], problem: str | None, public: bool = True, local: bool = True, attempts: int = ...) -> tuple[list[str], list[str]]: ...
-    def job_state(self, bot: str, seconds: int = 60) -> dict: ...
+    def job_state(self, bot: str, seconds: int = 60, names: Collection[str] | None = None) -> dict: ...
     def wake_state(self, bot: str, jobs: dict, expect_enabled: bool) -> tuple[str, str | None]: ...
     def spawn(self, argv: list[str]) -> None: ...
+    def quiet_news(self) -> tuple[str, list[str]] | None: ...
     def write_private(self, path: Path, text: str) -> None: ...
 
 
@@ -107,6 +110,7 @@ class State:
     public: dict[str, PublicSeen] = field(default_factory=dict)
     checked: dict[str, float] = field(default_factory=dict)
     sessions: dict[str, float] = field(default_factory=dict)
+    news: dict[str, float] = field(default_factory=dict)
 
     @classmethod
     def read(cls, path: Path) -> State:
@@ -121,6 +125,7 @@ class State:
                 public={str(k): PublicSeen(bool(v["ok"]), float(v["at"]), None if v["ok_at"] is None else float(v["ok_at"])) for k, v in data["public"].items()},
                 checked={str(k): float(v) for k, v in data.get("checked", {}).items()},
                 sessions={str(k): float(v) for k, v in data.get("sessions", {}).items()},
+                news={str(k): float(v) for k, v in data.get("news", {}).items()},
             )
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return cls()
@@ -306,6 +311,7 @@ class WebhookHeal:
             except BudgetSpent:
                 report.partial = True
         self.session_step(report)
+        self.news_step(report)
         judged += [f"bot:{b.bot}:" for b in report.bots if b.finished]
         if not report.partial:
             found += self.outage(report)
@@ -502,6 +508,28 @@ class WebhookHeal:
             self.state.sessions.update(dict.fromkeys(fresh, self.now))
             report.repaired.append(f"{bot.name}: started the babysit job because a coding session went quiet or never reported")
         self.state.sessions = {key: at for key, at in self.state.sessions.items() if key in current}
+
+    def news_step(self, report: Report) -> None:
+        try:
+            found = self.kit.quiet_news()
+        except (*STEP_ERRORS, PolicyError):
+            return
+        if found is None:
+            return
+        chief, keys = found
+        self.state.news = {key: at for key, at in self.state.news.items() if key in keys}
+        fresh = [key for key in keys if self.now - self.state.news.get(key, 0.0) >= NEWS_AGAIN_SECONDS]
+        if not fresh or self.kit.cord(chief) is not None:
+            return
+        try:
+            copies = self.kit.job_state(chief, int(CALL_SECONDS), (LOOP_JOB,)).get("copies", {}).get(LOOP_JOB, [])
+            if len(copies) != 1 or not copies[0]["enabled"]:
+                return
+            self.kit.spawn(["hermes", "-p", chief, "cron", "run", str(copies[0]["id"]), "--if-needed"])
+        except STEP_ERRORS:
+            return
+        self.state.news.update(dict.fromkeys(keys, self.now))
+        report.repaired.append(f"{chief}: started the loop job because a coding session went silent or a part was not picked up")
 
     def job_step(self, mine: BotReport, bot: Bot) -> None:
         jobs = self.kit.job_state(bot.name, int(max(MIN_CALL_SECONDS, min(self.left(), CALL_SECONDS))))
