@@ -418,7 +418,12 @@ class Gh:
 
     def workflows_tree(self, ref: str) -> str | None:
         query = urllib.parse.urlencode({"ref": ref})
-        data = json.loads(self.page(f"repos/{self.repo}/contents/.github?{query}")[0])
+        try:
+            data = json.loads(self.page(f"repos/{self.repo}/contents/.github?{query}")[0])
+        except Refused as err:
+            if "HTTP 404" in str(err):
+                return None
+            raise
         if not isinstance(data, list):
             raise Refused(f"gh api returned no list for .github on {ref}")
         for entry in data:
