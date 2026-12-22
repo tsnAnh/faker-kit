@@ -670,7 +670,7 @@ class Kit:
                 checks.note(note)
         mockup = text is not None and is_mockup_brief(text)
         if route is None or route.backend != T3CODE_BACKEND:
-            model, effort = self.launch_options(model, effort, checks)
+            self.launch_options(model, effort, checks)
             if instance is not None:
                 checks.run(partial(self.refuse, "--instance picks a T3 Code provider instance and the cloud backend has none, so it cannot be honored: drop it, or use a brief that runs on T3 Code"))
         touches: tuple[str, ...] = ()
@@ -911,15 +911,11 @@ class Kit:
         if problem:
             raise Refused(problem)
 
-    @staticmethod
-    def launch_options(model: str | None, effort: str | None, checks: Checks) -> tuple[str | None, str | None]:
+    def launch_options(self, model: str | None, effort: str | None, checks: Checks) -> None:
         if model is not None and not SESSION_MODEL.match(model):
-            checks.note(f"--model {token(model)} is not opus, sonnet, haiku, fable or a full claude- model name, so the default model is used")
-            model = None
+            checks.run(partial(self.refuse, f"--model {token(model)} is not opus, sonnet, haiku, fable or a full claude- model name, so nothing was launched and no other model is used"))
         if effort is not None and effort not in EFFORT_LEVELS:
-            checks.note(f"--effort {token(effort)} is not one of {', '.join(EFFORT_LEVELS)}, so the default effort is used")
-            effort = None
-        return model, effort
+            checks.run(partial(self.refuse, f"--effort {token(effort)} is not one of {', '.join(EFFORT_LEVELS)}, so nothing was launched and no other effort is used"))
 
     @staticmethod
     def launch_override(caller: Bot | None, project: str | None, target: Bot, backend: str | None, checks: Checks) -> str | None:

@@ -1240,11 +1240,9 @@ def launch_scenario(run: Run) -> None:
     run.step("a brief with a second hard link is refused", code == 1 and "no other names" in err, err.strip())
     run.step("nothing but the two launches that went ahead reached claude", len(run.claude_log.read_text().splitlines()) == 2, "2 sessions")
     before_flags = len(run.claude_log.read_text().splitlines())
-    noted = [run.kit("launch", "--brief-file", str(good), *flags) for flags in (["--model", "sonnet --cloud x"], ["--model", "gpt-5"], ["--effort", "ultra"])]
-    sent = [json.loads(line) for line in run.claude_log.read_text().splitlines()[before_flags:]]
-    run.step("launch goes ahead on the default model or effort when the one asked for is not one the claude CLI takes, and the notice says so",
-             all(code == 0 for code, _, _ in noted) and len(sent) == 3 and all(("default model is used" in out or "default effort is used" in out) for _, out, _ in noted)
-             and [call.get("model") for call in sent] == ["sonnet", "sonnet", "sonnet"] and sent[2].get("effort") == "medium", " | ".join(err.strip() for _, _, err in noted))
+    refused = [run.kit("launch", "--brief-file", str(good), *flags) for flags in (["--model", "sonnet --cloud x"], ["--model", "gpt-5"], ["--effort", "ultra"])]
+    run.step("launch refuses an explicit model or effort the claude CLI does not take, starts nothing and uses no default in its place",
+             all(code == 1 and "no other" in err for code, _, err in refused) and len(run.claude_log.read_text().splitlines()) == before_flags, " | ".join(err.strip() for _, _, err in refused))
     code, out, err = run.kit("launch", "--brief-file", str(good), "--model", "sonnet", "--effort", "low")
     chosen = json.loads(run.claude_log.read_text().splitlines()[-1])
     run.step("launch starts the session on the model and effort the bot chose for the task", code == 0 and chosen.get("model") == "sonnet"

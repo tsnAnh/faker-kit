@@ -164,18 +164,13 @@ def brief_refusals(run: Run, bot: str) -> None:
     run.step("t3code: every brief refusal of the cloud launch that guards money or a secret still refuses", not wrong, f"{len(cases)} refusals" if not wrong else wrong[0])
     run.step("t3code: those refusals started no cloud session and wrote no prepared launch", claude_calls(run) == before and len(records(run, bot)) == kept, "")
     started = claude_calls(run)
-    proceeds = {}
-    for name, brief, flags, needle in (
-        ("a brief that does not start with /faker-mode", run.brief("loose.md", "Add a CSV export.\n"), (), "did not start with /faker-mode"),
-        ("a model the claude CLI does not take", good, ("--model", "gpt-5"), "default model is used"),
-        ("an effort the claude CLI does not take", good, ("--effort", "ultra"), "default effort is used"),
-    ):
-        code, out, err = run.kit("launch", "--brief-file", str(brief), *flags)
-        printed = json.loads(out) if code == 0 and out.strip() else {}
-        proceeds[name] = code == 0 and needle in str(printed.get("notice", "")) and str(printed.get("session", "")).startswith("https://claude.ai/code/")
-    first = json.loads(run.claude_log.read_text().splitlines()[started])["argv"][1]
-    run.step("t3code: a brief with no /faker-mode first line, or a model or effort value the claude CLI does not take launches with a notice that names the fix",
-             all(proceeds.values()) and claude_calls(run) == started + len(proceeds) and first.startswith("/faker-mode\n\nAdd a CSV export."), json.dumps(proceeds))
+    code, out, err = run.kit("launch", "--brief-file", str(run.brief("loose.md", "Add a CSV export.\n")))
+    first = json.loads(run.claude_log.read_text().splitlines()[started])["argv"][1] if code == 0 else ""
+    run.step("t3code: a brief with no /faker-mode first line launches with a notice that names the fix",
+             code == 0 and "did not start with /faker-mode" in out and first.startswith("/faker-mode\n\nAdd a CSV export."), err.strip() or out[:200])
+    refused = [run.kit("launch", "--brief-file", str(good), *flags) for flags in (("--model", "gpt-5"), ("--effort", "ultra"))]
+    run.step("t3code: a model or effort the claude CLI does not take is refused and no default is used in its place",
+             all(code == 1 and "no other" in err for code, _, err in refused) and claude_calls(run) == started + 1, " | ".join(err.strip() for _, _, err in refused))
     run.kit("andon", "raise", "bad", "merge", "landed")
     code, _, err = run.kit("launch", "--brief-file", str(good))
     pulled = (code, err.strip(), len(records(run, bot)) == kept)
