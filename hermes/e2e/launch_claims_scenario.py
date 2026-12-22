@@ -164,8 +164,8 @@ def launch_scenario(run: Run) -> None:
     silent = run.kit("launch", "--brief-file", str(brief("waits-signin")), bot=BOT, wiring={"claude_state": lambda: "silent"})
     run.step("launch waits: with Claude Code signed out the unit keeps its card, a check writes nothing, the owner hears at once that a sign-in is needed, and a CLI that did not answer is never "
              "called signed out",
-             untouched == "" and json.loads(looked[1])["ok"] is False and refused_signin[0] != 0 and card("waits-signin")["status"] == "ready" and not runs("waits-signin") and asked.get("needs_sign_in") is True
-             and "signed in again" in asked.get("line", "") and "did not answer whether it is signed in" in silent[2] and "not signed in" not in silent[2],
+             untouched == "" and json.loads(looked[1])["ok"] is False and refused_signin[0] != 0 and card("waits-signin")["status"] == "ready"
+             and not runs("waits-signin") and asked.get("needs_sign_in") is True and "signed in again" in asked.get("line", "") and "did not answer whether it is signed in" in silent[2] and "not signed in" not in silent[2],
              json.dumps([looked[2], refused_signin[2], asked, silent[2]])[:600])
     board.edit_card(key("waits-first"), status="archived")
     board.edit_card(key("waits-signin"), status="archived")
