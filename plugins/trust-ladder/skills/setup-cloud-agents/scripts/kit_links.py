@@ -12,9 +12,8 @@ FIRST_PLUGIN = "trust-ladder"
 LAST_PLUGIN = "team-workflows"
 KINDS = ("skills", "agents")
 REPORT_HOOK = Path("plugins") / FIRST_PLUGIN / "hooks" / "session-report-hook.mjs"
-REPORT_EVENTS = {"UserPromptSubmit": "user-prompt-submit", "Stop": "stop"}
+REPORT_EVENTS = {"UserPromptSubmit": ("user-prompt-submit", 5), "Stop": ("stop", 150)}
 BEAT_EVENT, BEAT_ARGUMENT = "PostToolUse", "beat"
-REPORT_TIMEOUT_SECONDS = 5
 REFRESH_SCRIPT = Path("plugins") / FIRST_PLUGIN / "skills" / "setup-cloud-agents" / "scripts" / "kit-refresh.sh"
 REFRESH_TIMEOUT_SECONDS = 60
 
@@ -93,7 +92,7 @@ def kit_hooks(kit: Path, config: Path) -> list[tuple[str, dict[str, object]]]:
     report, refresh = kit.resolve() / REPORT_HOOK, kit.resolve() / REFRESH_SCRIPT
     found: list[tuple[str, dict[str, object]]] = []
     if report.is_file():
-        found += [(event, {"command": report_command(report, argument), "timeout": REPORT_TIMEOUT_SECONDS}) for event, argument in REPORT_EVENTS.items()]
+        found += [(event, {"command": report_command(report, argument), "timeout": seconds}) for event, (argument, seconds) in REPORT_EVENTS.items()]
         found.append((BEAT_EVENT, {"command": report_command(report, BEAT_ARGUMENT), "async": True}))
     if refresh.is_file():
         found.append(("SessionStart", {"command": f'f={shlex.quote(str(refresh))}; [ -f "$f" ] && bash "$f" {shlex.quote(str(config))}; exit 0', "timeout": REFRESH_TIMEOUT_SECONDS}))
@@ -106,7 +105,10 @@ def register_hooks(kit: Path, config: Path) -> None:
     before = json.dumps(settings)
     for event, wanted in kit_hooks(kit, config):
         groups = settings.setdefault("hooks", {}).setdefault(event, [])
-        if not any(hook.get("command") == wanted["command"] for group in groups for hook in group.get("hooks", [])):
+        held = [hook for group in groups for hook in group.get("hooks", []) if hook.get("command") == wanted["command"]]
+        for hook in held:
+            hook.update(wanted)
+        if not held:
             groups.append({"hooks": [{"type": "command", **wanted}]})
     if json.dumps(settings) == before:
         return

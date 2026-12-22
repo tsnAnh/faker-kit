@@ -68,7 +68,7 @@ PROMPT = (
     "Then report your state and end.\n"
 )
 FOOTER = (
-    "\nStatus rule: run this to say where you are, and never print or commit its token: `{command}`. STATE: `working` when you start, "
+    "\nStatus rule: run this to report, never print or commit its token: `{command}`. STATE: `working` when you start, "
     "`done` when your comment says approved, `failed` when it says changes needed, `blocked` when you cannot finish the check (note: why). If it fails, go on.\n"
 )
 STEER = (
