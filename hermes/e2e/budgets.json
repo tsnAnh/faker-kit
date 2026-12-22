@@ -80,5 +80,6 @@
   "trust": 9.0,
   "webhook": 8.0,
   "webhook-heal": 40.0,
-  "webhook-heal-install": 40.0
+  "webhook-heal-install": 40.0,
+  "webhook-rotate": 20.0
 }

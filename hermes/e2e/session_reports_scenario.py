@@ -7,7 +7,6 @@ import time
 from typing import TYPE_CHECKING
 
 from faker_kit_env import set_env
-from faker_kit_guard.t3code import SECRET_SHAPES
 from faker_kit_machine import secret_env, session_report_key, session_secret
 from faker_kit_reports import SessionReports
 from kanban_scenario import BOT, CHIEF, PROJECT, Board, json_of, ledger
@@ -412,12 +411,9 @@ def reports_scenario(run: Run, machine_yaml: str) -> None:
     reprinted = project("launch", "--brief-file", t3_brief)
     first_call = json_of(printed)
     message = str((first_call.get("call") or {}).get("args", {}).get("message", ""))
-    rule_found = STATUS_RULE.search(message)
-    run.step("session reports: a T3 launch prints the call with the status rule inside the message, the nonce on the card equals the rule's, no token shape trips the guard's secret scan, "
-             "and printing the held launch again reuses the same nonce and the same message",
-             printed[0] == 0 and rule_found is not None and field("t3-unit", "Launch-nonce") == rule_found.group(4) and not SECRET_SHAPES.search(message)
-             and (json_of(reprinted).get("call") or {}).get("args", {}).get("message") == message and stored("t3-unit")["nonce"] == rule_found.group(4),
-             json.dumps(first_call)[:300] + printed[2][:200])
+    run.step("session reports: a T3 launch prints the call with no status rule inside the message, records no nonce and no report file, and printing the held launch again gives the same message",
+             printed[0] == 0 and message and "Status rule" not in message and "X-Gitlab-Token" not in message and not field("t3-unit", "Launch-nonce") and not reports().path("t3-unit").exists()
+             and (json_of(reprinted).get("call") or {}).get("args", {}).get("message") == message, json.dumps(first_call)[:300] + printed[2][:200])
 
     # pruning
     fixture("rp-keep", HOUR)

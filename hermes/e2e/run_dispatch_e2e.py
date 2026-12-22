@@ -5280,6 +5280,7 @@ SCENARIOS: dict[str, Callable[[Ctx], None]] = {
     "merged-ready": lambda c: merged_ready_scenario.merged_ready_scenario(c.run()),
     "part-follows-units": lambda c: part_follows_units_scenario.part_follows_units_scenario(c.run()),
     "finished-units": lambda c: importlib.import_module("finished_units_scenario").finished_units_scenario(c.run()),
+    "webhook-rotate": lambda c: importlib.import_module("webhook_rotate_scenario").webhook_rotate_scenario(c),
     "session-reports": lambda c: importlib.import_module("session_reports_scenario").reports_scenario(c.run(), MACHINE_YAML),
     "open-prs": lambda c: importlib.import_module("open_prs_scenario").open_prs_scenario(c.run(), check_run, workflow_run, CI_PATH),
     "landing": lambda c: importlib.import_module("landing_scenario").landing_scenario(c.run(), MACHINE_YAML, check_run, workflow_run, CI_PATH),
