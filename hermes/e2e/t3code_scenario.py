@@ -579,9 +579,10 @@ def override_cases(run: Run, host: Host, bot: str, real: float) -> None:
              no_brief[0] == 1 and "cannot read" in no_brief[2], no_brief[2][:120])
     run.clock = time.time()
     own_folder = run.kit("launch", "--project", "shop", "--brief-file", str(run.brief_for(CHIEF, "chief-own.md", unit + "NEEDS-MAC-TEST: no e2e fixture\n")), bot=CHIEF)
-    run.step("t3code automap: a bot does not map a repository that is not a project on this machine, and the chief launches only a brief the project bot wrote in its own briefs folder",
-             stranger_repo[0] == 1 and "not a project on this machine" in stranger_repo[2] and guard_file.read_text() == mapped_text
-             and own_folder[0] == 1 and "must be a .md file in" in own_folder[2] and "briefs/meo-beo" in own_folder[2], f"{stranger_repo[2][:100]} | {own_folder[2][:140]}")
+    run.step("t3code automap: a bot does not map a repository that is not a project on this machine",
+             stranger_repo[0] == 1 and "not a project on this machine" in stranger_repo[2] and guard_file.read_text() == mapped_text, stranger_repo[2][:140])
+    run.step("t3code automap: the chief's launch of a brief only the chief wrote (in the chief's own briefs folder, not the project bot's) is refused and starts nothing",
+             own_folder[0] == 1 and "must be a .md file in" in own_folder[2] and "briefs/meo-beo" in own_folder[2], own_folder[2][:160])
     kept_machine = run.team / "machine.yaml"
     kept_machine.write_text(f"version: 1\nbootstrap_bot: {BOOTSTRAP}\nclaude_subscription: false\nguard:\n  trusted_authors:\n    - Codertocat\n  max_in_flight_total: 500\n"
                             "projects:\n  - bot: meo-beo\n    project: shop\n    repo: acme/shop\n")
