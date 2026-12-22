@@ -1728,8 +1728,8 @@ class Gates:
         left = json.loads(after_bots.stdout.splitlines()[2]) if wakes(after_bots.stdout) else {}
         step("story: marking the bot-handled keys told with no card leaves only the owner's row, and the gate then shows no bot_story",
              marked_bots.returncode == 0 and "bot_story" not in left and sorted(r["pr"] for r in left.get("owner_story", [])) == [91, 95], json.dumps(left)[:400])
-        for event, route in (("silent", "outcomes"), ("parked", "outcomes"), ("not-picked-up-2h", "outcomes"), ("not-picked-up", "bot_story")):
-            quiet_key = "silent|shop|csv-97|1766000000" if event in ("silent", "parked") else f"unpicked|shop|7|1766000000|{120 if event.endswith('2h') else 30}"
+        for event, route in (("silent", "outcomes"), ("parked", "outcomes"), ("launch-waits", "outcomes"), ("not-picked-up-2h", "outcomes"), ("not-picked-up", "bot_story")):
+            quiet_key = "silent|shop|csv-97|1766000000" if event in ("silent", "parked", "launch-waits") else f"unpicked|shop|7|1766000000|{120 if event.endswith('2h') else 30}"
             with self.fake_wrapper():
                 self.program("loop", loop_json([]))
                 self.program("loop-story", json.dumps({"story": [{"project": "shop", "line": "x", "events": [event], "keys": [quiet_key]}], "scopes": [], "forget": []}))

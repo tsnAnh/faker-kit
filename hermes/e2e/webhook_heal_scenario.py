@@ -912,6 +912,17 @@ def quiet_news_steps(run: Run, bed: Bed) -> None:
     board.add_card("faker-kit:aa:silent-unit", "AA-1 Search the shop", body, "aa-bot", "running")
     run.step("a session silent for two hours starts the chief's loop job once from the same tick, and not before",
              (ticked(115)[0], ticked(6)[0], ticked(10)[0]) == (0, 1, 0), json.dumps(bed.spawned[-2:]))
+    failed = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(run.clock))
+    body = card_body("waits-unit", "Add search", "none", run.clock, project="aa", fields={"Bot": "aa-bot", "Launch-failed": f"{failed} launch failed: overloaded", "Launch-waits": f"{failed} 1"})
+    board.add_card("faker-kit:aa:waits-unit", "AA-2 Search the shop", body, "aa-bot", "ready")
+
+    def launches(minutes: float) -> int:
+        before = len(bed.spawned)
+        bed.report(advance=minutes * 60)
+        return bed.spawned[before:].count(["hermes", "-p", "aa-bot", "cron", "run", "job-aa"])
+
+    run.step("a failed launch starts the project's babysit job once when it is due again after 15 minutes, and not before",
+             (launches(14), launches(2), launches(10)) == (0, 1, 0), json.dumps(bed.spawned[-3:]))
     run.team.joinpath("kanban-cutover.json").unlink()
 
 

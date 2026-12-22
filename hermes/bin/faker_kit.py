@@ -176,6 +176,7 @@ from faker_kit_launch import (
     preflight,
     read_dispatch,
 )
+from faker_kit_launch_retry import FAILED_FIELD, WAITS_FIELD, failed_launch
 from faker_kit_loop import CLOSED, DEFAULT_OUTCOME, OUTCOMES, Loop, LoopError, part_row
 from faker_kit_machine import (
     PROBE_FIELD,
@@ -691,7 +692,7 @@ class Kit:
         if dispatch is not None:
             for note in dispatch.notices:
                 checks.note(note)
-            checks.run(lambda: preflight(dispatch, self.backend_checks(brief_file)))
+            checks.run(lambda: self.launch_preflight(caller, target, dispatch, brief_file, check or show_prompt))
             checks.run(lambda: pick_factory(dispatch, self.backends(caller.name if caller else "default", brief_file)))
             if dispatch.backend == T3CODE_BACKEND:
                 checks.run(lambda: requested_selection(parse_settings(dispatch.t3code, dispatch.default_branch), instance, model, effort, review))
@@ -777,6 +778,29 @@ class Kit:
                 out["notice"] = self.joined(out.get("notice"), f"{running} unit cards of {target.project} are running; each babysit tick reads GitHub about ten times per open pull request, "
                                             f"so above {BUSY_NOTICE_UNITS} running units the hourly GitHub request limit can run out")
         return out
+
+    def launch_preflight(self, caller: Bot | None, target: Bot, dispatch: Dispatch, brief_file: str, looks_only: bool) -> None:
+        try:
+            preflight(dispatch, self.backend_checks(brief_file))
+        except Refused as err:
+            if not looks_only and dispatch.backend != T3CODE_BACKEND and caller is not None and caller.role == "project" and cutover(self.home):
+                with contextlib.suppress(KanbanError, Refused):
+                    kanban = self.kanban(target)
+                    card = kanban.find_card(unit_key(str(target.project), unit_id(Path(brief_file).name)))
+                    if card is not None and card.status == "ready" and kanban.live_run(card.id) is None:
+                        release_launch(kanban, card, str(err), self.now(), str(target.repo))
+            raise
+
+    def launches_due(self) -> dict[str, list[str]]:
+        chief = next((bot for bot in self.policy().bots.values() if bot.role == "chief"), None)
+        if chief is None or not cutover(self.home):
+            return {}
+        found: dict[str, list[str]] = {}
+        for card in self.visible_kanban(chief).cards(False):
+            failed = failed_launch(card)
+            if failed is not None and card.assignee and self.now() >= failed.again_at:
+                found.setdefault(card.assignee, []).append(f"{card.slug}|launch|{failed.tries}|{int(failed.at)}")
+        return found
 
     @staticmethod
     def require_owner_decision(found: tuple[Kanban, Card] | None) -> None:
@@ -1117,7 +1141,7 @@ class Kit:
             with Loop(self.home, target.name).locked():
                 fresh = kanban.find_card(card.key or "")
                 if fresh is not None and fresh.header is not None:
-                    recorded = fresh.header.with_fields({"Run": f"{run_id} session {session}", "Launch-failed": None})
+                    recorded = fresh.header.with_fields({"Run": f"{run_id} session {session}", FAILED_FIELD: None, WAITS_FIELD: None})
                     kanban.edit_body_if_changed(fresh.id, refresh_text(recorded, fresh.title, str(target.repo)), fresh.header)
                     with contextlib.suppress(KanbanError):
                         self.refresh_parent_work(kanban, fresh, str(target.repo))
@@ -2288,12 +2312,12 @@ class Kit:
             raise Refused("--refs belongs to loop backfill")
         if action == "title":
             return self.loop_title(caller, part_id, state, prs, waits_on, reported, evidence, dry_run, apply, part, text)
-        if action == "show" and isinstance(part_id, str) and known_ref(part_id, self.home):
+        if action == "show" and part_id is not None and (cutover(self.home) or known_ref(str(part_id), self.home)):
             if state or prs or waits_on or reported or evidence or part is not None or dry_run or apply:
-                raise Refused("loop show <ref> takes no changes")
+                raise Refused("loop show <ref | part id | unit id> takes no changes")
             if not cutover(self.home):
                 raise Refused("the Kanban cutover is not done: there are no cards, so no card holds a reference; the chief of staff runs faker-kit loop migrate --dry-run, then --apply")
-            return ref_view(self.kanban(caller), self.home, caller.role, caller.project, part_id)
+            return ref_view(self.kanban(caller), self.home, caller.role, caller.project, str(part_id))
         if action == "migrate":
             return self.loop_migrate(caller, part_id, state, prs, waits_on, reported, evidence, dry_run, apply, part)
         if action == "backfill":

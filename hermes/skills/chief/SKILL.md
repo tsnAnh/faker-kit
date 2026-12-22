@@ -73,7 +73,7 @@ Pal posts a scheduled run's final answer in the owner's chat as your own message
 
 ### Outcomes
 
-`outcomes` rows (an owner's pull request `merged`; a `silent` session, `parked` pull request or `not-picked-up-2h` part: say how long and what its bot did) and `outcome_parts` (a part that is `merged` or `abandoned`) are the final answer: one line each, in the owner's language, saying what they now have, or why it ended and what happens next, with the link. A pull request in both lists gets one line. Mark them first: `faker-kit loop told --key <key>` for each row's `keys`, `faker-kit loop set <id> --reported` for each part.
+`outcomes` rows (an owner's pull request `merged`; a `silent` session, `parked` pull request, `launch-waits` task or `not-picked-up-2h` part: say how long and what its bot did) and `outcome_parts` (a `merged` or `abandoned` part) are the final answer: one line each, in the owner's language: what they now have, or why it ended and what happens next, with the link. A pull request in both lists gets one line. Mark them first: `faker-kit loop told --key <key>` for each row's `keys`, `faker-kit loop set <id> --reported` for each part.
 
 ### Owner asks
 
