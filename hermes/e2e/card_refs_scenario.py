@@ -142,6 +142,15 @@ def card_refs_scenario(run: Run) -> None:
              pal["ref"] == "PAL-1" and "Ref: PAL-1" in lines(board.by_key()["faker-kit:hermes-bot-mobile:ref-format"]) and all(p["card"] == pal["card"] and p["ref"] == "PAL-1" for p in padded)
              and board.mutations() == mutations, json.dumps([p["ref"] for p in padded]))
 
+    part_id = str(part["id"])
+    assert kit("loop", "unit", "csv-export", "--title", "Admins can export the catalog as CSV", "--part", part_id, bot=FK_BOT)[0] == 0
+    mutations = board.mutations()
+    by_unit, by_ref, by_part = (made(("loop", "show", text), FK_BOT) for text in ("csv-export", "FK-1", part_id))
+    unknown = kit("loop", "show", "99999", bot=FK_BOT)
+    run.step("card refs: loop show takes a unit id or a part id as well, a part lists its units, and an unknown id is refused with the command that lists them",
+             by_unit == by_ref and by_part["kind"] == "part" and str(by_part["part"]) == part_id and [u["unit"] for u in by_part["units"]] == ["csv-export"] and unknown[0] != 0
+             and "faker-kit loop show lists" in unknown[2] and board.mutations() == mutations, json.dumps([by_unit, by_part, unknown[2]])[:500])
+
 
 def card_backfill_refs_scenario(run: Run) -> None:
     board, kit = setup(run)

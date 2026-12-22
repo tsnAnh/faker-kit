@@ -53,6 +53,7 @@ The default for a coding session is Sonnet at medium effort; pass a flag only to
 - Highest effort is `high`; plan for `high`. `xhigh` and `max` are never used.
 - On a failure, start a fresh session one effort step higher (`low`, `medium`, `high`) with the failure in the brief; never retry the same session. A unit that needs a design decision, or fails at Sonnet `high`, comes back to you: re-brief it with the decision made.
 - Record the model and effort in the unit's `units.tsv` row.
+- A launch the kit refuses because Claude Code is down, out of quota or signed out is not a failed session: the unit keeps its card, the kit wakes you with a `launch_again` line after 15 minutes and then at longer gaps, and it tells the owner itself. Launch it then with the same brief; until then start no copy of it, change no backend and ask nobody.
 
 The cloud machine has no `~/.agents/pstack-models.md`, so faker-mode in the session would fall back to its own defaults for the helpers it starts. Add a MODELS field after STANDING (the templates' `{models}`): the line "Your pstack models, the owner's /setup-pstack rule; use them in place of faker-mode's defaults:", then the rule's lines from `# budget` to the end, verbatim. Leave the field out when there is no rule.
 

@@ -64,6 +64,7 @@ class Ports(Protocol):
     def wake_state(self, bot: str, jobs: dict, expect_enabled: bool) -> tuple[str, str | None]: ...
     def spawn(self, argv: list[str]) -> None: ...
     def quiet_news(self) -> tuple[str, list[str]] | None: ...
+    def launches_due(self) -> dict[str, list[str]]: ...
     def write_private(self, path: Path, text: str) -> None: ...
 
 
@@ -492,8 +493,12 @@ class WebhookHeal:
             bots = self.projects()
         except PolicyError:
             return
+        try:
+            launches = self.kit.launches_due()
+        except (*STEP_ERRORS, PolicyError):
+            launches = {}
         for bot in bots:
-            crossed = crossings(SessionReports(self.kit.home, bot.name, lambda: self.now).all(), self.now)
+            crossed = [*crossings(SessionReports(self.kit.home, bot.name, lambda: self.now).all(), self.now), *launches.get(bot.name, [])]
             current |= {f"{bot.name}|{key}" for key in crossed}
             fresh = [f"{bot.name}|{key}" for key in crossed if f"{bot.name}|{key}" not in self.state.sessions]
             if not fresh or self.kit.cord(bot.name) is not None:
@@ -507,7 +512,7 @@ class WebhookHeal:
             except STEP_ERRORS:
                 continue
             self.state.sessions.update(dict.fromkeys(fresh, self.now))
-            report.repaired.append(f"{bot.name}: started the babysit job because a coding session went quiet, never reported, or finished with its work still open")
+            report.repaired.append(f"{bot.name}: started the babysit job because a coding session went quiet, never reported or finished with its work still open, or a failed launch is due again")
         self.state.sessions = {key: at for key, at in self.state.sessions.items() if key in current}
 
     def news_step(self, report: Report) -> None:

@@ -7,10 +7,11 @@ from dataclasses import dataclass, field
 from faker_kit_asks import owner_asks, pull_url
 from faker_kit_card_watch import chief_part, live_unit, open_card, unit_card
 from faker_kit_kanban import Card
+from faker_kit_launch_retry import failed_launch
 from faker_kit_liveness import FACTS, NO_OUTPUT, SILENCE_SECONDS, last_message_at, number, span, stamp_time, still_since
 from faker_kit_reports import BLOCKED, DONE, FAILED, IDLE, Report
 from faker_kit_session_card import ci_followups, conflict_followups, owner_hold, steered_at
-from faker_kit_story import OWNER_DECIDES, PARKED, SILENT, SILENT_KEY_PREFIX, UNPICKED, UNPICKED_KEY_PREFIX, UNPICKED_LATE
+from faker_kit_story import LAUNCH_WAITS, OWNER_DECIDES, PARKED, SILENT, SILENT_KEY_PREFIX, UNPICKED, UNPICKED_KEY_PREFIX, UNPICKED_LATE
 from faker_kit_story_reader import KIT_UNIT_PREFIXES
 from faker_kit_text import pull_numbers, summary_of
 
@@ -149,6 +150,24 @@ def parked_units(cards: list[Card], repos: dict[str, str], report_of: ReportOf, 
     return work
 
 
+def waiting_launches(cards: list[Card], repos: dict[str, str], held_back: Callable[[str], bool], now: float) -> QuietWork:
+    work = QuietWork()
+    for card in cards:
+        failed = failed_launch(card) if unit_card(card, None) and open_card(card) else None
+        project = card.header.fields.get("Project", "") if card.header else ""
+        if failed is None or project not in repos:
+            continue
+        key = f"{SILENT_KEY_PREFIX}{project}|{card.slug}|{int(failed.since)}"
+        work.held.add(key)
+        if not failed.owner_hears(now) or held_back(card.assignee or ""):
+            continue
+        so_far = "cannot start" if failed.needs_sign_in else f"has waited {span(now - failed.since)} to start"
+        then = "it starts by itself once Claude Code is signed in again on this machine" if failed.needs_sign_in else "the kit keeps trying and it starts by itself"
+        work.rows.append({"project": project, "unit": card.slug, "title": card.title, "waited": span(now - failed.since), "tries": failed.tries, "needs_sign_in": failed.needs_sign_in,
+                          "line": f"{card.title} of {project} {so_far}: {failed.reason}; {then}", "events": [LAUNCH_WAITS], "keys": [key]})
+    return work
+
+
 def quiet_work(cards: list[Card], repos: dict[str, str], report_of: ReportOf, held_back: Callable[[str], bool], now: float) -> QuietWork:
-    found = (silent_units(cards, repos, report_of, now), parked_units(cards, repos, report_of, now), unpicked_parts(cards, repos, held_back, now))
+    found = (silent_units(cards, repos, report_of, now), parked_units(cards, repos, report_of, now), unpicked_parts(cards, repos, held_back, now), waiting_launches(cards, repos, held_back, now))
     return QuietWork([row for work in found for row in work.rows], {key for work in found for key in work.held})

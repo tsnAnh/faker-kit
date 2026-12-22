@@ -22,6 +22,7 @@ BACKEND_NAME = re.compile(r"[^A-Za-z0-9_-]")
 CLAUDE_READY = "ready"
 CLAUDE_MISSING = "missing"
 CLAUDE_SIGNED_OUT = "signed_out"
+CLAUDE_SILENT = "silent"
 CLAUDE_PROBE_SECONDS = 30
 
 
@@ -125,10 +126,10 @@ def claude_cli_state() -> str:
     if not claude:
         return CLAUDE_MISSING
     try:
-        status = subprocess.run([claude, "auth", "status"], capture_output=True, text=True, timeout=CLAUDE_PROBE_SECONDS).stdout
+        status = subprocess.run([claude, "auth", "status"], capture_output=True, text=True, timeout=CLAUDE_PROBE_SECONDS, cwd=Path.home()).stdout
         return CLAUDE_READY if json.loads(status).get("loggedIn") is True else CLAUDE_SIGNED_OUT
     except (OSError, subprocess.TimeoutExpired, ValueError, AttributeError):
-        return CLAUDE_SIGNED_OUT
+        return CLAUDE_SILENT
 
 
 def check_claude_backend(claude_state: ClaudeState) -> BackendCheck:
@@ -137,6 +138,8 @@ def check_claude_backend(claude_state: ClaudeState) -> BackendCheck:
         if state == CLAUDE_MISSING:
             raise Refused("launch is blocked: the claude CLI is not installed on this machine; install it (npm install -g @anthropic-ai/claude-code), "
                           "run claude auth login, then launch again")
+        if state == CLAUDE_SILENT:
+            raise Refused("launch is blocked: the claude CLI did not answer whether it is signed in; launch again in a minute")
         if state != CLAUDE_READY:
             raise Refused("launch is blocked: the claude CLI is not signed in on this machine; run claude auth login, then launch again")
 

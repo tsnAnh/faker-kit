@@ -841,8 +841,20 @@ def retitle_card(kanban: Kanban, home: Path, role: str, bot: str, project: str |
         return {"card": card.id, "ref": header.ref, "was": card.title, "title": title, "changed": changed}
 
 
+def named_card(cards: list[Card], home: Path, project: str | None, text: str) -> Card:
+    if known_ref(text, home) is not None:
+        return find_ref(cards, text, home)
+    kind, name = ("part", text.strip()) if text.strip().isdecimal() else ("unit", text.strip())
+    found = [c for c in cards if c.header is not None and c.header.fields.get("Kind") == kind and c.slug == name and (kind == "part" or project is None or c.header.fields.get("Project") == project)]
+    live = [c for c in found if not c.archived] or found
+    if len(live) != 1:
+        raise KanbanError(f"{len(live)} {kind} cards are named {name[:80]!r}; faker-kit loop show lists the cards and their references")
+    return live[0]
+
+
 def ref_view(kanban: Kanban, home: Path, role: str, project: str | None, text: str) -> dict:
-    card = find_ref(kanban.cards(True), text, home)
+    cards = kanban.cards(True)
+    card = named_card(cards, home, project, text)
     header = card.header
     fields = header.fields if header else {}
     kind = fields.get("Kind")
@@ -852,6 +864,9 @@ def ref_view(kanban: Kanban, home: Path, role: str, project: str | None, text: s
                                "unit": card.slug if kind == "unit" else None, "part": int(served) if served.isdigit() else None,
                                "state": fields.get("State"), "prs": [int(p) for p in fields.get("PRs", "").split(",") if p.isdigit()],
                                "session": sessions[-1] if sessions else None, "card": card.id, "archived": card.archived}
+    if kind == "part":
+        view["units"] = [{"unit": c.slug, "ref": c.ref, "state": c.header.fields.get("State"), "prs": pull_numbers(c.header)} for c in cards
+                         if c.header is not None and c.header.fields.get("Kind") == "unit" and c.header.fields.get("Part") == card.slug and c.header.fields.get("Project") == fields.get("Project")]
     if (role == "project" and foreign(card, project)) or (role == "chief" and kind == "unit"):
         view["owner"] = view["route_to"] = owner_of(card)
     return view
