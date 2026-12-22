@@ -141,7 +141,7 @@ step("the hook refuses an unknown event", () => {
 const reporting = await import(pathToFileURL(REPORT_LIB).href);
 const TOKEN = "a".repeat(64);
 const statusLine = (url = "https://hermes.example.dev/p/pal/webhooks/pal-session", unit = "fix-login", key = "c".repeat(32)) =>
-  `Brief text.\nStatus rule: run this: \`curl -sS -m 20 --retry 3 '${url}' -H 'X-Gitlab-Token: ${TOKEN}' -d 'unit=${unit}&launch=${"b".repeat(16)}&key=${key}&state=STATE' --data-urlencode "note=ONE LINE"\`. STATE: working.\n`;
+  `Brief text.\nStatus rule: run this: \`curl -sS -m 20 --retry 3 '${url}' -H 'X-Gitlab-Token: ${TOKEN}' -d 'unit=${unit}&launch=${"b".repeat(16)}&key=${key}&state=STATE' --data-urlencode "note=ONE LINE" --retry 9 --retry-delay 10\`. STATE: working.\n`;
 
 const reportRun = await (async () => {
   const dir = path.join(tmp("data"), "reports");
@@ -166,6 +166,43 @@ const reportRun = await (async () => {
   await reporting.handleReport("stop", { session_id: "s2", transcript_path: transcript, background_tasks: [] }, { dir, post: async (url, init) => { late.push(`${init.body.get("unit")} ${init.body.get("state")}`); return {}; } });
   return { dir, sent, late, foreign, spoken };
 })();
+
+const retryRun = await (async () => {
+  const dir = path.join(tmp("retry"), "reports");
+  const stop = async (session, answers, extra = {}) => {
+    const tried = [], waits = [];
+    const post = async (url, init) => {
+      tried.push(init.body.get("summary") ?? init.body.get("state"));
+      const answer = answers[Math.min(tried.length, answers.length) - 1];
+      if (answer === "no route") throw new TypeError("fetch failed");
+      return { status: answer };
+    };
+    await reporting.handleReport("stop", { session_id: session, background_tasks: [], last_assistant_message: "Closing summary: it works.", ...extra }, { dir, post, wait: async (ms) => waits.push(ms) });
+    return { tries: tried.length, seconds: waits.reduce((sum, ms) => sum + ms, 0) / 1000, said: [...new Set(tried)] };
+  };
+  for (const session of ["restart", "refused", "blocked", "busy"]) await reporting.handleReport("user-prompt-submit", { session_id: session, prompt: statusLine() }, { dir, post: async () => ({ status: 202 }) });
+  return {
+    restart: await stop("restart", [502, 502, "no route", 502, 202]),
+    afterRestart: await stop("restart", [502, 202]),
+    refused: await stop("refused", [403]),
+    blocked: await stop("blocked", ["no route"]),
+    blockedAgain: await stop("blocked", ["no route"]),
+    unblocked: await stop("blocked", [202]),
+    blockedLater: await stop("blocked", [502, 202]),
+    busy: await stop("busy", [502], { background_tasks: [{ id: "t" }] }),
+  };
+})();
+
+step("a closing report sent while the gateway restarts is tried again every ten seconds until it is heard, for up to 100 seconds; one that is refused, or a turn that still has work running, is sent once", () => ({
+  ok: JSON.stringify([retryRun.restart, retryRun.afterRestart, retryRun.refused, retryRun.busy])
+    === JSON.stringify([{ tries: 5, seconds: 40, said: ["Closing summary: it works."] }, { tries: 2, seconds: 10, said: ["Closing summary: it works."] }, { tries: 1, seconds: 0, said: ["Closing summary: it works."] }, { tries: 1, seconds: 0, said: ["working"] }]),
+  observed: retryRun,
+}));
+
+step("a session that cannot reach the gateway at all waits once, later turns send once without waiting, and it waits again only after a report was heard", () => ({
+  ok: JSON.stringify([retryRun.blocked, retryRun.blockedAgain, retryRun.unblocked, retryRun.blockedLater].map(({ tries, seconds }) => [tries, seconds])) === JSON.stringify([[11, 100], [1, 0], [1, 0], [2, 10]]),
+  observed: retryRun,
+}));
 
 step("a status command in a later prompt of the session never replaces the launch's own: nothing is sent to the other host", () => ({
   ok: reportRun.foreign.length === 2 && reportRun.foreign.every((url) => url === "https://hermes.example.dev/p/pal/webhooks/pal-session"),
@@ -296,11 +333,11 @@ step("a sign of life that cannot be sent exits 0 with no output, and pruning a s
   observed: { down: beatRun.down.status, left: beatRun.left },
 }));
 
-step("the plugin registers the report hook on UserPromptSubmit and Stop with a 5 second timeout, and on every tool call in the background", () => {
+step("the plugin registers the report hook on UserPromptSubmit with 5 seconds, on Stop with time to outlast a gateway restart, and on every tool call in the background", () => {
   const hooks = JSON.parse(read(TRUST_LADDER, "hooks", "hooks.json")).hooks;
   const reportCommands = (event) => hooks[event].flatMap((group) => group.hooks).filter((hook) => hook.command.includes("session-report-hook.mjs"));
   return {
-    ok: reportCommands("UserPromptSubmit").length === 1 && reportCommands("Stop").length === 1 && [...reportCommands("UserPromptSubmit"), ...reportCommands("Stop")].every((hook) => hook.timeout === 5)
+    ok: reportCommands("UserPromptSubmit").length === 1 && reportCommands("Stop").length === 1 && reportCommands("UserPromptSubmit")[0].timeout === 5 && reportCommands("Stop")[0].timeout === 150
       && hooks.PostToolUse?.length === 1 && hooks.PostToolUse[0].matcher === undefined && reportCommands("PostToolUse").length === 1 && reportCommands("PostToolUse")[0].async === true,
     observed: { userPromptSubmit: reportCommands("UserPromptSubmit").length, stop: reportCommands("Stop").length },
   };

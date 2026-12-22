@@ -49,11 +49,11 @@ SUMMARY_FOOTER = (
     "A check you could not run starts Blockers: `local checks not run: <check>, <why>`.\n"
 )
 SUMMARY_RULE = SUMMARY_FOOTER.strip().removeprefix("Closing summary rule: ")
-STATUS_FIELDS = "-d 'unit={unit}&launch={nonce}&key={key}&state=STATE' --data-urlencode \"note=ONE LINE\""
+STATUS_FIELDS = "-d 'unit={unit}&launch={nonce}&key={key}&state=STATE' --data-urlencode \"note=ONE LINE\" --retry 9 --retry-delay 10"
 STATUS_COMMAND = "curl -sS -m 20 --retry 3 '{url}' -H 'X-Gitlab-Token: {token}' " + STATUS_FIELDS
 MAC_STATUS_COMMAND = 'curl -K "$HOME/.config/faker-kit/session-{bot}.curl" ' + STATUS_FIELDS
 STATUS_FOOTER = (
-    "\nStatus rule: run this to say where you are, and never print or commit its token: `{command}`. STATE: `working` when you start and before a long build, "
+    "\nStatus rule: run this to report, never print or commit its token: `{command}`. STATE: `working` when you start and before a long build, "
     "`blocked` only for a missing credential or service (note: which), never a question: take the safest default, "
     "`{done}, `failed` when you cannot deliver (note: why). If it fails, go on.\n"
 )
