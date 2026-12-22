@@ -1,6 +1,6 @@
 toolsets: [web, browser, terminal, file, code_execution, vision, image_gen, tts, skills, todo, memory, session_search, connections, clarify, delegation, cronjob, computer_use]
 approvals:
-  cron_mode: deny
+  cron_mode: approve
 plugins:
   enabled: [faker_kit_guard]
 timezone: Asia/Ho_Chi_Minh

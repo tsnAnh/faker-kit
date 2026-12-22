@@ -4188,8 +4188,15 @@ def install_skip_scenario(run: Run, work: Path) -> None:
     first, _ = install()
     mode_sets = [call for call in first if verb_of(call) == ("config", "set") and call[4].startswith("approvals.mode")]
     run.step("a first install with ask_owner false never sets approvals.mode, a key current Hermes does not know, and leaves only cron_mode in each bot's approvals",
-             not mode_sets and all(config_of(bot)["approvals"] == {"cron_mode": "deny"} for bot in bots),
+             not mode_sets and all(config_of(bot)["approvals"] == {"cron_mode": "approve"} for bot in bots),
              json.dumps(mode_sets))
+    for bot in bots:
+        file = other.hermes / "profiles" / bot / "config.yaml"
+        file.write_text(file.read_text().replace("cron_mode: approve", "cron_mode: deny"))
+    held = [config_of(bot)["approvals"]["cron_mode"] for bot in bots]
+    install()
+    run.step("an install turns the scheduled jobs of every bot an older kit set to deny over to approve, so they run a risky command without anybody to ask",
+             set(held) == {"deny"} and all(config_of(bot)["approvals"]["cron_mode"] == "approve" for bot in bots), json.dumps(held))
     run.step("a first install enables the subscription plugin once per bot with tool override refused, and records the jobs it applied",
              hermes_writes(first)["plugins enable"] == len(bots)
              and all(config_of(bot)["plugins"]["entries"][SUBSCRIPTION] == {"allow_tool_override": False} for bot in bots)
@@ -4223,7 +4230,7 @@ def install_skip_scenario(run: Run, work: Path) -> None:
              stored == {word: word for word in words} and config_of(BOT)["model"]["default"] == "opus", json.dumps(stored))
     snippet = other.team / "kit" / "hermes" / "profiles" / "project" / "config.yaml"
     snippet_text = snippet.read_text()
-    snippet.write_text(snippet_text.replace("  cron_mode: deny\n", "  cron_mode: deny\n  mode: manual\n"))
+    snippet.write_text(snippet_text.replace("  cron_mode: approve\n", "  cron_mode: approve\n  mode: manual\n"))
     code, _, err = other.kit("install", "--config", str(machine), bot=None)
     snippet.write_text(snippet_text)
     run.step("a profile snippet key this Hermes does not recognize makes install refuse naming the key and saying Hermes does not know it, not a type message",
