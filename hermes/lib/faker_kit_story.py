@@ -19,6 +19,7 @@ CONFLICT = "conflict"
 CONFLICT_KEY_PREFIX = "conflict|"
 SILENT = "silent"
 SILENT_KEY_PREFIX = "silent|"
+PARKED = "parked"
 UNPICKED, UNPICKED_LATE = "not-picked-up", "not-picked-up-2h"
 UNPICKED_KEY_PREFIX = "unpicked|"
 EVENTS = (RED, STUCK, GREEN, OWNER_DECIDES, MERGED, DONE)

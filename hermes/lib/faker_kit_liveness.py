@@ -4,8 +4,10 @@ import calendar
 import time
 from dataclasses import dataclass
 
-from faker_kit_reports import BLOCKED, IDLE, IDLE_SECONDS, NEVER_STARTED_SECONDS, NONCE_FIELD, OPS_FIELD, STATE_FIELD, Report
+from faker_kit_kanban import Header
+from faker_kit_reports import BLOCKED, IDLE, IDLE_SECONDS, NEVER_STARTED_SECONDS, NONCE_FIELD, OPS_FIELD, QUIET_SECONDS, STATE_FIELD, Report
 from faker_kit_review import REVIEW_KIND
+from faker_kit_session_card import ci_followups, conflict_followups, steered_at, verify_followups
 
 KIT_OWNED = True
 
@@ -22,7 +24,8 @@ SILENT = "silent_session"
 REPLACE = "replace"
 NEVER_STARTED = "never_started"
 FINISHED_NO_OUTPUT = "finished_no_output"
-CLASSES = (NO_PUSH, SILENT, REPLACE, NEVER_STARTED, FINISHED_NO_OUTPUT)
+PARKED = "parked_pr"
+CLASSES = (NO_PUSH, SILENT, REPLACE, NEVER_STARTED, FINISHED_NO_OUTPUT, PARKED)
 
 NO_OUTPUT = "no output"
 FACTS = "GitHub facts: "
@@ -36,6 +39,11 @@ def stamp_time(text: object) -> float | None:
         return float(calendar.timegm(time.strptime(str(text), STAMP)))
     except ValueError:
         return None
+
+
+def last_message_at(header: Header) -> float | None:
+    sent = (steered_at(header), *(at for _, at in (*ci_followups(header), *conflict_followups(header), *verify_followups(header))))
+    return max((at for at in map(stamp_time, sent) if at is not None), default=None)
 
 
 def stamp_of(moment: float) -> str:
@@ -86,7 +94,24 @@ def quiet_flag(report: Report | None, launched: float, pushed: float | None, ste
     return Flag(REPLACE if report.unanswered or steer_spent else SILENT, now - report.heard_at, pushed, now - launched >= STUCK_LONG_SECONDS, since)
 
 
-def flag_of(fields: dict[str, str], steer_at: float | None, now: float, open_pr: bool = False, report: Report | None = None) -> Flag | None:
+def still_since(fields: dict[str, str], told_at: float | None, report: Report | None) -> float | None:
+    finished = stamp_time(fields.get("Finished", "").partition(" ")[0])
+    if finished is None or fields.get("Checks") == "pending":
+        return None
+    heard = (report.at, report.heard_at) if report is not None else ()
+    return max(at for at in (finished, number(fields, "Pushed"), told_at, *heard) if at is not None)
+
+
+def finished_flag(fields: dict[str, str], launched: float, now: float, parkable: bool, told_at: float | None, report: Report | None) -> Flag | None:
+    pushed = number(fields, "Pushed")
+    if fields.get("Output", "").startswith(FACTS + NO_OUTPUT):
+        return None if fields.get(OPS_FIELD) and not fields.get("PRs") else Flag(FINISHED_NO_OUTPUT, now - launched, pushed, False)
+    since = still_since(fields, told_at, report) if parkable else None
+    return Flag(PARKED, now - since, pushed, now - since >= STUCK_LONG_SECONDS) if since is not None and now - since >= QUIET_SECONDS else None
+
+
+def flag_of(fields: dict[str, str], steer_at: float | None, now: float, open_pr: bool = False, report: Report | None = None, told_at: float | None = None,
+            owner_waits: bool = False) -> Flag | None:
     launched = launched_at(fields)
     if launched is None:
         return None
@@ -98,7 +123,9 @@ def flag_of(fields: dict[str, str], steer_at: float | None, now: float, open_pr:
     if quiet is not None:
         return quiet
     if fields.get("Finished"):
-        return Flag(FINISHED_NO_OUTPUT, now - launched, pushed, False) if fields.get("Output", "").startswith(FACTS + NO_OUTPUT) and not ops else None
+        return finished_flag(fields, launched, now, open_pr and not owner_waits, told_at, report)
+    if open_pr and pushed is None:
+        return None
     reported = reported_state(fields)
     if reported is not None and reported[0] == BLOCKED:
         return None
@@ -107,8 +134,6 @@ def flag_of(fields: dict[str, str], steer_at: float | None, now: float, open_pr:
         if now - progress < SILENCE_SECONDS or now - launched < TIMEBOX_SECONDS:
             return None
         return Flag(SILENT, now - progress, None, now - launched >= STUCK_LONG_SECONDS, reports_only=True)
-    if open_pr and pushed is None:
-        return None
     seen = [v for v in (pushed, number(fields, "Updated"), launched, reported[1] if reported else None, report.heard_at if report is not None and report.beats else None) if v is not None]
     no_output = not fields.get("PRs") and pushed is None
     if no_output and reported is not None and reported[0] == IDLE and steer_at is not None and now - max(reported[1], steer_at) >= IDLE_SECONDS:
@@ -142,6 +167,10 @@ def fix_text(flag: Flag, unit: str, session: str, steered: bool, has_pr: bool = 
     if flag.cls == FINISHED_NO_OUTPUT:
         return (f"session unresponsive and nothing readable on GitHub; replace with a fresh brief: write a new brief, run faker-kit loop close {unit} --as superseded --reason TEXT, "
                 "then launch it as a new unit; never a second session while the first can still push")
+    if flag.cls == PARKED:
+        return (f"its session is over, so nothing moves this pull request but you: run faker-kit loop land --dry-run and faker-kit item list, and do what they name for unit {unit} "
+                f"(close a handled item, send a failed check, a conflict or review feedback to the session with faker-kit session followup {unit} --text-file <file>); "
+                "when only the owner can unblock it, say so to the chief once, with what the owner must do; when it is not wanted any more, close it and say why")
     if flag.cls == REPLACE:
         return (f"session unresponsive; replace with a fresh brief: write a new brief, run faker-kit loop close {unit} --as superseded --reason TEXT, then launch it as a new unit "
                 "(one replacement per unit, logged by the close reason; a unit that already ends in -2 is the owner's decision: launch nothing); "
@@ -162,7 +191,8 @@ def saw_text(flag: Flag, session: str) -> str:
     last = f"last push {stamp_of(flag.pushed)}" if flag.pushed is not None else "last push none"
     what = {NO_PUSH: "no pull request or branch commit since launch", SILENT: "no push or card change", REPLACE: "still no push since the steer",
             NEVER_STARTED: "the session never reported, so it may not have started",
-            FINISHED_NO_OUTPUT: "finished with no output (inferred from GitHub only)"}[flag.cls]
+            FINISHED_NO_OUTPUT: "finished with no output (inferred from GitHub only)",
+            PARKED: "the session finished and its open pull request has not moved"}[flag.cls]
     if flag.quiet_since is not None:
         return f"{flag.cls}: no sign of life{' after it was already asked' if flag.cls == REPLACE else ''} for {span(flag.age)}, {last}, session {session}"
     return f"{flag.cls}: {what} for {hours(flag.age)}, {last}, session {session}"

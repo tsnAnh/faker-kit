@@ -988,6 +988,15 @@ def watchdog_scenario(run: Run) -> None:
     bed.report(advance=31 * 60)
     run.step("a session that sent signs of life and none for 30 minutes starts the babysit job once, and again once after it came back and went silent again",
              (early, once, len(starts(cc)) - before) == (0, 1, 2), json.dumps([early, once, len(starts(cc)) - before]))
+    reports(cc).launch("over", "0123456789abcdef")
+    reports(cc).record("over", "0123456789abcdef", "done", "the button")
+    before = len(starts(cc))
+    bed.report(advance=29 * 60)
+    early = len(starts(cc)) - before
+    bed.report(advance=60)
+    bed.report()
+    run.step("a session that finished 30 minutes ago and whose unit is still open starts the babysit job once, so a pull request nobody moves is looked at again",
+             (early, len(starts(cc)) - before) == (0, 1), json.dumps([early, len(starts(cc)) - before]))
     quiet_news_steps(run, bed)
 
     tick = {"now": 0.0}
