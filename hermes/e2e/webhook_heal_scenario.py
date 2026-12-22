@@ -134,7 +134,8 @@ class Bed:
         self.gh(repo, lambda state: state.setdefault("deliveries", {}).__setitem__(str(hook), rows))
 
     def row(self, ident: int, guid: str, event: str, status: int, age: float, action: str | None = None) -> dict:
-        return {"id": ident, "guid": guid, "delivered_at": delivery_time(self.run.clock - age), "redelivery": False, "duration": 0.3, "status": "x", "status_code": status, "event": event, "action": action}
+        return {"id": ident, "guid": guid, "delivered_at": delivery_time(self.run.clock - age), "redelivery": False, "duration": 0.3,
+                "status": "x", "status_code": status, "event": event, "action": action}
 
     def job(self, bot: str, change: Callable[[dict], None]) -> None:
         path = self.run.hermes / "profiles" / bot / "jobs.json"
