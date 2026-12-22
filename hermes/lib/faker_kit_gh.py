@@ -11,6 +11,7 @@ import subprocess
 import time
 import urllib.parse
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 
 PAGE_SIZE = 100
@@ -427,3 +428,13 @@ class Gh:
 
     def default_branch(self) -> str:
         return str(self.json(f"repos/{self.repo}").get("default_branch") or "")
+
+
+def stamp_of(text: object) -> float | None:
+    if not isinstance(text, str):
+        return None
+    try:
+        moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return moment.replace(tzinfo=moment.tzinfo or UTC).timestamp()

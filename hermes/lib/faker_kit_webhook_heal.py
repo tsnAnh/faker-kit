@@ -5,14 +5,14 @@ import fcntl
 import json
 from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Protocol
 from urllib.parse import urlsplit
 
 from faker_kit_cron_list import last_run
 from faker_kit_env import parse_env_file
-from faker_kit_gh import Refused, Runner, scrub
+from faker_kit_gh import Refused, Runner, scrub, stamp_of
 from faker_kit_guard.policy import Bot, Policy, PolicyError
 from faker_kit_host import clean
 from faker_kit_machine import ROUTE_JOBS, Machine, MachineError, github_events, route_url, routes, secret_env
@@ -187,18 +187,10 @@ def failed_status(code: int) -> bool:
     return code in (0, *REFUSED_STATUSES, 408, 429) or code >= 500
 
 
-def stamp(text: object) -> float | None:
-    try:
-        moment = datetime.fromisoformat(str(text))
-    except ValueError:
-        return None
-    return moment.replace(tzinfo=moment.tzinfo or UTC).timestamp()
-
-
 def attempts_of(rows: list[dict]) -> list[Attempt]:
     found: list[Attempt] = []
     for row in rows:
-        at, status, ident, guid, action = stamp(row.get("delivered_at")), row.get("status_code"), row.get("id"), row.get("guid"), row.get("action")
+        at, status, ident, guid, action = stamp_of(row.get("delivered_at")), row.get("status_code"), row.get("id"), row.get("guid"), row.get("action")
         if at is None or not isinstance(guid, str) or not all(isinstance(n, int) and not isinstance(n, bool) for n in (status, ident)):
             continue
         found.append(Attempt(int(str(ident)), guid, at, int(str(status)), str(row.get("event") or ""), action if isinstance(action, str) else None))
