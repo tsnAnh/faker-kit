@@ -299,7 +299,8 @@ from faker_kit_reports import (
 from faker_kit_reports import (
     MAX_PAYLOAD_BYTES as REPORT_STDIN_BYTES,
 )
-from faker_kit_routing import CHANGES_LINE, OWNER_DECISIONS_LINE, REPOSITORY_CHANGE, route_brief
+from faker_kit_review import REVIEW_HANDOFF, REVIEW_KIND, Review, review_of, review_problem
+from faker_kit_routing import CHANGES_LINE, OWNER_DECISIONS_LINE, REPOSITORY_CHANGE, is_review_brief, route_brief
 from faker_kit_runner import RunnerError, Services, Slot, build_image, check_slot, up
 from faker_kit_session_card import (
     ci_followups,
@@ -336,6 +337,7 @@ from faker_kit_t3code import (
     held_t3code,
     mapped_project,
     parse_settings,
+    requested_selection,
     unit_id,
     unused_launch,
     verify_thread,
@@ -369,7 +371,8 @@ NOT_COMPLETED = ("the report is on the card but Kanban has not accepted the comp
                  "loop reconcile adds it and completes the card once Kanban accepts it")
 BRIEF_START = "/faker-mode"
 NOT_A_CHANGE = (
-    "coding sessions require a repository change, except a unit whose brief says `DELIVERABLE: mockup`. Keep research, incident triage, reports and ops outside coding sessions"
+    "coding sessions require a repository change, except a unit whose brief says `DELIVERABLE: mockup` or `DELIVERABLE: review`. "
+    "Keep research, incident triage, reports and ops outside coding sessions"
 )
 CHANGES_FORMAT = (
     'the brief needs exactly one `CHANGES: repository: <what the pull request changes>` line, for example "CHANGES: repository: a CSV export button"'
@@ -645,9 +648,8 @@ class Kit:
             return handle.read()
 
     def launch(self, caller: Bot | None, project: str | None, brief_file: str, model: str | None = None, effort: str | None = None,
-               check: bool = False, show_prompt: bool = False, backend: str | None = None, origin: str | None = None) -> dict:
+               check: bool = False, show_prompt: bool = False, backend: str | None = None, origin: str | None = None, instance: str | None = None) -> dict:
         checks = Checks(check or show_prompt)
-        model, effort = self.launch_options(model, effort, checks)
         target = checks.run(lambda: self.launch_target(caller, project))
         if target is None:
             return checks.report()
@@ -655,9 +657,10 @@ class Kit:
         brief_owner = target.name if caller is not None and caller.role == "chief" else caller.name if caller else "default"
         text = checks.run(lambda: self.brief_text(brief_owner, brief_file))
         route = None
+        review = text is not None and is_review_brief(text)
         if text is not None:
             text = text.strip()
-            if not text.startswith(BRIEF_START):
+            if not review and not text.startswith(BRIEF_START):
                 text = f"{BRIEF_START}\n\n{text}"
                 checks.note(f"the brief did not start with {BRIEF_START}; it was added, so the session works in faker-mode")
             if is_mockup_brief(text):
@@ -674,8 +677,12 @@ class Kit:
             for note in route.notices:
                 checks.note(note)
         mockup = text is not None and is_mockup_brief(text)
+        if route is None or route.backend != T3CODE_BACKEND:
+            self.launch_options(model, effort, checks)
+            if instance is not None:
+                checks.run(partial(self.refuse, "--instance picks a T3 Code provider instance and the cloud backend has none, so it cannot be honored: drop it, or use a brief that runs on T3 Code"))
         touches: tuple[str, ...] = ()
-        if text is not None:
+        if text is not None and not review:
             touches, touch_notes = parse_touches(text)
             for note in touch_notes:
                 checks.note(note)
@@ -683,11 +690,14 @@ class Kit:
         checks.run(lambda: self.refuse_cord(target.name))
         ready = checks.run(lambda: self.launch_credentials(target))
         dispatch = checks.run(lambda: self.dispatch(target.name, repo, route.backend)) if ready is not None and route is not None else None
+        spec = review_of(text) if review and text is not None else None
         if dispatch is not None:
             for note in dispatch.notices:
                 checks.note(note)
             checks.run(lambda: self.launch_preflight(caller, target, dispatch, brief_file, check or show_prompt))
             checks.run(lambda: pick_factory(dispatch, self.backends(caller.name if caller else "default", brief_file)))
+            if dispatch.backend == T3CODE_BACKEND:
+                checks.run(lambda: requested_selection(parse_settings(dispatch.t3code, dispatch.default_branch), instance, model, effort, review))
         if dispatch is not None and dispatch.ignored_limits:
             checks.note(IGNORED_LIMIT_NOTICE.format(keys=" and ".join(dispatch.ignored_limits)))
         session_unit = self.prompt_unit(brief_file)
@@ -698,12 +708,17 @@ class Kit:
         unit_card_found = held or self.launch_card(caller, target, brief_file, dispatch, checks, touches)
         if mockup:
             checks.run(partial(self.require_owner_decision, unit_card_found))
-        branches, heads = self.launch_branches(target, session_unit, unit_card_found if held is None else None, text, checks)
+        if review and unit_card_found is not None and unit_card_found[1].header is not None and unit_card_found[1].header.fields.get("Outcome") != "verified":
+            checks.run(partial(self.refuse, f"the unit card of {session_unit} ends in a merged pull request, which a review never opens; give the review its own unit: "
+                                            "faker-kit loop unit <new-id> --title <what is reviewed> --review"))
+        if text is not None and not review and not OWNER_DECISIONS_LINE.search(text):
+            text = self.with_part_decisions(text, unit_card_found)
+        branches, heads = self.launch_branches(target, session_unit, unit_card_found if held is None and not review else None, text, checks)
         origin = checks.run(partial(self.launch_origin, origin, unit_card_found)) if origin is not None else None
         files = self.unit_attachments(unit_card_found)
         refs = (thread_text(files) if dispatch is not None and dispatch.backend == T3CODE_BACKEND else cloud_text(str(session_unit), files)) if files and session_unit else ""
         on_mac = route is not None and route.backend == T3CODE_BACKEND
-        reporting = self.mac_reporting(target) if on_mac else self.reporting(target)
+        reporting = None if review else self.mac_reporting(target) if on_mac else self.reporting(target)
         if check or show_prompt or text is None or dispatch is None or route is None:
             report = checks.report()
             if route is not None:
@@ -717,7 +732,7 @@ class Kit:
             if refs:
                 report["attachments"] = [item.row() for item in files]
             return report
-        launcher = pick_factory(dispatch, self.backends(caller.name if caller else "default", brief_file))(dispatch)
+        launcher = pick_factory(dispatch, self.backends(caller.name if caller else "default", brief_file, instance, spec))(dispatch)
         nonce = self.launch_nonce(held, reporting, session_unit, unit_card_found is not None)
         status = (status_footer(reporting.url, str(session_unit), reporting.token, nonce, reporting.key(str(session_unit), nonce), mockup, reporting.mac_bot)
                   if nonce and reporting is not None else "")
@@ -727,7 +742,7 @@ class Kit:
         workdir = self.home / "checkouts" / f"{owner}__{name}" / f"launch-{int(self.now())}-{digest}"
         unit = Path(brief_file).name.removesuffix(".md")
         extra = {BACKEND_FIELD: dispatch.backend if dispatch.backend == T3CODE_BACKEND else None, TOUCHES_FIELD: ", ".join(touches or ()) or None,
-                 NONCE_FIELD: nonce or None, OPS_FIELD: MOCKUP_KIND if mockup else None, STATE_FIELD: None, NOTE_FIELD: None, WRITES_FIELD: ",".join(branches) or None}
+                 NONCE_FIELD: nonce or None, OPS_FIELD: MOCKUP_KIND if mockup else REVIEW_KIND if review else None, STATE_FIELD: None, NOTE_FIELD: None, WRITES_FIELD: ",".join(branches) or None}
         if origin and unit_card_found is not None:
             self.record_origin(unit_card_found[0], unit_card_found[1], origin, repo)
         claim = self.claim_for_launch(target, unit_card_found[0], unit_card_found[1], f"{dispatch.backend} launch {digest}", extra, heads) if unit_card_found is not None and held is None else None
@@ -746,12 +761,14 @@ class Kit:
             checks.note(str(result.fields["notice"]))
         self.record_session(target, unit, result.fields.get("session"))
         out = {"repo": repo, "backend": dispatch.backend, "routing": route.line, "brief": digest, **result.fields}
-        if on_mac:
+        if on_mac and not review:
             out["reports"] = "on" if status else NOT_LINKED
         if history is not None and history.previous:
             out["previous"] = list(history.previous)
         if mockup:
             out["handoff"] = MOCKUP_HANDOFF
+        if review:
+            out["handoff"] = REVIEW_HANDOFF
         if checks.notice:
             out["notice"] = checks.notice
         if held is not None:
@@ -799,6 +816,15 @@ class Kit:
             raise Refused("a mockup unit needs the owner's decision recorded by the chief of staff on its part, not written in the brief: the unit's card "
                           "must serve a part handed out with faker-kit handoff --packet whose decisions name the owner as their source (a bot's own OWNER DECISIONS line is not approval); "
                           "faker-kit loop unit <unit-id> --part <id> links the unit to it; a launch with no project bot has no unit card, so it is refused too")
+
+    def with_part_decisions(self, text: str, found: tuple[Kanban, Card] | None) -> str:
+        part = found[1].header.fields.get("Part", "") if found is not None and found[1].header else ""
+        parent = found[0].find_card(part_key(int(part)), archived=True) if found is not None and part.isdigit() else None
+        held = parent.header if parent is not None else None
+        packet = packet_of(held) if held is not None else None
+        headers = (held, found[1].header if found is not None else None)
+        recorded = owner_decisions_line(packet) if packet is not None else next((h.fields["Decisions"] for h in headers if h is not None and h.fields.get("Decisions")), "")
+        return f"{text}\nOWNER DECISIONS: {recorded}" if recorded else text
 
     def unit_attachments(self, found: tuple[Kanban, Card] | None) -> tuple[Attachment, ...]:
         if found is None or found[1].header is None:
@@ -934,15 +960,11 @@ class Kit:
         if problem:
             raise Refused(problem)
 
-    @staticmethod
-    def launch_options(model: str | None, effort: str | None, checks: Checks) -> tuple[str | None, str | None]:
+    def launch_options(self, model: str | None, effort: str | None, checks: Checks) -> None:
         if model is not None and not SESSION_MODEL.match(model):
-            checks.note(f"--model {token(model)} is not opus, sonnet, haiku, fable or a full claude- model name, so the default model is used")
-            model = None
+            checks.run(partial(self.refuse, f"--model {token(model)} is not opus, sonnet, haiku, fable or a full claude- model name, so nothing was launched and no other model is used"))
         if effort is not None and effort not in EFFORT_LEVELS:
-            checks.note(f"--effort {token(effort)} is not one of {', '.join(EFFORT_LEVELS)}, so the default effort is used")
-            effort = None
-        return model, effort
+            checks.run(partial(self.refuse, f"--effort {token(effort)} is not one of {', '.join(EFFORT_LEVELS)}, so nothing was launched and no other effort is used"))
 
     @staticmethod
     def launch_override(caller: Bot | None, project: str | None, target: Bot, backend: str | None, checks: Checks) -> str | None:
@@ -966,10 +988,13 @@ class Kit:
     @staticmethod
     def brief_problems(text: str) -> list[str]:
         found: list[str] = []
-        if not OWNER_DECISIONS_LINE.search(text):
-            found.append('the brief must list the owner\'s decisions on an OWNER DECISIONS: line; write "none: <why>" when there are none')
         declared = CHANGES_LINE.findall(text)
-        if is_mockup_brief(text):
+        if is_review_brief(text):
+            if problem := review_problem(text):
+                found.append(problem)
+            if is_mockup_brief(text):
+                found.append("a brief has one DELIVERABLE: line, review or mockup")
+        elif is_mockup_brief(text):
             if problem := mockup_problem(text):
                 found.append(problem)
         elif len(declared) != 1 or REPOSITORY_CHANGE.match(declared[0]) is None:
@@ -1192,10 +1217,10 @@ class Kit:
             "t3code": lambda dispatch: check_t3code_backend(dispatch, Path(brief_file).name, t3_ends(self.root, bot), self.now()),
         }
 
-    def backends(self, owner: str, brief_file: str) -> dict[str, Factory]:
+    def backends(self, owner: str, brief_file: str, instance: str | None = None, review: Review | None = None) -> dict[str, Factory]:
         return {
             "claude": lambda _dispatch: ClaudeLauncher(self.cloud, self.run, self.prompt_unit(brief_file) or ""),
-            "t3code": lambda dispatch: T3CodeLauncher(parse_settings(dispatch.t3code, dispatch.default_branch), self.home, owner, unit_id(Path(brief_file).name), self.now),
+            "t3code": lambda dispatch: T3CodeLauncher(parse_settings(dispatch.t3code, dispatch.default_branch), self.home, owner, unit_id(Path(brief_file).name), self.now, instance, review),
         }
 
     def evidence(self, gh: Gh, pr: int, head: str, default: str, pull: dict, platforms: tuple[PlatformRule, ...] = ()) -> Evidence:
@@ -2264,7 +2289,9 @@ class Kit:
     def loop(self, caller: Bot, action: str, part_id: int | str | None, state: str | None, prs: list[int], waits_on: str | None, reported: bool,
              everything: bool, evidence: list[str] | None = None, dry_run: bool = False, apply: bool = False, part: int | None = None,
              reason: str | None = None, close_as: str | None = None, title: str | None = None, text: str | None = None, refs: bool = False,
-             thread: str | None = None, origin: str | None = None) -> dict:
+             thread: str | None = None, origin: str | None = None, review: bool = False) -> dict:
+        if review and action != "unit":
+            raise Refused("--review belongs to loop unit")
         if action not in LOOP_ACTIONS[caller.role]:
             raise Refused(f"loop {action} is not one of {caller.name}'s actions ({', '.join(LOOP_ACTIONS[caller.role])})")
         if action in ("migrate", "backfill", "align") and not dry_run and not apply:
@@ -2330,7 +2357,7 @@ class Kit:
                 raise Refused("loop reconcile takes no arguments; it reads GitHub for every recorded pull request and updates the record")
             return self.loop_reconcile(caller, strict=True)
         if action == "unit":
-            return self.loop_unit(caller, part_id, state, waits_on, reported, evidence, prs, part, title, origin)
+            return self.loop_unit(caller, part_id, state, waits_on, reported, evidence, prs, part, title, origin, review)
         if part is not None:
             raise Refused("--part belongs to loop unit")
         if caller.role == "project" and action == "set":
@@ -2541,11 +2568,16 @@ class Kit:
         if isinstance(verdict, LandingHold):
             branch = str((pull.get("head") or {}).get("ref") or "")
             to_mac = verdict.unverified and self.mac_can_take(caller, card)
-            out["holds"].append({**row, "reason": verdict.reason, "owner": verdict.owner and not to_mac})
+            owner = verdict.owner and not to_mac and not verdict.recovery
+            out["holds"].append({**row, "reason": verdict.reason, "owner": owner})
             if not dry_run:
-                self.record_owner_hold(caller, kanban, card, stop.head, verdict.reason if verdict.owner and not to_mac else "")
+                self.record_owner_hold(caller, kanban, card, stop.head, verdict.reason if owner else "")
             if to_mac:
                 out["lines"].append({"key": f"{number}:{stop.head}:mac", "line": mac_takeover_line(caller.name, card, number, branch if BRANCH.match(branch) else "as GitHub names it")})
+            elif verdict.recovery:
+                out["lines"].append({"key": f"{number}:{stop.head}:recovery", "line": (
+                    f"faker-kit loop land: #{number} (unit {card.slug}) cannot merge by itself: {verdict.reason}. This is technical recovery and yours, so ask neither the chief nor the owner: "
+                    f"{verdict.recovery}. It still lands only through the kit: {pull.get('html_url')}")})
             elif verdict.owner:
                 out["lines"].append({"key": f"{number}:{stop.head}:owner", "line": (
                     f"faker-kit loop land: #{number} (unit {card.slug}) cannot merge by itself: {verdict.reason}. The kit has the chief ask the owner whether to merge it or what to change, "
@@ -2818,7 +2850,7 @@ class Kit:
             if fields.get(BACKEND_FIELD) != T3CODE_BACKEND or fields.get("Thread"):
                 continue
             with contextlib.suppress(KanbanError), Loop(self.home, caller.name).locked():
-                record(kanban, card, "running", thread, str(caller.repo))
+                record(kanban, card, "running", thread, str(caller.repo), self.now())
                 recorded.append({"unit": card.slug, "card": card.id, "thread": thread})
         return recorded
 
@@ -2865,7 +2897,7 @@ class Kit:
         kanban.require_external()
         repo = str(caller.repo)
         with Loop(self.home, caller.name).locked():
-            card = record(kanban, card, state, thread, repo)
+            card = record(kanban, card, state, thread, repo, self.now())
             if state == "running":
                 if card.status == "scheduled":
                     kanban.unblock(card.id)
@@ -3086,12 +3118,13 @@ class Kit:
         return MergedCheck({**base, "settled": settled, "answer": answer, "entries": entries})
 
     def loop_unit(self, caller: Bot, unit: int | str | None, state: str | None, waits_on: str | None, reported: bool, evidence: list[str] | None,
-                  prs: list[int], part: int | None, title: str | None = None, origin: str | None = None) -> dict:
+                  prs: list[int], part: int | None, title: str | None = None, origin: str | None = None,
+                  review: bool = False) -> dict:
         if not isinstance(unit, str) or state or waits_on or reported or evidence:
             raise Refused('loop unit takes the unit id: faker-kit loop unit <unit-id> --title "<what changes, in a short phrase>" [--part N] [--pr N] [--origin <surface>:<channel>:<thread>]')
         if not cutover(self.home):
             raise Refused("the Kanban cutover is not done: units still live in units.tsv, so no unit card was created; the chief of staff runs faker-kit loop migrate --dry-run, then --apply")
-        return create_unit(self.kanban(caller), caller.name, str(caller.project), str(caller.repo), unit, part, prs, self.now(), self.home, title, origin)
+        return create_unit(self.kanban(caller), caller.name, str(caller.project), str(caller.repo), unit, part, prs, self.now(), self.home, title, origin, review)
 
     def loop_title(self, caller: Bot, target: int | str | None, state: str | None, prs: list[int], waits_on: str | None, reported: bool,
                    evidence: list[str] | None, dry_run: bool, apply: bool, part: int | None, text: str | None) -> dict:
@@ -4768,6 +4801,7 @@ def parser() -> argparse.ArgumentParser:
     cmd.add_argument("--project")
     cmd.add_argument("--model")
     cmd.add_argument("--effort")
+    cmd.add_argument("--instance", help="T3 Code only: the provider instance id to run on; unset uses the repository's t3code provider, else claudeAgent")
     cmd.add_argument("--origin", help="the chat thread the owner's request came from, <surface>:<channel>:<thread>[:<message>], recorded on the unit's card; as in loop unit --origin")
     cmd.add_argument("--backend", help="t3code: launch this one unit on T3 Code on the owner's Mac, for a brief whose NEEDS-MAC-TEST line says yes; a project bot only, for its own repository")
     cmd.add_argument("--check", action="store_true", help="run every refusal launch would run, print them all, and start nothing")
@@ -4832,6 +4866,7 @@ def parser() -> argparse.ArgumentParser:
     cmd.add_argument("--dry-run", action="store_true", help="loop migrate, backfill, close: print what would change; writes nothing")
     cmd.add_argument("--apply", action="store_true", help="loop migrate: create the cards, then the cutover marker; loop backfill: rewrite the card bodies")
     cmd.add_argument("--part", type=int, help="loop unit: the part this unit serves")
+    cmd.add_argument("--review", action="store_true", help="loop unit: a read-only review unit, which closes on its findings and opens no pull request")
     cmd.add_argument("--origin", help="loop unit: the chat thread the owner's request came from, <surface>:<channel>:<thread>[:<message>], e.g. slack:C0123456789:1733830000.000100, or desktop")
     cmd.add_argument("--reason", help="loop close: why, in plain text on one line")
     cmd.add_argument("--title", help="loop unit: a short phrase for what changes for the user or the owner; the card title is the reference and this phrase")
@@ -4964,7 +4999,7 @@ def run_command(args: argparse.Namespace, kit: Kit, who: str, stdin: IO[bytes]) 
         added = kit.add_project(args.repo, args.bot, args.project, args.model, intervals, args.claude_subscription or None, provider=args.provider, check=args.check, reload_gateway=caller is None)
         return kit.add_project_envelope(added) if args.json else added
     if args.command == "launch":
-        return kit.launch(caller, args.project, args.brief_file, args.model, args.effort, args.check, args.show_prompt, args.backend, args.origin)
+        return kit.launch(caller, args.project, args.brief_file, args.model, args.effort, args.check, args.show_prompt, args.backend, args.origin, args.instance)
     if args.command == "t3":
         return kit.t3_map(caller, args.repo, args.project, stdin.read(READ_BACK_BYTES + 1) if args.list_stdin else None)
     if args.command == "merge":
@@ -5046,7 +5081,7 @@ def run_command(args: argparse.Namespace, kit: Kit, who: str, stdin: IO[bytes]) 
                               "printf '%s' \"<what changed, what was verified and how>\" | faker-kit loop close <unit> --as verified --evidence -; nothing was changed")
             evidence = [stdin.read(REPORT_STDIN_BYTES).decode("utf-8", "replace")] if evidence == ["-"] else evidence
         return kit.loop(caller, args.action, args.id, args.state, args.pr, args.waits_on, args.reported, args.all, evidence, args.dry_run, args.apply, args.part,
-                        args.reason, args.close_as, args.title, args.text, args.refs, args.thread, args.origin)
+                        args.reason, args.close_as, args.title, args.text, args.refs, args.thread, args.origin, args.review)
     if args.command == "handoff":
         if caller is None or caller.role != "chief":
             raise Refused("handoff runs in the chief of staff's chat or job")

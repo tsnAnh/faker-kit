@@ -7,9 +7,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from faker_kit_attachments import Attachment
+from faker_kit_cloud import EFFORT_LEVELS
 from faker_kit_gh import Refused
 from faker_kit_guard.t3code import LAUNCH_TOOL, LAUNCH_TTL_SECONDS, RECORD_KEEP_SECONDS, RECORD_VERSION, launches_dir, listing_digest, locked, message_digest, read_record, record_path, write_private
 from faker_kit_launch import DISPATCH_FILE, Dispatch, LaunchResult
+from faker_kit_review import REVIEW_MODES, Review
 from faker_kit_sign_ins import T3_SIGN_IN, day
 
 SECTION = ".agents/dispatch.json t3code"
@@ -22,7 +24,9 @@ REF = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._/-]{0,199}\Z")
 SLUG = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}\Z")
 UNIT_CHARS = re.compile(r"[^a-z0-9-]+")
 UNIT_MAX_CHARS = 64
+EFFORT_OPTION = "effort"
 ORIGIN_PREFIX = "origin/"
+VERIFIED, MISMATCH, UNOBSERVABLE = "verified", "mismatch", "unobservable"
 DEFAULT_PROVIDER = "claudeAgent"
 DEFAULT_MODEL = "claude-sonnet-5-5"
 MODEL_ALIASES = {DEFAULT_PROVIDER: {"sonnet": DEFAULT_MODEL, "opus": "claude-opus-5-5"}}
@@ -47,24 +51,45 @@ class T3Settings:
     def project_is_path(self) -> bool:
         return self.project.startswith("/")
 
+
+@dataclass(frozen=True)
+class Selection:
+    instance: str
+    model: str
+    effort: str | None
+
     @property
-    def selection(self) -> tuple[str, str]:
-        return (self.provider, self.model) if self.provider and self.model else (DEFAULT_PROVIDER, DEFAULT_MODEL)
+    def name(self) -> str:
+        return f"{self.instance}/{self.model}"
+
+    @property
+    def call(self) -> dict[str, object]:
+        options = {"options": [{"id": EFFORT_OPTION, "value": self.effort}]} if self.effort else {}
+        return {"instanceId": self.instance, "model": self.model, **options}
 
 
-def requested_selection(settings: T3Settings, model: str | None, effort: str | None) -> tuple[tuple[str, str], list[str]]:
-    notes: list[str] = []
-    if effort is not None:
-        notes.append(f"--effort {effort} is not passed to T3 Code, whose effort option key is not verified; the thread uses its own default effort")
+def unsupported(what: str, why: str) -> Refused:
+    return Refused(f"{what} is not supported on T3 Code, so nothing was prepared and no other value is used: {why}")
+
+
+def requested_selection(settings: T3Settings, instance: str | None, model: str | None, effort: str | None, review: bool = False) -> Selection:
+    if instance is not None and not SLUG.match(instance):
+        raise unsupported("--instance", "pass the provider instance id T3 Code shows")
     if model is None:
-        return settings.selection, notes
-    if model.startswith("claude-"):
-        return (DEFAULT_PROVIDER, model), notes
-    slug = MODEL_ALIASES[DEFAULT_PROVIDER].get(model)
-    if slug is None:
-        notes.append(f"--model {model} has no verified T3 slug, so the thread uses {'/'.join(settings.selection)}; pass the full model name from T3's model list to choose another")
-        return settings.selection, notes
-    return (DEFAULT_PROVIDER, slug), notes
+        chosen = settings.model or DEFAULT_MODEL
+        chosen_instance = instance or settings.provider or DEFAULT_PROVIDER
+    else:
+        chosen = model if model.startswith("claude-") and SLUG.match(model) else MODEL_ALIASES[DEFAULT_PROVIDER].get(model, "")
+        if not chosen:
+            raise unsupported(f"--model {shown(model)}", "it has no verified T3 slug; pass sonnet, opus or the full claude- name from T3's model list")
+        configured = settings.provider if (settings.model or "").startswith("claude-") else None
+        chosen_instance = instance or configured or DEFAULT_PROVIDER
+    claude = chosen.startswith("claude-")
+    if effort is not None and (effort not in EFFORT_LEVELS or not claude):
+        raise unsupported(f"--effort {shown(effort)}", f"a claude- model takes one of {', '.join(EFFORT_LEVELS)}")
+    if review and not claude:
+        raise unsupported(f"a read-only review on {shown(chosen)}", "only the Claude provider's plan mode is verified; pass --model with a claude- name")
+    return Selection(chosen_instance, chosen, effort)
 
 
 def text_setting(section: dict[str, object], key: str, shape: re.Pattern[str]) -> str | None:
@@ -239,7 +264,7 @@ def unused_launch(home: Path, bot: str, unit: str, now: float) -> bool:
     return False
 
 
-def prepared_selection(home: Path, bot: str, unit: str) -> dict[str, object]:
+def prepared_call(home: Path, bot: str, unit: str) -> dict[str, object]:
     newest: tuple[float, dict[str, object]] | None = None
     for path in launches_dir(home, bot).glob("*.json"):
         record = read_record(path)
@@ -248,49 +273,80 @@ def prepared_selection(home: Path, bot: str, unit: str) -> dict[str, object]:
             newest = (float(created), record)
     call = newest[1].get("call") if newest else None
     selection = call.get("modelSelection") if isinstance(call, dict) else None
-    if not isinstance(selection, dict) or not isinstance(selection.get("model"), str):
+    if not isinstance(call, dict) or not isinstance(selection, dict) or not isinstance(selection.get("model"), str):
         raise Refused(f"no prepared T3 launch of unit {unit} for this bot: nothing to compare the thread with; run faker-kit launch --brief-file for this unit first")
-    return selection
+    return call
+
+
+def judged(wanted: object, seen: list[object], proven: object) -> str:
+    if any(found is not None and found != wanted for found in (*seen, proven)):
+        return MISMATCH
+    return VERIFIED if proven is not None else UNOBSERVABLE
 
 
 def verify_thread(home: Path, bot: str, unit: str, raw: bytes) -> dict[str, object]:
-    selection = prepared_selection(home, bot, unit)
+    call = prepared_call(home, bot, unit)
+    selection = call["modelSelection"]
+    assert isinstance(selection, dict)
     try:
-        thread = json.loads(raw[:READ_BACK_BYTES])
+        read = json.loads(raw[:READ_BACK_BYTES])
     except ValueError:
         raise Refused(f"the input is not the JSON that {READ_TOOL} returned: pipe that result to faker-kit session verify {unit}") from None
-    if isinstance(thread, dict) and isinstance(thread.get("thread"), dict):
-        thread = thread["thread"]
+    thread = read["thread"] if isinstance(read, dict) and isinstance(read.get("thread"), dict) else read
     if not isinstance(thread, dict) or not isinstance(thread.get("model"), str):
         raise Refused(f"the thread read shows no model, so nothing proves which model runs it: treat unit {unit} as failed and tell the owner")
-    wanted = f"{selection.get('instanceId')}/{selection['model']}"
-    executed = thread.get("executedModel")
-    reported = (("model", thread["model"], selection["model"]), ("providerInstanceId", thread.get("providerInstanceId"), selection.get("instanceId")),
-                ("executedModel", executed, selection["model"]))
-    differs = [name for name, found, expected in reported if found is not None and found != expected]
-    report: dict[str, object] = {"unit": unit, "requested": wanted, "model": shown(thread["model"]), "executedModel": shown(executed) if executed is not None else None}
+    listed = read.get("recentRuns") if isinstance(read, dict) else None
+    runs = sorted((run for run in listed if isinstance(run, dict) and isinstance(run.get("ordinal"), int)), key=lambda run: run["ordinal"]) if isinstance(listed, list) else []
+    instance, model = selection.get("instanceId"), selection["model"]
+    executed = runs[-1].get("executedModel") if runs else None
+    earlier = [run.get("executedModel") for run in runs]
+    fields = {
+        "backend": VERIFIED,
+        "instance": judged(instance, [run.get("providerInstanceId") for run in runs], thread.get("providerInstanceId")),
+        "model": judged(model, [thread["model"], *(run.get("model") for run in runs), *earlier], executed),
+    }
+    if any(option.get("id") == EFFORT_OPTION for option in selection.get("options") or ()):
+        fields["effort"] = UNOBSERVABLE
+    fields.update({name: judged(call[name], [], thread.get(name)) for name in REVIEW_MODES if name in call})
+    wanted = f"{instance}/{model}"
+    report: dict[str, object] = {"unit": unit, "requested": wanted, "model": shown(thread["model"]), "executedModel": shown(executed) if executed is not None else None, "fields": fields}
+    differs = [name for name, state in fields.items() if state == MISMATCH]
     if differs:
-        raise Refused(f"unit {unit} FAILED: the thread does not run the requested {wanted} ({', '.join(differs)} differ; model {report['model']}, executedModel {report['executedModel']}); "
+        raise Refused(f"unit {unit} FAILED: the thread does not run what was requested ({', '.join(differs)} differ; requested {wanted}, "
+                      f"model {report['model']}, executedModel {report['executedModel']}); "
                       "tell the owner now and interrupt the thread with t3_thread_interrupt, never leave it running as if it were right")
-    if executed is None:
-        return {**report, "status": "pending", "note": "executedModel is not reported yet: read the thread again after its first turn"}
-    return {**report, "status": "verified"}
+    missing = [name for name, state in fields.items() if state == UNOBSERVABLE]
+    if not missing:
+        return {**report, "status": VERIFIED}
+    note = f"not verified: T3 shows no evidence of {', '.join(missing)}, so never report this run as exact"
+    if "model" in missing:
+        note += "; executedModel is not reported yet, so read the thread again after its first turn"
+    return {**report, "status": "not_verified", "unverified": missing, "note": note}
 
 
 class T3CodeLauncher:
-    def __init__(self, settings: T3Settings, home: Path, bot: str, unit: str, now: Callable[[], float]) -> None:
+    def __init__(self, settings: T3Settings, home: Path, bot: str, unit: str, now: Callable[[], float], instance: str | None = None, review: Review | None = None) -> None:
         self.settings, self.home, self.bot, self.unit, self.now = settings, home, bot, unit, now
+        self.instance, self.review = instance, review
 
-    def prepared_args(self, selection: tuple[str, str]) -> dict[str, object]:
-        base = self.settings.base_ref
+    def base_ref(self) -> str:
+        if self.review is None or self.review.ref is None:
+            return self.settings.base_ref
+        if not REF.match(self.review.ref) or ".." in self.review.ref:
+            raise Refused("REVIEW-REF is not a valid branch name")
+        return f"{ORIGIN_PREFIX}{self.review.ref.removeprefix(ORIGIN_PREFIX)}"
+
+    def prepared_args(self, selection: Selection) -> dict[str, object]:
+        base = self.base_ref()
         strategy: dict[str, object] = {"type": "worktree", "baseRef": base}
         if base.startswith(ORIGIN_PREFIX):
             strategy["startFromOrigin"] = True
         args: dict[str, object] = {"title": f"Unit: {self.unit}", "workspaceStrategy": strategy}
         if not self.settings.project_is_path:
             args["projectId"] = self.settings.project
-        provider, model = selection
-        args["modelSelection"] = {"instanceId": provider, "model": model}
+        args["modelSelection"] = selection.call
+        if self.review is not None:
+            args.update(REVIEW_MODES)
         return args
 
     def record(self, repo: str, digest: str, prepared: dict[str, object]) -> str | None:
@@ -340,10 +396,9 @@ class T3CodeLauncher:
                 continue
 
     def start(self, repo: str, prompt: str, _workdir: Path, model: str | None, effort: str | None, /, attachments: tuple[Attachment, ...] = ()) -> LaunchResult:
-        selection, notes = requested_selection(self.settings, model, effort)
+        selection = requested_selection(self.settings, self.instance, model, effort, self.review is not None)
         prepared = self.prepared_args(selection)
         again = self.record(repo, message_digest(prompt), prepared)
-        notes = [*notes, *([again] if again else [])]
         fields: dict[str, object] = {"unit": self.unit, "call": {"tool": LAUNCH_TOOL, "args": {**prepared, "message": prompt}}}
         if self.settings.project_is_path:
             fields["resolve_project"] = {
@@ -355,15 +410,15 @@ class T3CodeLauncher:
                 "after": "the launch call returns its threadId", "tool": ATTACH_TOOL, "args": {"threadId": "<threadId from the launch reply>", "paths": [str(item.path) for item in attachments]},
                 "then": "make this call right after the thread launch call, before anything else, so the thread has the owner's reference images",
             }
-        chosen = "/".join(selection)
-        if notes:
-            fields["notice"] = "; ".join(notes)
-        if model is not None and (model.startswith("claude-") or model in MODEL_ALIASES[DEFAULT_PROVIDER]):
-            fields["model"] = chosen
-            if self.settings.provider and self.settings.selection != selection:
-                fields["model_overrides_dispatch"] = "/".join(self.settings.selection)
-        else:
-            fields["model" if self.settings.provider else "model_defaulted"] = chosen
+        chosen = selection.name
+        if again:
+            fields["notice"] = again
+        if selection.effort:
+            fields["effort"] = selection.effort
+        fields["model" if model or self.instance or self.settings.provider else "model_defaulted"] = chosen
+        configured = f"{self.settings.provider}/{self.settings.model}"
+        if (model or self.instance) and self.settings.provider and configured != chosen:
+            fields["model_overrides_dispatch"] = configured
         fields["read_back"] = {
             "after": "the thread starts", "read": READ_TOOL, "then": f"pipe the result to: faker-kit session verify {self.unit}",
             "expect": chosen, "on_difference": "report the unit failed to the owner and interrupt the thread",

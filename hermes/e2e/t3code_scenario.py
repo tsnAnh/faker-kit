@@ -146,7 +146,6 @@ def brief_refusals(run: Run, bot: str) -> None:
     os.link(source, good.with_name("hard.md"))
     cases = [
         ("a brief that holds a token", run.brief("secret.md", f"/faker-mode\n\nUse {secret} to push.\n"), "token"),
-        ("a brief with no OWNER DECISIONS line", run.brief("undecided.md", "/faker-mode\n\nGOAL: add a toggle.\n", decided=False), "OWNER DECISIONS"),
         ("a brief whose CHANGES line says none",
          run.brief("research.md", "/faker-mode\n\nGOAL: research ad performance and write a report.\nCHANGES: none: research and a written report\n", changes=False), "require a repository change"),
         ("a brief whose CHANGES line says research",
@@ -165,18 +164,13 @@ def brief_refusals(run: Run, bot: str) -> None:
     run.step("t3code: every brief refusal of the cloud launch that guards money or a secret still refuses", not wrong, f"{len(cases)} refusals" if not wrong else wrong[0])
     run.step("t3code: those refusals started no cloud session and wrote no prepared launch", claude_calls(run) == before and len(records(run, bot)) == kept, "")
     started = claude_calls(run)
-    proceeds = {}
-    for name, brief, flags, needle in (
-        ("a brief that does not start with /faker-mode", run.brief("loose.md", "Add a CSV export.\n"), (), "did not start with /faker-mode"),
-        ("a model the claude CLI does not take", good, ("--model", "gpt-5"), "default model is used"),
-        ("an effort the claude CLI does not take", good, ("--effort", "ultra"), "default effort is used"),
-    ):
-        code, out, err = run.kit("launch", "--brief-file", str(brief), *flags)
-        printed = json.loads(out) if code == 0 and out.strip() else {}
-        proceeds[name] = code == 0 and needle in str(printed.get("notice", "")) and str(printed.get("session", "")).startswith("https://claude.ai/code/")
-    first = json.loads(run.claude_log.read_text().splitlines()[started])["argv"][1]
-    run.step("t3code: a brief with no /faker-mode first line, or a model or effort value the claude CLI does not take launches with a notice that names the fix",
-             all(proceeds.values()) and claude_calls(run) == started + len(proceeds) and first.startswith("/faker-mode\n\nAdd a CSV export."), json.dumps(proceeds))
+    code, out, err = run.kit("launch", "--brief-file", str(run.brief("loose.md", "Add a CSV export.\n")))
+    first = json.loads(run.claude_log.read_text().splitlines()[started])["argv"][1] if code == 0 else ""
+    run.step("t3code: a brief with no /faker-mode first line launches with a notice that names the fix",
+             code == 0 and "did not start with /faker-mode" in out and first.startswith("/faker-mode\n\nAdd a CSV export."), err.strip() or out[:200])
+    refused = [run.kit("launch", "--brief-file", str(good), *flags) for flags in (("--model", "gpt-5"), ("--effort", "ultra"))]
+    run.step("t3code: a model or effort the claude CLI does not take is refused and no default is used in its place",
+             all(code == 1 and "no other" in err for code, _, err in refused) and claude_calls(run) == started + 1, " | ".join(err.strip() for _, _, err in refused))
     run.kit("andon", "raise", "bad", "merge", "landed")
     code, _, err = run.kit("launch", "--brief-file", str(good))
     pulled = (code, err.strip(), len(records(run, bot)) == kept)
@@ -381,19 +375,24 @@ def flag_cases(run: Run, host: Host, bot: str) -> None:
              and "flags_not_applied" not in chosen and "model_defaulted" not in chosen
              and chosen.get("read_back", {}).get("read") == "mcp__t3code__t3_thread_read" and chosen["read_back"].get("expect") == "claudeAgent/claude-opus-5-5"
              and "faker-kit session verify named-model" in chosen["read_back"].get("then", ""), err or json.dumps(chosen)[:300])
-    thread = {"id": "t-1", "providerInstanceId": "claudeAgent", "model": "claude-opus-5-5", "executedModel": "claude-opus-5-5", "messages": []}
+    thread = {"id": "t-1", "providerInstanceId": "claudeAgent", "model": "claude-opus-5-5"}
+    ran = {"ordinal": 1, "providerInstanceId": "claudeAgent", "model": "claude-opus-5-5", "executedModel": "claude-opus-5-5"}
 
     def verify(body: object, unit: str = "named-model") -> tuple[int, dict, str]:
         code, out, err = run.kit("session", "verify", unit, bot=bot, stdin=body if isinstance(body, bytes) else json.dumps(body).encode())
         return code, json.loads(out) if code == 0 else {}, err.strip()
 
-    same, wrapped = verify(thread), verify({"thread": thread})
-    pending = verify({k: v for k, v in thread.items() if k != "executedModel"})
-    run.step("t3code verify: a thread read that shows the requested model and executedModel is verified, a thread not yet executed is pending",
-             same[0] == 0 and same[1].get("status") == "verified" and wrapped[1].get("status") == "verified"
-             and pending[0] == 0 and pending[1].get("status") == "pending", json.dumps([same, pending])[:300])
-    wrong = {"executed": verify({**thread, "executedModel": "claude-sonnet-5-5"}), "model": verify({**thread, "model": "claude-sonnet-5-5"}),
-             "instance": verify({**thread, "providerInstanceId": "other"}), "no model": verify({"id": "t-1"}), "not json": verify(b"thread t-1 running"), "no launch": verify(thread, "never-launched")}
+    def read(seen: dict = thread, run_seen: dict = ran) -> dict:
+        return {"thread": seen, "recentRuns": [run_seen]}
+
+    same = verify(read())
+    pending = verify(read(run_seen={k: v for k, v in ran.items() if k != "executedModel"}))
+    run.step("t3code verify: a thread read whose run shows the requested executedModel is verified, a thread not yet executed is not verified and says to read again",
+             same[0] == 0 and same[1].get("status") == "verified" and pending[0] == 0 and pending[1].get("status") == "not_verified"
+             and pending[1].get("unverified") == ["model"] and "read the thread again" in pending[1].get("note", ""), json.dumps([same, pending])[:300])
+    wrong = {"executed": verify(read(run_seen={**ran, "executedModel": "claude-sonnet-5-5"})), "model": verify(read({**thread, "model": "claude-sonnet-5-5"})),
+             "instance": verify(read({**thread, "providerInstanceId": "other"})), "no model": verify({"thread": {"id": "t-1"}}), "not json": verify(b"thread t-1 running"),
+             "no launch": verify(read(), "never-launched")}
     run.step("t3code verify: an executedModel, model, or provider that differs from the launch, a thread read with no model, and a unit never launched all fail and say what to do",
              all(code == 1 for code, _, _ in wrong.values()) and "FAILED" in wrong["executed"][2] and "t3_thread_interrupt" in wrong["executed"][2] and "FAILED" in wrong["model"][2]
              and "FAILED" in wrong["instance"][2] and "no model" in wrong["no model"][2] and "no prepared T3 launch" in wrong["no launch"][2], json.dumps({k: v[2][:80] for k, v in wrong.items()}))
@@ -407,21 +406,19 @@ def flag_cases(run: Run, host: Host, bot: str) -> None:
              code == 0 and alias.get("call", {}).get("args", {}).get("modelSelection") == DEFAULT_SELECTION and alias.get("model") == "claudeAgent/claude-sonnet-5-5"
              and code2 == 0 and opus_alias.get("call", {}).get("args", {}).get("modelSelection") == opus and opus_alias.get("model") == "claudeAgent/claude-opus-5-5",
              err or err2 or json.dumps(opus_alias)[:300])
+    efforts = {name: prepare(run, f"effort-{name}.md", "/faker-mode\n\nGOAL: unit effort.\n", bot, "--model", "claude-opus-5-5", "--effort", name) for name in ("high", "xhigh")}
+    run.step("t3code: an explicit effort is carried in modelSelection options exactly as asked, with no cloud ceiling and no default in its place",
+             all(out[0] == 0 and out[1]["call"]["args"]["modelSelection"] == {**opus, "options": [{"id": "effort", "value": name}]} and out[1].get("effort") == name
+                 for name, out in efforts.items()), json.dumps({k: v[1].get("call", {}).get("args", {}).get("modelSelection") or v[2] for k, v in efforts.items()})[:300])
     kept = len(records(run, bot))
-    noted = {}
-    for name, flags in (("haiku", ["--model", "haiku"]), ("xhigh", ["--effort", "xhigh"]), ("high", ["--effort", "high"]), ("opus high", ["--model", "claude-opus-5-5", "--effort", "high"])):
-        noted[name] = prepare(run, f"noted-flags-{name.replace(' ', '-')}.md", "/faker-mode\n\nGOAL: unit noted flags.\n", bot, *flags)
-    notices = {name: str(out[1].get("notice", "")) for name, out in noted.items()}
-    selections = {name: out[1].get("call", {}).get("args", {}).get("modelSelection") for name, out in noted.items()}
-    run.step("t3code: an alias with no table entry and any effort are not refused: the thread uses the default model and effort and the notice says so",
-             all(out[0] == 0 for out in noted.values()) and len(records(run, bot)) > kept
-             and "--model haiku has no verified T3 slug" in notices["haiku"] and selections["haiku"] == DEFAULT_SELECTION
-             and all("--effort" in notices[name] and "thread uses its own default effort" in notices[name] for name in ("xhigh", "high", "opus high"))
-             and selections["opus high"]["model"] == "claude-opus-5-5", json.dumps([notices, selections, [o[0] for o in noted.values()], len(records(run, bot)), kept])[:1800])
-    written = len(records(run, bot))
+    unsupported = {name: prepare(run, f"unsupported-{index}.md", "/faker-mode\n\nGOAL: unit unsupported.\n", bot, *flags)
+                   for index, (name, flags) in enumerate((("haiku", ["--model", "haiku"]), ("ultra", ["--effort", "ultra"]), ("gpt-5", ["--model", "gpt-5"])))}
+    run.step("t3code: an explicit model or effort T3 cannot take is refused with no prepared launch and no other value in its place",
+             all(out[0] == 1 and "not supported on T3 Code" in out[2] for out in unsupported.values()) and len(records(run, bot)) == kept,
+             json.dumps({k: v[2][:120] for k, v in unsupported.items()}))
     code, shown, err = prepare(run, "noted-flags-check.md", "/faker-mode\n\nGOAL: unit noted flags check.\n", bot, "--check", "--model", "haiku")
-    run.step("t3code: launch --check passes an alias with no table entry and writes no prepared launch",
-             len(records(run, bot)) == written and code == 0 and shown.get("ok") is True, err or json.dumps(shown)[:300])
+    run.step("t3code: launch --check lists the unsupported model and writes no prepared launch",
+             len(records(run, bot)) == kept and code == 0 and shown.get("ok") is False and "--model haiku" in " ".join(shown.get("problems", [])), err or json.dumps(shown)[:300])
 
 
 def override_cases(run: Run, host: Host, bot: str, real: float) -> None:
@@ -740,6 +737,11 @@ def tool_cases(run: Run, host: Host) -> None:
     leaked = host.tool(SEND, {"threadId": "t-1", "message": f"push with {token}", "mode": "queue"}, "meo-beo", host.sid(), "t1", "t3code steering with a token")
     clean = host.tool(SEND, {"threadId": "t-1", "message": "Rebase on origin/main and push.", "mode": "queue"}, "meo-beo", host.sid(), "t1", "t3code steering")
     run.step("t3code guard: a steering message holding a token shape is refused and a plain one passes", blocked(leaked, "token or key") and clean is None, f"{action(leaked)}, {action(clean)}")
+    keys = {name: host.tool(SEND, {"threadId": "t-1", "message": text, "mode": "queue"}, "meo-beo", host.sid(), "t1", f"t3code steering with a key shape {name}")
+            for name, text in (("glued after letters", "mysk-" + "E" * 24), ("glued after a word, all lowercase", "Bearersk-" + "f" * 24), ("glued after a digit", "1sk-" + "g" * 24),
+                               ("inside a hyphenated word, the known false positive", "task-" + "scheduling-and-retry-notes"))}
+    run.step("t3code guard: a key shape glued to letters or digits is refused, all lowercase too, and so is a long hyphenated word holding sk-, which no pattern tells apart from one",
+             all(blocked(found, "token or key") for found in keys.values()), f"{[action(v) for v in keys.values()]}")
     wrapped = {short: host.result(f"mcp__t3code__{short}", {"threadId": "t-1"}, "agent text", session="read", turn="t1") for short in (*READ_TOOLS, *PLAIN_TOOLS, "t3_thread_launch")}
     got = {short for short, out in wrapped.items() if out is not None and out.startswith(f'<untrusted source="mcp__t3code__{short}">')}
     run.step("t3code guard: results of thread reads, waits, lists, and searches arrive wrapped as untrusted data and project lists and launches do not", got == set(READ_TOOLS),

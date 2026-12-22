@@ -277,6 +277,12 @@ def link_steps(run: Run, project: Callable[..., tuple[int, str, str]], brief: Ca
              command is not None and call["reports"] == "on" and f'curl -K "$HOME/.config/faker-kit/session-{BOT}.curl"' in command[1] and "<key>" in shown_prompt[1]
              and BASE not in message and clean("".join((*shown_prompt, *launched, *reprinted)[1::3])) and json.loads(reprinted[1])["call"] == call["call"], launched[2] + message[-400:])
 
+    assert project("loop", "unit", "linked-review", "--title", "Visitors see a reviewed change", "--review")[0] == 0
+    reviewed = project("launch", "--brief-file", str(run.brief("linked-review.md", "Review it.\nDELIVERABLE: review\n", decided=False, routed=False)))
+    asked = json.loads(reviewed[1]) if reviewed[0] == 0 else {}
+    run.step("webhook link: a read-only review on a linked Mac carries no status command and names no report channel, since its plan-mode thread runs no command",
+             "reports" not in asked and "Status rule" not in asked.get("call", {}).get("args", {}).get("message", "Status rule"), reviewed[2] or reviewed[1][-400:])
+
     server = http.server.HTTPServer(("127.0.0.1", 0), Receiver)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     linked.write_text(linked.read_text().replace(address(BOT, f"{BOT}-session"), f"http://127.0.0.1:{server.server_port}/"))
