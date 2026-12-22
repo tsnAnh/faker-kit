@@ -121,15 +121,24 @@ def pick_factory(dispatch: Dispatch, registry: Mapping[str, Factory]) -> Factory
     return found
 
 
-def claude_cli_state() -> str:
+def claude_status() -> dict[str, object] | None:
     claude = resolve_claude().path
     if not claude:
-        return CLAUDE_MISSING
+        return None
     try:
-        status = subprocess.run([claude, "auth", "status"], capture_output=True, text=True, timeout=CLAUDE_PROBE_SECONDS, cwd=Path.home()).stdout
-        return CLAUDE_READY if json.loads(status).get("loggedIn") is True else CLAUDE_SIGNED_OUT
-    except (OSError, subprocess.TimeoutExpired, ValueError, AttributeError):
+        status = json.loads(subprocess.run([claude, "auth", "status"], capture_output=True, text=True, timeout=CLAUDE_PROBE_SECONDS, cwd=Path.home()).stdout)
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return None
+    return status if isinstance(status, dict) else None
+
+
+def claude_cli_state() -> str:
+    if not resolve_claude().path:
+        return CLAUDE_MISSING
+    status = claude_status()
+    if status is None:
         return CLAUDE_SILENT
+    return CLAUDE_READY if status.get("loggedIn") is True else CLAUDE_SIGNED_OUT
 
 
 def check_claude_backend(claude_state: ClaudeState) -> BackendCheck:

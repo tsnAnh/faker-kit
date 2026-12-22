@@ -172,6 +172,7 @@ from faker_kit_launch import (
     Factory,
     check_claude_backend,
     claude_cli_state,
+    claude_status,
     pick_factory,
     preflight,
     read_dispatch,
@@ -320,6 +321,7 @@ from faker_kit_session_card import (
 from faker_kit_session_link import LINK_COMMAND, NOT_LINKED, is_linked, link_script
 from faker_kit_session_summary import BODY_SUMMARY, STEER_MESSAGE, closing_comments, read_summary
 from faker_kit_session_watch import Pass, session_id, watch_sessions
+from faker_kit_sign_ins import SignIn, needs_sign_in, sign_ins, t3_ends
 from faker_kit_story import TOLD_ORIGINS, WRITERS_KEY_PREFIX, check_origin
 from faker_kit_story_chief import MAX_TOLD_READ, owner_story, parse_told
 from faker_kit_story_reader import NOBODY, Followed, asks_by_unit, conflict_rows, followed_cards, followed_units, read_story, state_of
@@ -781,15 +783,18 @@ class Kit:
 
     def launch_preflight(self, caller: Bot | None, target: Bot, dispatch: Dispatch, brief_file: str, looks_only: bool) -> None:
         try:
-            preflight(dispatch, self.backend_checks(brief_file))
+            preflight(dispatch, self.backend_checks(brief_file, target.name))
         except Refused as err:
-            if not looks_only and dispatch.backend != T3CODE_BACKEND and caller is not None and caller.role == "project" and cutover(self.home):
+            if not looks_only and (dispatch.backend != T3CODE_BACKEND or needs_sign_in(str(err))) and caller is not None and caller.role == "project" and cutover(self.home):
                 with contextlib.suppress(KanbanError, Refused):
                     kanban = self.kanban(target)
                     card = kanban.find_card(unit_key(str(target.project), unit_id(Path(brief_file).name)))
                     if card is not None and card.status == "ready" and kanban.live_run(card.id) is None:
                         release_launch(kanban, card, str(err), self.now(), str(target.repo))
             raise
+
+    def sign_ins(self) -> list[SignIn]:
+        return sign_ins(self.root, claude_status())
 
     def launches_due(self) -> dict[str, list[str]]:
         chief = next((bot for bot in self.policy().bots.values() if bot.role == "chief"), None)
@@ -1206,10 +1211,10 @@ class Kit:
         section, note = held_t3code(found.t3code, repo, self.policy().t3code_projects)
         return replace(found, t3code=section, notices=(*found.notices, *([note] if note else [])))
 
-    def backend_checks(self, brief_file: str) -> dict[str, BackendCheck]:
+    def backend_checks(self, brief_file: str, bot: str) -> dict[str, BackendCheck]:
         return {
             "claude": check_claude_backend(self.claude_state),
-            "t3code": lambda dispatch: check_t3code_backend(dispatch, Path(brief_file).name),
+            "t3code": lambda dispatch: check_t3code_backend(dispatch, Path(brief_file).name, t3_ends(self.root, bot), self.now()),
         }
 
     def backends(self, owner: str, brief_file: str, instance: str | None = None, review: Review | None = None) -> dict[str, Factory]:

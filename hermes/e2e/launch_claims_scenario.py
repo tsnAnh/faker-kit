@@ -113,6 +113,20 @@ def launch_scenario(run: Run) -> None:
              "that is refused prints none",
              len(printed) >= 1 and len(calls_printed) == 1 and all(("already has a session" in r[2] or "a launch is in progress" in r[2]) and not r[1].strip() for r in refused)
              and len(runs("race-t3", True)) == 1 and len(runs("race-t3")) == 1 and len(records(run, BOT)) == 1 and claude_calls(run) == before, json.dumps([r[0] for r in t3_results]))
+    token = run.hermes / "mcp-tokens" / "t3code.json"
+    token.parent.mkdir(exist_ok=True)
+    token.write_text(json.dumps({"expires_at": run.clock - 60}))
+    assert project("loop", "unit", "t3-signed-out", "--title", "Visitors see the signed-out unit")[0] == 0
+    signed_out_brief = str(brief("t3-signed-out", extra="NEEDS-MAC-TEST: yes e2e fixture\n"))
+    ended = project("launch", "--brief-file", signed_out_brief)
+    waiting = (card("t3-signed-out")["status"], field("t3-signed-out", "Launch-failed"), records(run, BOT))
+    token.write_text(json.dumps({"expires_at": run.clock + 86400}))
+    renewed = project("launch", "--brief-file", signed_out_brief)
+    run.step("launch claims: while the bots' sign-in to T3 Code has ended, a T3 launch prints no call, its card stays ready and says why, and the same launch works once the owner signed in again",
+             ended[0] != 0 and "sign-in to T3 Code ended on" in ended[2] and '"call"' not in ended[1] and waiting[0] == "ready" and "Apps, T3 Code" in waiting[1] and len(waiting[2]) == 1
+             and renewed[0] == 0 and '"call"' in renewed[1] and field("t3-signed-out", "Launch-failed") == "", json.dumps([ended[2], waiting[1], renewed[2]])[:600])
+    token.unlink()
+    board.edit_card(key("t3-signed-out"), status="archived")
     remove_dispatch(run)
 
     flag = run.root / "claude-fails"

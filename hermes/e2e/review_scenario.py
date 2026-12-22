@@ -57,7 +57,7 @@ def review_scenario(run: Run) -> None:
     assert project("loop", "migrate", "--apply")[0] == 0
     for unit in ("writer", "coding-unit"):
         add(unit)
-    for unit in ("duet-review", "plain-review", "refused-review"):
+    for unit in ("duet-review", "plain-review", "refused-review", "signed-out-review"):
         add(unit, "--review")
     writer = launch("writer", f"/faker-mode\n\nGOAL: change {BRANCH}.\nCHANGES: repository: the duet change\nNEEDS-MAC-TEST: no python\nOn branch {BRANCH}.\n")
     assert writer[0] == 0, writer[2]
@@ -147,6 +147,20 @@ def review_scenario(run: Run) -> None:
     run.step("review refusals: an unsupported selection, a declared change, a bad branch, a missing card and a T3 instance on the cloud all refuse with no fallback, no prepared launch and no claim",
              all(r[0] == 1 for r in refusals.values()) and len(records(run, BOT)) == kept and claude_calls(run) == sessions and card("refused-review")["status"] == "ready",
              json.dumps({k: v[2].strip()[:90] for k, v in refusals.items()}))
+
+    token = run.hermes / "mcp-tokens" / "t3code.json"
+    token.parent.mkdir(exist_ok=True)
+    token.write_text(json.dumps({"expires_at": run.clock - 60}))
+    held = len(records(run, BOT))
+    ended = launch("signed-out-review", REVIEW, *EXACT)
+    waiting = (card("signed-out-review")["status"], field("signed-out-review", "Launch-failed"), len(records(run, BOT)))
+    token.write_text(json.dumps({"expires_at": run.clock + 86400}))
+    renewed = launch("signed-out-review", REVIEW, *EXACT)
+    token.unlink()
+    run.step("review sign-in: while the bots' sign-in to T3 Code has ended, a review launch prints no call and its card waits, and after the owner signs in the same launch prints the exact selection",
+             ended[0] == 1 and "sign-in to T3 Code ended on" in ended[2] and waiting[0] == "ready" and "Apps, T3 Code" in waiting[1] and waiting[2] == held
+             and renewed[0] == 0 and json_of(renewed)["call"]["args"]["modelSelection"] == SELECTION and claude_calls(run) == sessions,
+             json.dumps([ended[2], waiting, renewed[2]])[:600])
 
     def flags(unit: str) -> list[dict]:
         return [f for f in json.loads(project("loop", "check")[1] or "{}").get("findings", []) if f.get("unit") == unit and f["class"] in ("no_push", "silent_session", "never_started")]

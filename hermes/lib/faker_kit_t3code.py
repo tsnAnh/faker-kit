@@ -12,12 +12,13 @@ from faker_kit_gh import Refused
 from faker_kit_guard.t3code import LAUNCH_TOOL, LAUNCH_TTL_SECONDS, RECORD_KEEP_SECONDS, RECORD_VERSION, launches_dir, listing_digest, locked, message_digest, read_record, record_path, write_private
 from faker_kit_launch import DISPATCH_FILE, Dispatch, LaunchResult
 from faker_kit_review import REVIEW_MODES, Review
+from faker_kit_sign_ins import T3_SIGN_IN, day
 
 SECTION = ".agents/dispatch.json t3code"
 SETTINGS = ("project", "base_ref", "provider", "model")
 IGNORED_SETTINGS = ("max_in_flight",)
 PROJECT_ID = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._:-]{0,199}\Z")
-PROJECT_UUID = re.compile(r"\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
+PROJECT_UUID = re.compile(r"\A(?:mcp:)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
 PROJECT_PATH = re.compile(r"\A/[^\x00-\x1f\x7f]{1,4095}\Z")
 REF = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._/-]{0,199}\Z")
 SLUG = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}\Z")
@@ -120,7 +121,7 @@ def parse_settings(section: object, default_branch: str) -> T3Settings:
 def mapped_project(project: str) -> str:
     found = project.lower()
     if not PROJECT_UUID.match(found):
-        raise Refused("a T3 project id is the UUID that t3_project_list shows for the project; run it, take the id of the project for this repository, and map that")
+        raise Refused("a T3 project id is the UUID that t3_project_list shows for the project (keep an mcp: in front); run it, take the id of the project for this repository, and map that")
     return found
 
 
@@ -231,7 +232,9 @@ def held_t3code(section: object, repo: str, machine_projects: Mapping[str, str])
                   f"pipe that result to faker-kit t3 map {repo} <project-id> --list-stdin, then run this launch again")
 
 
-def check_t3code_backend(dispatch: Dispatch, brief_name: str) -> None:
+def check_t3code_backend(dispatch: Dispatch, brief_name: str, signed_in_until: float | None, now: float) -> None:
+    if signed_in_until is not None and signed_in_until <= now:
+        raise Refused(f"launch is blocked: the bots' sign-in to T3 Code ended on {day(signed_in_until)}; the owner signs in again {T3_SIGN_IN}, then launch again")
     try:
         parse_settings(dispatch.t3code, dispatch.default_branch)
         unit_id(brief_name)

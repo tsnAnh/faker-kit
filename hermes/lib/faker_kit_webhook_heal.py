@@ -18,6 +18,7 @@ from faker_kit_guard.policy import Bot, Policy, PolicyError
 from faker_kit_host import clean
 from faker_kit_machine import ROUTE_JOBS, Machine, MachineError, github_events, route_url, routes, secret_env
 from faker_kit_reports import SessionReports, crossings
+from faker_kit_sign_ins import T3_KEY, SignIn
 from faker_kit_subscriptions import SUBSCRIPTIONS_FILE, SubscriptionsError, sync_subscriptions
 from faker_kit_told import LOOP_JOB
 
@@ -65,6 +66,7 @@ class Ports(Protocol):
     def spawn(self, argv: list[str]) -> None: ...
     def quiet_news(self) -> tuple[str, list[str]] | None: ...
     def launches_due(self) -> dict[str, list[str]]: ...
+    def sign_ins(self) -> list[SignIn]: ...
     def write_private(self, path: Path, text: str) -> None: ...
 
 
@@ -312,6 +314,7 @@ class WebhookHeal:
                 report.partial = True
         self.session_step(report)
         self.news_step(report)
+        self.sign_in_step(found, judged)
         judged += [f"bot:{b.bot}:" for b in report.bots if b.finished]
         if not report.partial:
             found += self.outage(report)
@@ -514,6 +517,14 @@ class WebhookHeal:
             self.state.sessions.update(dict.fromkeys(fresh, self.now))
             report.repaired.append(f"{bot.name}: started the babysit job because a coding session went quiet, never reported or finished with its work still open, or a failed launch is due again")
         self.state.sessions = {key: at for key, at in self.state.sessions.items() if key in current}
+
+    def sign_in_step(self, found: list[Problem], judged: list[str]) -> None:
+        judged.append(T3_KEY)
+        for sign_in in self.kit.sign_ins():
+            judged.append(sign_in.key)
+            line = sign_in.line(self.now)
+            if line is not None:
+                found.append(Problem(sign_in.key, line))
 
     def news_step(self, report: Report) -> None:
         try:
