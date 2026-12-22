@@ -504,9 +504,9 @@ def override_cases(run: Run, host: Host, bot: str, real: float) -> None:
     run.step("t3code automap: t3 map writes guard.yaml (lowercased repository, idempotent) and the same launch prints the call with that projectId",
              code == 0 and json.loads(out).get("project") == MAP_UUID and again[0] == 0 and guard_file.read_text().count("acme/shop") == 1 and f'acme/shop: "{MAP_UUID}"' in guard_file.read_text()
              and code2 == 0 and mapped.get("backend") == "t3code" and call_args(mapped).get("projectId") == MAP_UUID, err or err2 or json.dumps(mapped)[:200])
-    other_id = "5b2c9e41-7d3a-4f68-8a10-c4e6d2b7f905"
+    other_id = "mcp:5b2c9e41-7d3a-4f68-8a10-c4e6d2b7f905"
     remap = t3map("acme/shop", other_id, project_list(listed(other_id, "acme/shop")))
-    run.step("t3code automap: a second t3 map for the same repository replaces the project id, in one entry",
+    run.step("t3code automap: a second t3 map for the same repository replaces the project id, in one entry, also with an id T3 made through its own tools",
              remap[0] == 0 and guard_file.read_text().count("acme/shop") == 1 and f'acme/shop: "{other_id}"' in guard_file.read_text() and MAP_UUID not in guard_file.read_text(), remap[2][:160])
 
     other_uuid = "c3f1a7d2-9b4e-4e60-b5a8-1d2e3f405a6b"

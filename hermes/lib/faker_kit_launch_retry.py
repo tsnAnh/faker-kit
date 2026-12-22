@@ -4,13 +4,13 @@ from dataclasses import dataclass
 
 from faker_kit_kanban import Card
 from faker_kit_liveness import stamp_of, stamp_time
+from faker_kit_sign_ins import needs_sign_in
 
 KIT_OWNED = True
 
 FAILED_FIELD, WAITS_FIELD = "Launch-failed", "Launch-waits"
 AGAIN_SECONDS = (15 * 60, 30 * 60, 3600, 2 * 3600, 4 * 3600)
 OWNER_HEARS_SECONDS = 30 * 60
-SIGN_IN = "claude auth login"
 
 
 @dataclass(frozen=True)
@@ -26,7 +26,7 @@ class FailedLaunch:
 
     @property
     def needs_sign_in(self) -> bool:
-        return SIGN_IN in self.reason
+        return needs_sign_in(self.reason)
 
     def owner_hears(self, now: float) -> bool:
         return self.needs_sign_in or now - self.since >= OWNER_HEARS_SECONDS

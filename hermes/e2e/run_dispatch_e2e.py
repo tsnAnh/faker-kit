@@ -545,7 +545,7 @@ elif args[:1] == ["-p"] and "--cloud" in args:
 elif args == ["--version"]:
     print("2.1.300 (Claude Code)")
 elif args == ["auth", "status"]:
-    print(json.dumps({"loggedIn": True}))
+    print(json.dumps({"loggedIn": True, "loginExpiresAt": os.environ.get("E2E_CLAUDE_LOGIN_ENDS")}))
 else:
     sys.exit(2)
 '''
