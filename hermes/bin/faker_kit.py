@@ -786,8 +786,11 @@ class Kit:
     def with_part_decisions(self, text: str, found: tuple[Kanban, Card] | None) -> str:
         part = found[1].header.fields.get("Part", "") if found is not None and found[1].header else ""
         parent = found[0].find_card(part_key(int(part)), archived=True) if found is not None and part.isdigit() else None
-        packet = packet_of(parent.header) if parent is not None and parent.header is not None else None
-        return f"{text}\nOWNER DECISIONS: {owner_decisions_line(packet)}" if packet is not None else text
+        held = parent.header if parent is not None else None
+        packet = packet_of(held) if held is not None else None
+        headers = (held, found[1].header if found is not None else None)
+        recorded = owner_decisions_line(packet) if packet is not None else next((h.fields["Decisions"] for h in headers if h is not None and h.fields.get("Decisions")), "")
+        return f"{text}\nOWNER DECISIONS: {recorded}" if recorded else text
 
     def unit_attachments(self, found: tuple[Kanban, Card] | None) -> tuple[Attachment, ...]:
         if found is None or found[1].header is None:

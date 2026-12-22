@@ -175,3 +175,11 @@ def review_scenario(run: Run) -> None:
     sent = json.loads(run.claude_log.read_text().splitlines()[-1])["argv"][1]
     run.step("card metadata: a coding brief with no OWNER DECISIONS line launches and carries the owner's decisions from its part's packet",
              coded[0] == 0 and f"OWNER DECISIONS: {CHANGE['decisions'][0]['id']}: {CHANGE['decisions'][0]['text']}" in sent, coded[2] or sent[:300])
+
+    typed = "the owner wants CSV only, never XLSX"
+    made = json_of(run.kit("handoff", "--project", PROJECT, "--part", "Import the catalog", "--title", "Import the catalog", "--decisions", typed, "--outcome", "merged-pr", bot=CHIEF))
+    add("from-text", "--part", str(int(made["id"])))
+    coded = launch("from-text", "/faker-mode\n\nGOAL: import.\nCHANGES: repository: import\nNEEDS-MAC-TEST: no python\n")
+    sent = json.loads(run.claude_log.read_text().splitlines()[-1])["argv"][1]
+    run.step("card metadata: decisions handed out as --decisions text, with no packet, also reach a coding brief that has no OWNER DECISIONS line",
+             coded[0] == 0 and f"OWNER DECISIONS: {typed}" in sent, coded[2] or sent[:300])
