@@ -8,12 +8,12 @@ import json
 import os
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Protocol
 
 from faker_kit_cron_list import StoreUnreadable, stored_last_run
-from faker_kit_gh import Gh, Refused
+from faker_kit_gh import Gh, Refused, stamp_of
 from faker_kit_reports import VERIFY_SUFFIX, SessionReports
 
 FOLDER = "canary"
@@ -249,16 +249,6 @@ class Canary:
         return {"configured": True, "bot": self.plan.bot, "project": self.plan.project, "repo": self.plan.repo, "at": self.plan.at, "stage": record.stage, "day": record.day,
                 "key": record.key or None, "unit": record.unit, "pr": record.pr, "entered": record.entered, "durations": durations(record.entered),
                 "deadline_seconds": DEADLINE_SECONDS, "history": record.history}
-
-
-def stamp_of(text: object) -> float | None:
-    if not isinstance(text, str):
-        return None
-    try:
-        moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    return moment.replace(tzinfo=moment.tzinfo or UTC).timestamp()
 
 
 def turn_failed(jobs_file: Path, since: float) -> bool:
