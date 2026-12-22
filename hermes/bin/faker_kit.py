@@ -60,7 +60,7 @@ from faker_kit_attempts import (
 )
 from faker_kit_backfill import backfill, backfill_refs
 from faker_kit_batch import HeldRunners, read_steps, run_steps
-from faker_kit_canary import Canary, GithubWorld, Plan, Said, quota_held, turn_failed
+from faker_kit_canary import Canary, GithubWorld, Plan, Said, answer_reached, quota_held, turn_failed
 from faker_kit_card_watch import (
     LAUNCH_RUN,
     STALE_LAUNCH_REASON,
@@ -3963,8 +3963,9 @@ class Kit:
             return None
         project = next(p for p in (machine.projects if machine else ()) if p.bot == setting.bot)
         profiles = [self.profiles.home(name) for name in dict.fromkeys((setting.bot, *([machine.chief] if machine and machine.chief else [])))]
+        chief_home = self.profiles.home(str(machine.chief if machine else ""))
         world = GithubWorld(Gh(self.home, "canary", project.repo, self.run), SessionReports(self.home, setting.bot, self.now), lambda: quota_held(profiles, self.now()),
-                            lambda since: turn_failed(self.profiles.home(str(machine.chief if machine else "")) / "cron" / "jobs.json", since))
+                            lambda since: turn_failed(chief_home / "cron" / "jobs.json", since), lambda since: answer_reached(chief_home / "state.db", setting.bot, since))
         return Canary(self.home, Plan(setting.bot, project.project, project.repo, setting.at), world, self.now)
 
     def canary_command(self, action: str, as_json: bool) -> object:

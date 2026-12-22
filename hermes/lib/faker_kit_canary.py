@@ -6,6 +6,7 @@ import hashlib
 import itertools
 import json
 import os
+import sqlite3
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -26,11 +27,16 @@ IDLE = "idle"
 ASKED, LAUNCHED, REPORTED, OPENED, MERGED = "asked", "launched", "reported", "opened", "merged"
 STAGES = (ASKED, LAUNCHED, REPORTED, OPENED, MERGED)
 MINUTE = 60
+ANSWERED = "answered"
+ANSWER_SECONDS = 30 * MINUTE
 DEADLINE_SECONDS = {ASKED: 30 * MINUTE, LAUNCHED: 30 * MINUTE, REPORTED: 60 * MINUTE, OPENED: 90 * MINUTE}
+ANSWER_SHAPE = "[message_agent outcome from %Outcome: @{bot} answered.%"
+CHAT_READ_SECONDS = 5
 TASK_PREFIX = "Canary task for project"
 FAULT_PREFIX = "Canary fault:"
 MISSING = {
     LAUNCHED: "the project bot started no coding session for the task",
+    ANSWERED: "the project bot's answer did not reach the chief of staff",
     REPORTED: "the coding session reported nothing to the kit",
     OPENED: "the coding session opened no pull request",
     MERGED: "the pull request was not verified and merged",
@@ -49,11 +55,11 @@ class Plan:
 class Seen:
     launched_at: float | None = None
     reported_at: float | None = None
+    answered_at: float | None = None
     unit: str | None = None
     pr: int | None = None
     pr_url: str | None = None
     opened_at: float | None = None
-    landed: bool = False
     landed_at: float | None = None
 
 
@@ -73,6 +79,7 @@ class Record:
     key: str = ""
     bot: str = ""
     entered: dict[str, float] = field(default_factory=dict)
+    answered: float | None = None
     told_at: float = 0.0
     unit: str | None = None
     pr: int | None = None
@@ -107,8 +114,9 @@ def line_for(day: str, key: str) -> str:
     return f"{day} {key}"
 
 
-def durations(entered: dict[str, float]) -> dict[str, int]:
-    return {stage: round(entered[stage] - entered[before]) for before, stage in itertools.pairwise(STAGES) if stage in entered and before in entered}
+def durations(entered: dict[str, float], answered: float | None = None) -> dict[str, int]:
+    steps = {stage: round(entered[stage] - entered[before]) for before, stage in itertools.pairwise(STAGES) if stage in entered and before in entered}
+    return {**steps, **({ANSWERED: round(answered - entered[ASKED])} if answered is not None and ASKED in entered else {})}
 
 
 def parse_record(data: object) -> Record:
@@ -121,16 +129,17 @@ def parse_record(data: object) -> Record:
     if (stage != IDLE and stage not in STAGES) or not isinstance(entered, dict) or not isinstance(history, list):
         raise Refused("the canary state is not in the expected shape; move canary/state.json aside and the next tick starts fresh")
     text = {name: str(data.get(name) or "") for name in ("day", "skip", "key", "bot")}
-    told_at = data.get("told_at")
+    told_at, answered = data.get("told_at"), data.get("answered")
     return Record(stage=stage, **text, told_at=float(told_at) if isinstance(told_at, (int, float)) else 0.0,
                   entered={str(k): float(v) for k, v in entered.items() if k in STAGES and isinstance(v, (int, float))},
+                  answered=float(answered) if isinstance(answered, (int, float)) else None,
                   unit=str(data["unit"]) if data.get("unit") else None, pr=pr if isinstance(pr, int) and not isinstance(pr, bool) else None,
                   pr_url=str(data["pr_url"]) if data.get("pr_url") else None, history=[row for row in history if isinstance(row, dict)])
 
 
 def record_fields(record: Record) -> dict[str, object]:
-    return {"version": VERSION, "stage": record.stage, "day": record.day, "skip": record.skip, "key": record.key, "bot": record.bot, "entered": record.entered, "told_at": record.told_at,
-            "unit": record.unit, "pr": record.pr, "pr_url": record.pr_url, "history": record.history}
+    return {"version": VERSION, "stage": record.stage, "day": record.day, "skip": record.skip, "key": record.key, "bot": record.bot, "entered": record.entered,
+            "answered": record.answered, "told_at": record.told_at, "unit": record.unit, "pr": record.pr, "pr_url": record.pr_url, "history": record.history}
 
 
 def clamp(stamp: float, low: float, high: float) -> float:
@@ -195,7 +204,7 @@ class Canary:
             record.skip = today
             return Said()
         record.stage, record.day, record.key = ASKED, today, key_for(today, self.plan.repo)
-        record.entered, record.told_at, record.unit, record.pr, record.pr_url = {ASKED: now}, now, None, None, None
+        record.entered, record.answered, record.told_at, record.unit, record.pr, record.pr_url = {ASKED: now}, None, now, None, None, None
         return Said("task", self.task(record), ASKED)
 
     def task(self, record: Record) -> str:
@@ -208,46 +217,51 @@ class Canary:
         seen = self.world.seen(line_for(record.day, record.key), asked)
         record.unit, record.pr, record.pr_url = seen.unit or record.unit, seen.pr or record.pr, seen.pr_url or record.pr_url
         self.progress(record, seen, now)
-        if seen.landed:
-            self.settle(record, now, seen.landed_at, None)
+        if record.stage == MERGED and record.answered is not None:
+            self.settle(record, now, None)
             return Said()
-        waited = now - record.entered[record.stage]
-        if record.stage in DEADLINE_SECONDS and waited > DEADLINE_SECONDS[record.stage]:
-            missing = next_stage(record.stage)
-            said = Said("fault", self.fault(record, missing, waited, seen), missing)
-            self.settle(record, now, None, missing)
+        late = self.late(record, now)
+        if late is not None:
+            missing, waited, limit = late
+            said = Said("fault", self.fault(record, missing, waited, limit, seen), missing)
+            self.settle(record, now, missing)
             return said
         if record.stage == ASKED and self.world.turn_failed(record.told_at or asked):
             record.told_at = now
             return Said("task", self.task(record), ASKED)
         return Said()
 
+    @staticmethod
+    def late(record: Record, now: float) -> tuple[str, float, int] | None:
+        waited = now - record.entered[record.stage]
+        if record.stage in DEADLINE_SECONDS and waited > DEADLINE_SECONDS[record.stage]:
+            return next_stage(record.stage), waited, DEADLINE_SECONDS[record.stage]
+        waited = now - record.entered.get(LAUNCHED, now)
+        return (ANSWERED, waited, ANSWER_SECONDS) if record.answered is None and waited > ANSWER_SECONDS else None
+
     def progress(self, record: Record, seen: Seen, now: float) -> None:
-        for stage, at in ((LAUNCHED, seen.launched_at), (REPORTED, seen.reported_at), (OPENED, seen.opened_at)):
+        record.answered = record.answered or seen.answered_at
+        for stage, at in ((LAUNCHED, seen.launched_at), (REPORTED, seen.reported_at), (OPENED, seen.opened_at), (MERGED, seen.landed_at)):
             if record.stage != STAGES[STAGES.index(stage) - 1] or at is None:
                 continue
             record.stage = stage
             record.entered[stage] = clamp(at, record.entered[STAGES[STAGES.index(stage) - 1]], now)
 
-    def settle(self, record: Record, now: float, landed_at: float | None, failed: str | None) -> None:
-        if failed is None:
-            later = clamp(landed_at if landed_at is not None else now, record.entered[record.stage], now)
-            for stage in reversed(STAGES):
-                later = record.entered[stage] = record.entered.get(stage, later)
-        row = {"day": record.day, "key": record.key, "ok": failed is None, "failed_stage": failed, "durations": durations(record.entered)}
+    def settle(self, record: Record, now: float, failed: str | None) -> None:
+        row = {"day": record.day, "key": record.key, "ok": failed is None, "failed_stage": failed, "durations": durations(record.entered, record.answered)}
         cutoff = day_of((datetime.fromtimestamp(now) - timedelta(days=KEEP_DAYS)).timestamp())
         record.history = [*[old for old in record.history if str(old.get("day", "")) > cutoff], row]
         record.stage, record.entered = IDLE, {}
 
-    def fault(self, record: Record, missing: str, waited: float, seen: Seen) -> str:
+    def fault(self, record: Record, missing: str, waited: float, limit: int, seen: Seen) -> str:
         link = seen.pr_url or record.pr_url or f"https://github.com/{self.plan.repo}"
         return (f"{FAULT_PREFIX} the daily check of the coding flow for project {self.plan.project} failed at the `{missing}` step: {MISSING[missing]} "
-                f"within {DEADLINE_SECONDS[record.stage] // MINUTE} minutes (waited {round(waited / MINUTE)} minutes). {link}")
+                f"within {limit // MINUTE} minutes (waited {round(waited / MINUTE)} minutes). {link}")
 
     def view(self) -> dict:
         record = self.read()
         return {"configured": True, "bot": self.plan.bot, "project": self.plan.project, "repo": self.plan.repo, "at": self.plan.at, "stage": record.stage, "day": record.day,
-                "key": record.key or None, "unit": record.unit, "pr": record.pr, "entered": record.entered, "durations": durations(record.entered),
+                "key": record.key or None, "unit": record.unit, "pr": record.pr, "entered": record.entered, "durations": durations(record.entered, record.answered),
                 "deadline_seconds": DEADLINE_SECONDS, "history": record.history}
 
 
@@ -274,9 +288,20 @@ def quota_held(profiles: list[Path], now: float) -> bool:
     return False
 
 
+def answer_reached(chat: Path, bot: str, since: float) -> float | None:
+    if not chat.is_file():
+        return None
+    try:
+        with contextlib.closing(sqlite3.connect(f"file:{chat}?mode=ro", uri=True, timeout=CHAT_READ_SECONDS)) as store:
+            found = store.execute("SELECT MIN(timestamp) FROM messages WHERE role = 'user' AND timestamp >= ? AND content LIKE ?", (since, ANSWER_SHAPE.format(bot=bot))).fetchone()
+    except sqlite3.Error as err:
+        raise Refused(f"the chief of staff's chat cannot be read ({err})") from None
+    return float(found[0]) if found[0] is not None else None
+
+
 class GithubWorld:
-    def __init__(self, gh: Gh, reports: SessionReports, quota_held: Callable[[], bool], turn_failed: Callable[[float], bool]) -> None:
-        self.gh, self.reports, self.held, self.failed = gh, reports, quota_held, turn_failed
+    def __init__(self, gh: Gh, reports: SessionReports, quota_held: Callable[[], bool], turn_failed: Callable[[float], bool], answered: Callable[[float], float | None]) -> None:
+        self.gh, self.reports, self.held, self.failed, self.answered = gh, reports, quota_held, turn_failed, answered
 
     def quota_held(self) -> bool:
         return self.held()
@@ -291,10 +316,9 @@ class GithubWorld:
         found = self.pulls_since(asked_at)
         pull = found[0] if found else None
         merged = stamp_of(pull.get("merged_at")) if pull else None
-        landed = self.landed(self.gh.default_branch(), line)
-        return Seen(report.launched if report else None, reported[2] if reported else None, report.unit if report else None,
+        return Seen(report.launched if report else None, reported[2] if reported else None, self.answered(asked_at), report.unit if report else None,
                     int(pull["number"]) if pull else None, str(pull.get("html_url") or "") or None if pull else None,
-                    stamp_of(pull.get("created_at")) if pull else None, landed, merged)
+                    stamp_of(pull.get("created_at")) if pull else None, merged if merged is not None and self.landed(self.gh.default_branch(), line) else None)
 
     def pulls_since(self, asked_at: float) -> list[dict]:
         rows = self.gh.pulls_newest_first(lambda rows: (stamp_of(rows[-1].get("created_at")) or 0.0) < asked_at)
