@@ -324,6 +324,7 @@ from faker_kit_touches import TOUCHES_FIELD, overlap_refusal, parse_touches
 from faker_kit_units import SESSION_URL
 from faker_kit_verify import Verifier, busy_session, comment_link, confirmed, read_verification, settled, steer_call, steer_message, verify_unit
 from faker_kit_webhook_heal import heal as heal_webhooks
+from faker_kit_webhook_rotate import rotate as rotate_webhook
 from faker_kit_writers import (
     FENCED_FIELD,
     SECOND_FIELD,
@@ -383,7 +384,7 @@ UPDATED_AT = re.compile(r"\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z")
 LOOP_ACTIONS = {"chief": ("show", "set", "digest", "migrate", "reconcile", "backfill", "close", "check", "align", "title", "ci", "asks", "story", "told"),
                 "project": ("show", "set", "migrate", "unit", "reconcile", "ready", "land", "backfill", "close", "check", "title", "thread")}
 ROLE_COMMANDS = {
-    "project": {"launch", "merge", "status", "andon", "incidents", "issues", "loop", "news", "session", "item", "pickup", "host", "packet", "gateway", "batch"},
+    "project": {"launch", "merge", "status", "andon", "incidents", "issues", "loop", "news", "session", "item", "pickup", "host", "packet", "gateway", "batch", "webhooks"},
     "bootstrap": {"add-project", "launch", "status", "andon", "refresh", "import", "gateway", "webhooks"},
     "chief": {"status", "handoff", "packet", "loop", "item", "add-project", "merge", "refresh", "pickup", "host", "gateway", "webhooks", "canary"},
 }
@@ -675,7 +676,7 @@ class Kit:
         origin = checks.run(partial(self.launch_origin, origin, unit_card_found)) if origin is not None else None
         files = self.unit_attachments(unit_card_found)
         refs = (thread_text(files) if dispatch is not None and dispatch.backend == T3CODE_BACKEND else cloud_text(str(session_unit), files)) if files and session_unit else ""
-        reporting = self.reporting(target)
+        reporting = None if route is not None and route.backend == T3CODE_BACKEND else self.reporting(target)
         if check or show_prompt or text is None or dispatch is None or route is None:
             report = checks.report()
             if route is not None:
@@ -853,12 +854,12 @@ class Kit:
             return None
         return backend
 
-    def launch_target(self, caller: Bot | None, project: str | None) -> Bot:
+    def launch_target(self, caller: Bot | None, project: str | None, form: str = "launch --project P --brief-file F") -> Bot:
         if caller is not None and caller.role == "project":
             return caller
         if project:
             return self.project_bot(self.policy(), project)
-        raise Refused("name the project: launch --project P --brief-file F")
+        raise Refused(f"name the project: {form}")
 
     @staticmethod
     def brief_problems(text: str) -> list[str]:
@@ -4587,8 +4588,9 @@ def parser() -> argparse.ArgumentParser:
     secret_flag(cmd)
     cmd = sub.add_parser("refresh")
     cmd = sub.add_parser("webhooks", description="Check every project bot's GitHub webhooks and repair what can be repaired: the hook on GitHub, the gateway's stored route, lost deliveries, "
-                         "a failed babysit run. Prints nothing unless the owner has something to do")
-    cmd.add_argument("action", choices=("heal",))
+                         "a failed babysit run. Prints nothing unless the owner has something to do. rotate: give one project a new webhook value, on the gateway and its GitHub hooks")
+    cmd.add_argument("action", choices=("heal", "rotate"))
+    cmd.add_argument("--project", help="rotate: the project to rotate; a project bot may name only its own")
     cmd.add_argument("--json", action="store_true")
     cmd = sub.add_parser("canary", description="The daily check that the whole coding flow works on a test repository: without an action it prints the check's state and each step's "
                          "recent durations; tick (the kit's job) advances it and prints the one line to say, if any")
@@ -4795,6 +4797,14 @@ def run_command(args: argparse.Namespace, kit: Kit, who: str, stdin: IO[bytes]) 
     if args.command == "projects":
         return kit.project_names()
     if args.command == "webhooks":
+        if args.action == "rotate":
+            if caller is not None and caller.role == "project" and args.project not in (None, caller.project):
+                raise Refused(f"{caller.name} may rotate only the webhook secret of its own project, {caller.project}")
+            return rotate_webhook(kit, kit.launch_target(caller, args.project, "webhooks rotate --project P"))
+        if caller is not None and caller.role == "project":
+            raise Refused(f"{caller.name} is a project bot; faker-kit webhooks heal is not one of its commands")
+        if args.project:
+            raise Refused("webhooks heal takes no --project")
         return kit.webhooks_command(args.json)
     if args.command == "canary":
         if args.action == "tick" and caller is not None and caller.role != "chief":
