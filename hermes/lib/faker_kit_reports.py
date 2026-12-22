@@ -76,6 +76,7 @@ class Reporting:
     token: str
     secret: str
     project: str
+    mac_bot: str | None = None
 
     def key(self, unit: str, nonce: str) -> str:
         return session_report_key(self.secret, self.project, unit, nonce)

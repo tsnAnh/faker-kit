@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from typing import TYPE_CHECKING
 
@@ -183,3 +184,8 @@ def review_scenario(run: Run) -> None:
     sent = json.loads(run.claude_log.read_text().splitlines()[-1])["argv"][1]
     run.step("card metadata: decisions handed out as --decisions text, with no packet, also reach a coding brief that has no OWNER DECISIONS line",
              coded[0] == 0 and f"OWNER DECISIONS: {typed}" in sent, coded[2] or sent[:300])
+
+    bare = launch("coding-unit", "/faker-mode\n\nGOAL: tidy.\nCHANGES: repository: tidy\nNEEDS-MAC-TEST: no python\n")
+    sent = json.loads(run.claude_log.read_text().splitlines()[-1])["argv"][1]
+    run.step("card metadata: a coding brief with no part and no OWNER DECISIONS line launches with no decisions line at all, and none is made up",
+             bare[0] == 0 and "GOAL: tidy." in sent and not re.search(r"^OWNER DECISIONS:", sent, re.M), bare[2] or sent[:300])

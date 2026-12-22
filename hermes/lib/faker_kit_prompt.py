@@ -51,8 +51,9 @@ SUMMARY_FOOTER = (
     "A check you could not run starts Blockers: `local checks not run: <check>, <why>`.\n"
 )
 SUMMARY_RULE = SUMMARY_FOOTER.strip().removeprefix("Closing summary rule: ")
-STATUS_COMMAND = ("curl -sS -m 20 --retry 3 '{url}' -H 'X-Gitlab-Token: {token}' -d 'unit={unit}&launch={nonce}&key={key}&state=STATE' "
-                  '--data-urlencode "note=ONE LINE"')
+STATUS_FIELDS = "-d 'unit={unit}&launch={nonce}&key={key}&state=STATE' --data-urlencode \"note=ONE LINE\""
+STATUS_COMMAND = "curl -sS -m 20 --retry 3 '{url}' -H 'X-Gitlab-Token: {token}' " + STATUS_FIELDS
+MAC_STATUS_COMMAND = 'curl -K "$HOME/.config/faker-kit/session-{bot}.curl" ' + STATUS_FIELDS
 STATUS_FOOTER = (
     "\nStatus rule: run this to say where you are, and never print or commit its token: `{command}`. STATE: `working` when you start and before a long build, "
     "`blocked` only for a missing credential or service (note: which), never a question: take the safest default, "
@@ -76,12 +77,14 @@ class Part:
     held_by_brief: bool = False
 
 
-def status_footer(url: str, unit: str, token: str, nonce: str, key: str, mockup: bool = False) -> str:
-    return STATUS_FOOTER.format(command=STATUS_COMMAND.format(url=url, unit=unit, token=token, nonce=nonce, key=key), done=DONE_MOCKUP if mockup else DONE_PULL)
+def status_footer(url: str, unit: str, token: str, nonce: str, key: str, mockup: bool = False, mac_bot: str | None = None) -> str:
+    command = (MAC_STATUS_COMMAND.format(bot=mac_bot, unit=unit, nonce=nonce, key=key) if mac_bot is not None
+               else STATUS_COMMAND.format(url=url, unit=unit, token=token, nonce=nonce, key=key))
+    return STATUS_FOOTER.format(command=command, done=DONE_MOCKUP if mockup else DONE_PULL)
 
 
-def placeholder_status(url: str, unit: str, mockup: bool = False) -> str:
-    return status_footer(url, unit, **STATUS_PLACEHOLDERS, mockup=mockup)
+def placeholder_status(url: str, unit: str, mockup: bool = False, mac_bot: str | None = None) -> str:
+    return status_footer(url, unit, **STATUS_PLACEHOLDERS, mockup=mockup, mac_bot=mac_bot)
 
 
 def parts_of(brief: str, repo: str, unit: str | None = None, previous: str | None = None, status: str = "", refs: str = "", mockup: bool = False) -> list[Part]:
