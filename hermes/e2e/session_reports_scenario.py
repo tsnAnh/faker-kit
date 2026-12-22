@@ -69,10 +69,10 @@ def reports_scenario(run: Run, machine_yaml: str) -> None:
             SessionReports(run.team, BOT, lambda: run.clock - ago).launch(unit, nonce_of(unit))
         return ident
 
-    def payload(unit: str, state: str, note: str = "", nonce: str | None = None, signed: str | None = None, summary: str = "") -> bytes:
+    def payload(unit: str, state: str, note: str = "", nonce: str | None = None, signed: str | None = None, summary: str = "", beat: str = "") -> bytes:
         launch = nonce or nonce_of(unit)
         return json.dumps({"unit": unit, "launch": launch, "key": signed or session_report_key(HOOK_KEY, PROJECT, unit, launch), "state": state, "note": note,
-                           **({"summary": summary} if summary else {})}).encode()
+                           **({"summary": summary} if summary else {}), **({"beat": beat} if beat else {})}).encode()
 
     def report(unit: str, state: str, note: str = "", **kw: str | None) -> tuple[int, str, str]:
         return project("session", "report", stdin=payload(unit, state, note, **kw))
@@ -226,10 +226,12 @@ def reports_scenario(run: Run, machine_yaml: str) -> None:
     note = record["note"]
     logs = "".join(path.read_text() for path in (run.gh_log, run.hermes / "hermes-calls.log") if path.exists())
     run.step("session reports: a multi-line, ANSI-coloured, secret-bearing, oversize note is stored as one plain line "
-             "of at most 300 characters with the tokens and keys removed, is never echoed back, and reaches no log",
+             "of at most 300 characters with the tokens and keys removed, and only that cleaned line is given back for the bot to read, in no log",
              noisy[0] == 0 and woke(noisy) is True and "\n" not in note and "\x1b" not in note and len(note) <= 300 and "ghp_" not in note and token not in note
              and HOOK_KEY not in note and other_key not in note
-             and "first line second" in note and "touch" in note and "touch" not in noisy[1] + noisy[2] and note[:20] not in logs and stat.S_IMODE(reports().path("rp-main").stat().st_mode) == 0o600,
+             and "first line second" in note and "touch" in note and json.loads(noisy[1]).get("unit") == "rp-main" and "first line second" in json.loads(noisy[1]).get("note", "")
+             and not any(bad in noisy[1] + noisy[2] for bad in ("ghp_", "\\u001b", "`", "<b>", token, HOOK_KEY, other_key, "y" * 300))
+             and note[:20] not in logs and stat.S_IMODE(reports().path("rp-main").stat().st_mode) == 0o600,
              note[:140])
     twice = report("rp-main", "blocked", ugly)
     after_idle = report("rp-main", "idle")
@@ -339,6 +341,66 @@ def reports_scenario(run: Run, machine_yaml: str) -> None:
              t3_early == [] and classes("rp-t3-idle") == ["no_push"] and "mcp__t3code__t3_thread_read" in t3_line and "session steer rp-t3-idle" not in t3_line and len(steers()) == count,
              t3_line[-600:])
 
+    def beat(unit: str, **kw: str | None) -> tuple[int, str, str]:
+        return report(unit, "working", beat="1", **kw)
+
+    def silence(unit: str) -> dict:
+        out = json.loads(project("loop", "check")[1] or "{}")
+        return next((f for f in out.get("findings", []) if f.get("unit") == unit and "no sign of life" in f["line"]), {})
+
+    def beats_steps() -> None:
+        fixture("rp-beat", HOUR)
+        first = beat("rp-beat")
+        started = stored("rp-beat")
+        assert woke(report("rp-beat", "blocked", "needs the shop key", summary="What I did so far")) is True
+        held = stored("rp-beat")
+        run.clock += 6 * MINUTE
+        kept = beat("rp-beat")
+        after = stored("rp-beat")
+        moved = {name for name in after if after[name] != held.get(name)}
+        stale = beat("rp-beat", nonce="f" * 16)
+        odd = [report("rp-beat", "working", beat="yes"), report("rp-beat", "blocked", beat="1")]
+        run.step("signs of life: a sign of life turns a launched session into a working one, wakes nothing, and on a blocked session changes only when it was last heard: the question, its note and "
+                 "the summary stay; one from another launch, one the kit does not know and one with another state are refused",
+                 woke(first) is False and started["state"] == "working" and started.get("beats") is True and woke(kept) is False and moved == {"alive"} and after.get("alive") == run.clock
+                 and after["explicit_state"] == "blocked" and after["explicit_note"] == "needs the shop key" and stale[0] != 0 and all(done[0] != 0 for done in odd) and stored("rp-beat") == after,
+                 json.dumps([sorted(moved), started.get("state"), stale[2][:80]]))
+
+        fixture("rp-quiet", HOUR)
+        fixture("rp-quiet-t3", HOUR, Backend="t3code", Thread="thread-90")
+        fixture("rp-no-beat", HOUR)
+        assert woke(report("rp-no-beat", "working")) is False
+        for unit in ("rp-quiet", "rp-quiet-t3"):
+            assert woke(beat(unit)) is False
+        run.clock += 29 * MINUTE
+        early = silence("rp-quiet")
+        run.clock += 2 * MINUTE
+        reconcile()
+        line = silence("rp-quiet")
+        run.step("signs of life: a session that sent signs of life and then none for 30 minutes is one line for its bot naming the unit, how long, the session and the steer command; a T3 unit gets "
+                 "its thread to read, and a session that never sent one, or a blocked one, keeps the old rules",
+                 early == {} and "unit rp-quiet: silent_session: no sign of life for 31 min" in line.get("line", "") and f"faker-kit session steer rp-quiet --session {GOOD}" in line["line"]
+                 and "mcp__t3code__t3_thread_read" in silence("rp-quiet-t3").get("line", "") and classes("rp-no-beat") == [] and classes("rp-beat") == [], json.dumps(line)[:400])
+        run.clock += 24 * HOUR
+        next_day = silence("rp-quiet")
+        run.clock += MINUTE
+        assert woke(beat("rp-quiet")) is False
+        back = silence("rp-quiet")
+        run.clock += 31 * MINUTE
+        again = silence("rp-quiet")
+        run.step("signs of life: the same silence keeps one wake key with no day in it, a session that comes back is no longer listed, and its next silence has a new key",
+                 bool(line) and next_day.get("wake_key") == line.get("wake_key") and next_day.get("daily") is False and back == {} and again.get("wake_key") not in (None, line.get("wake_key")),
+                 json.dumps(again)[:300])
+        steered_out = project("session", "steer", "rp-quiet", "--session", GOOD)
+        run.clock += 29 * MINUTE
+        waiting = silence("rp-quiet")
+        run.clock += 2 * MINUTE
+        gone = silence("rp-quiet")
+        run.step("signs of life: a silent session its bot steered gets 30 minutes to answer, then the line says to replace it",
+                 steered_out[0] == 0 and waiting == {} and gone.get("class") == "replace" and "replace with a fresh brief" in gone["line"], json.dumps(gone)[:400])
+        for unit in ("rp-beat", "rp-quiet", "rp-quiet-t3", "rp-no-beat"):
+            board.edit_card(key(unit), status="done")
+
     # finishing, pull requests and cards
     fixture("rp-done", 2 * HOUR)
     fixture("rp-failed", 2 * HOUR)
@@ -403,6 +465,8 @@ def reports_scenario(run: Run, machine_yaml: str) -> None:
     run.clock += 3 * HOUR
     reconcile()
     run.step("session reports: a working report older than 2 hours no longer holds back no_push", classes("rp-sign") == ["no_push"], json.dumps(classes("rp-sign")))
+
+    beats_steps()
 
     dispatch(run, T3_GOOD)
     assert project("loop", "unit", "t3-unit", "--title", "Visitors see t3-unit")[0] == 0

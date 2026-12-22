@@ -14,7 +14,7 @@ from faker_kit_liveness import compact_output, fix_text, flag_of, saw_text, stam
 from faker_kit_loop import CLOSED, Loop
 from faker_kit_passes import Budget, Checkpoint, Reach, out_of_time
 from faker_kit_pickup import needs_brief
-from faker_kit_reports import OPS_FIELD
+from faker_kit_reports import OPS_FIELD, Report
 from faker_kit_session_card import steered, steered_at
 from faker_kit_text import refresh
 
@@ -203,7 +203,7 @@ def cause_view(found: dict[str, list[str]]) -> dict[str, dict]:
 
 def check(kanban: Kanban, role: str, project: str | None, open_units: dict[tuple[str, str], dict], now: float, bot: str | None = None, evidence: bool = False,
           summary_time: Callable[[dict], float | None] | None = None, budget: Budget | None = None, checkpoint: Checkpoint | None = None,
-          free_slots: Callable[[list[Card], str], int | None] | None = None) -> dict:
+          free_slots: Callable[[list[Card], str], int | None] | None = None, report_of: Callable[[Card], Report | None] | None = None) -> dict:
     scope = None if role == "chief" else project
     cards = kanban.cards(False)
     by_id = {c.id: c for c in cards}
@@ -276,13 +276,14 @@ def check(kanban: Kanban, role: str, project: str | None, open_units: dict[tuple
             if not live and card.status in ("ready", "todo"):
                 free = free_slots(cards, fields.get("Project", "")) if free_slots is not None else None
                 tally("waiting_on_dependency" if card.status == "todo" or fields.get("Waits-on") else "waiting_on_cap" if free == 0 else "truly_idle", card)
-            flag = flag_of(fields, stamp_time(steered_at(card.header)), now, bool(live and live.get("pr"))) if live else None
+            flag = flag_of(fields, stamp_time(steered_at(card.header)), now, bool(live and live.get("pr")), report_of(card) if report_of is not None else None) if live else None
             if flag is not None:
                 session = session_label(card.header)
                 said = f"{saw_text(flag, str(session))}; finished: {fields['Finished']}; output: {compact_output(fields)}" if fields.get("Finished") else saw_text(flag, str(session))
                 report(flag.cls, card, subject, said, as_bot(card, fix_text(flag, card.slug, str(session), steered(card.header), bool(fields.get("PRs")) or bool(live and live.get("pr")),
                                                                                 fields.get("Backend") == "t3code", bool(fields.get(OPS_FIELD))), role),
-                       extra={"unit": card.slug, "session": str(session), "wake_key": f"{card.slug}|{session}|{flag.cls}", "daily": flag.cls != "finished_no_output"})
+                       extra={"unit": card.slug, "session": str(session), "wake_key": f"{card.slug}|{session}|{flag.cls}" + (f"|{int(flag.quiet_since)}" if flag.quiet_since is not None else ""),
+                              "daily": flag.cls != "finished_no_output" and flag.quiet_since is None})
             draft = live.get("pr") if live else None
             if summary_time is not None and draft is not None and draft.get("draft"):
                 ended = session_ended(kanban, card, draft, summary_time)

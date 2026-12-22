@@ -18,7 +18,7 @@ import stat
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
@@ -264,6 +264,7 @@ from faker_kit_pickup import BACKEND_FIELD, DEFAULT_T3CODE, T3CODE_BACKEND, Slot
 from faker_kit_profiles import Profiles
 from faker_kit_prompt import brief_notice, ci_wait_notice, describe, placeholder_status, prompt_of, status_footer
 from faker_kit_public_path import Redirected, diagnose
+from faker_kit_quiet import QuietWork, quiet_work
 from faker_kit_ready import BULK_DRAFT_HOLD, DRAFT_HOLD, WRONG_BASE, draft_gate, mark_ready, ready_pass, unit_hold, unowned
 from faker_kit_reconcile import CardPass, CardSettler, LoopSettler, Tracked, Unreadable, card_item, counts, ledger_items, mark_unit, reconcile, render, seen_pull, tsv_items
 from faker_kit_refresh import CURRENT_PREFIX, clean_source, exclusive, installed_commit, latest_main, recorded_source, refresh
@@ -280,6 +281,7 @@ from faker_kit_reports import (
     OPS_FIELD,
     STATE_FIELD,
     WORKING,
+    Report,
     Reporting,
     ReportRefused,
     SessionReports,
@@ -1205,7 +1207,32 @@ class Kit:
         repos = {name: str(bot.repo) for name, bot in self.policy().projects().items()}
         gh = {project: Gh(self.home, caller.name, repo, self.run) for project, repo in repos.items()}
         bots = [(bot.name, str(bot.project)) for bot in self.policy().projects().values() if bot.project not in self.hidden_projects()]
-        return owner_story(self.home, bots, told, self.now(), lambda project, job: gh[project].job_log(job, LOG_READ_BYTES, LOG_READ_SECONDS))
+        found = owner_story(self.home, bots, told, self.now(), lambda project, job: gh[project].job_log(job, LOG_READ_BYTES, LOG_READ_SECONDS))
+        quiet = self.quiet_work(caller)
+        return {**found, "story": [*found["story"], *quiet.untold(told)], "forget": [*found["forget"], *quiet.gone(told)]} if quiet is not None else found
+
+    def quiet_work(self, chief: Bot) -> QuietWork | None:
+        if not cutover(self.home):
+            return None
+        hidden = self.hidden_projects()
+        repos = {str(bot.project): str(bot.repo) for bot in self.policy().projects().values() if bot.project not in hidden}
+        try:
+            cards = self.visible_kanban(chief).cards(True)
+        except KanbanError:
+            return None
+        return quiet_work(cards, repos, self.card_report, lambda bot: self.cord(bot) is not None, self.now())
+
+    def quiet_news(self) -> tuple[str, list[str]] | None:
+        chief = next((bot for bot in self.policy().bots.values() if bot.role == "chief"), None)
+        work = self.quiet_work(chief) if chief is not None else None
+        if chief is None or work is None:
+            return None
+        told = told_store.read(self.home, chief.name, told_store.LOOP_JOB, told_store.STORY)
+        return chief.name, [key for row in work.untold(told) for key in row["keys"]]
+
+    def card_report(self, card: Card) -> Report | None:
+        nonce = card.header.fields.get(NONCE_FIELD, "") if card.header else ""
+        return SessionReports(self.home, card.assignee, self.now).current(card.slug, nonce) if nonce and card.assignee in self.policy().bots else None
 
     def loop_told(self, caller: Bot, keys: list[str]) -> dict:
         if not keys or len(keys) > told_store.MAX_TOLD_KEYS:
@@ -2337,7 +2364,7 @@ class Kit:
         pickup = read_pickup(self.home).enabled
         return check_cards(self.visible_kanban(caller, True), caller.role, caller.project, self.open_units(caller), self.now(), caller.name, evidence,
                            self.summary_time(caller), budget or Budget.start(self.monotonic), Checkpoint(self.home, caller.name, "check"),
-                           (lambda cards, project: self.slots_for(cards, project).free) if pickup else None)
+                           (lambda cards, project: self.slots_for(cards, project).free) if pickup else None, self.card_report)
 
     def summary_time(self, caller: Bot) -> Callable[[dict], float | None]:
         repos = self.role_repos(caller)
@@ -3160,6 +3187,9 @@ class Kit:
             except CloudError as err:
                 kanban.edit_body(fresh.id, fresh.header)
                 raise Refused(f"the session was not asked and the card is unchanged: {err}") from None
+        report = self.card_report(found)
+        if report is not None and report.quiet_since(self.now()) is not None:
+            SessionReports(self.home, caller.name, self.now).record(report.unit, report.nonce, WORKING, "", heard=False)
         return {"unit": unit, "steered": True, "session": session, "card": fresh.id}
 
     def idle_steer(self, caller: Bot, kanban: Kanban) -> Callable[[Card, str], bool]:
@@ -3181,10 +3211,12 @@ class Kit:
         if not hmac.compare_digest(reporting.key(fields.unit, fields.launch), fields.key):
             raise Refused("the report key does not match this unit's launch")
         try:
-            outcome = SessionReports(self.home, caller.name, self.now).record(fields.unit, fields.launch, fields.state, fields.note, fields.session, fields.summary)
+            reports = SessionReports(self.home, caller.name, self.now)
+            outcome = (reports.beat(fields.unit, fields.launch) if fields.beat
+                       else reports.record(fields.unit, fields.launch, fields.state, fields.note, fields.session, fields.summary))
         except ReportRefused as err:
             raise Refused(str(err)) from None
-        return {"state": outcome.state, "wake": outcome.wake, "duplicate": outcome.duplicate}
+        return {"state": outcome.state, "wake": outcome.wake, "duplicate": outcome.duplicate, **({"unit": fields.unit, "note": quoted(fields.note)} if outcome.wake else {})}
 
     def session_answer(self, caller: Bot, unit: str, text_file: str) -> dict:
         unit = str(self.ref_target(caller, unit))
@@ -3256,7 +3288,7 @@ class Kit:
                 raise Refused(f"the session did not get the follow-up, so the same command can run again: {err}") from None
             out["session"] = target
         if report is not None and report.nonce == fields.get(NONCE_FIELD):
-            reports.record(unit, report.nonce, WORKING, "")
+            reports.record(unit, report.nonce, WORKING, "", heard=False)
         return out
 
     def conflict_card(self, kanban: Kanban, card: Card | None, caller: Bot, pull: dict) -> bool:
@@ -4558,11 +4590,11 @@ class Kit:
             return "unverifiable"
         return "delivered" if verdict(answer, event).accepted else "not delivered"
 
-    def job_state(self, bot: str, seconds: int = 60) -> dict:
+    def job_state(self, bot: str, seconds: int = 60, names: Collection[str] | None = None) -> dict:
         code, text = self.tool(["hermes", "-p", bot, "cron", "list", "--all"], seconds)
         if code != 0:
             return {"readable": False}
-        wanted = {route["cron_job"] for route in routes(bot).values()}
+        wanted = names if names is not None else {route["cron_job"] for route in routes(bot).values()}
         return {"readable": True, "copies": {name: found for name, found in cron_copies(text).items() if name in wanted}}
 
     def route_drift(self, bot: str) -> list[str]:
