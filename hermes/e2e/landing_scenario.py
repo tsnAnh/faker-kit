@@ -6,6 +6,7 @@ import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
+from ci_classification_scenario import PAYMENTS
 from faker_kit_env import set_env
 from faker_kit_machine import secret_env, session_secret
 from faker_kit_reports import SessionReports
@@ -556,3 +557,12 @@ def landing_scenario(run: Run, machine_yaml: str, check_run: Callable[..., dict]
     run.step("landing: a simple green pull request waits while the session of another open unit on it still runs", 61 not in [row["pr"] for row in shared["would_merge"]]
              and any(row["pr"] == 61 and "just started" in row["reason"] for row in shared["holds"]), json.dumps(shared)[:600])
     run.step("landing: no pull request merged twice", len(merged()) == len(set(merged())), json.dumps(merged()))
+    pr(88, "billing-blocked")
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(run.clock))
+    billed = {**check_run("check", 28800, "failure"), "id": 88, "started_at": stamp, "completed_at": stamp, "output": {"annotations_count": 1}}
+    run.update_gh(lambda gh: (gh["check_runs"].__setitem__(head_of(88), [billed]), gh["annotations"].__setitem__("88", [{"message": PAYMENTS}])))
+    blocked = land()
+    direct = project("merge", "--pr", "88")
+    run.step("landing: neither the pass nor the bot's own merge lands a simple pull request whose checks never started for billing",
+             88 not in merged() and any(row["pr"] == 88 and "CI billing blocked" in row["reason"] for row in [*blocked["failed"], *blocked["waiting"], *blocked["holds"]])
+             and direct[0] != 0 and "CI billing blocked" in direct[2], json.dumps(blocked)[:600] + direct[2][:300])
