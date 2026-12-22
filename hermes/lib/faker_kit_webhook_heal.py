@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 from faker_kit_cron_list import last_run
 from faker_kit_env import parse_env_file
 from faker_kit_gh import Refused, Runner, scrub, stamp_of
+from faker_kit_github_events import EVERY_EVENT, PR_EVENTS
 from faker_kit_guard.policy import Bot, Policy, PolicyError
 from faker_kit_host import clean
 from faker_kit_machine import ROUTE_JOBS, Machine, MachineError, github_events, route_url, routes, secret_env
@@ -32,10 +33,10 @@ NEWS_AGAIN_SECONDS = 3600.0
 RENAME_EVERY_SECONDS = 6 * 3600.0
 MAX_TRIES = 3
 REFUSED_STATUSES = (401, 404)
-ISSUES_PER_RUN = 10
+RESENDS_PER_RUN = 30
 RETRY_CAP = 3
 PAGE = 100
-EACH_EVENT_KINDS = ("issues",)
+WAKING_TYPES = (*PR_EVENTS, "issues")
 GATEWAY_RESTART = "faker-kit gateway restart"
 STEP_ERRORS = (Refused, OSError, ValueError, KeyError, TypeError)
 SILENT_KINDS = ("local", "public")
@@ -85,6 +86,7 @@ class Seen:
 class Tries:
     count: int
     at: float
+    attempt: int = 0
 
 
 @dataclass
@@ -120,7 +122,7 @@ class State:
                 ran_at=float(data["ran_at"]),
                 renames_at=float(data["renames_at"]),
                 problems={str(k): Seen(float(v["since"]), int(v["runs"]), None if v["told"] is None else float(v["told"])) for k, v in data["problems"].items()},
-                redelivered={str(k): Tries(int(v["count"]), float(v["at"])) for k, v in data["redelivered"].items()},
+                redelivered={str(k): Tries(int(v["count"]), float(v["at"]), int(v.get("attempt", 0))) for k, v in data["redelivered"].items()},
                 retried={str(k): Retried(str(v["at"]), int(v["count"])) for k, v in data["retried"].items()},
                 public={str(k): PublicSeen(bool(v["ok"]), float(v["at"]), None if v["ok_at"] is None else float(v["ok_at"])) for k, v in data["public"].items()},
                 checked={str(k): float(v) for k, v in data.get("checked", {}).items()},
@@ -210,23 +212,20 @@ def events_of(attempts: list[Attempt]) -> list[Event]:
 
 
 def wanted_event(kind: str, event: Event) -> bool:
-    _, events, _, filters = ROUTE_JOBS[kind]
-    named = next((f["equals"] for f in filters if f.get("field") == "action" and "equals" in f), None)
-    return event.last.event != "ping" and event.last.event in events and (named is None or event.last.action == named)
+    made = ROUTE_JOBS[kind]
+    named = next((f["equals"] for f in made.filters if f.get("field") == "action" and "equals" in f), None)
+    listed = EVERY_EVENT in made.events or event.last.event in made.events
+    return event.last.event != "ping" and listed and (named is None or event.last.action == named)
 
 
-def lost_events(kind: str, events: list[Event], since: float) -> list[Event]:
-    recent = [e for e in events if e.first_at >= since and wanted_event(kind, e)]
-    failed = sorted((e for e in recent if e.failed), key=lambda e: e.first_at)
-    if kind in EACH_EVENT_KINDS or not failed:
-        return failed
-    newest = failed[-1]
-    return [] if any(e.first_at > newest.first_at and e.accepted for e in recent) else [newest]
+def lost_events(kind: str, events: list[Event], since: float, resent: dict[str, Tries]) -> list[Event]:
+    failed = [e for e in events if e.first_at >= since and wanted_event(kind, e) and e.failed and (e.guid not in resent or resent[e.guid].attempt != e.last.id)]
+    return sorted(failed, key=lambda e: (e.last.event not in WAKING_TYPES, e.first_at))
 
 
 def recovered_events(kind: str, events: list[Event], since: float) -> list[Event]:
     recent = sorted((e for e in events if e.first_at >= since and wanted_event(kind, e)), key=lambda e: e.first_at)
-    return recent if kind in EACH_EVENT_KINDS else recent[-1:]
+    return recent[-1:] if EVERY_EVENT in ROUTE_JOBS[kind].events else recent
 
 
 def hook_url(hook: dict) -> str:
@@ -448,14 +447,20 @@ class WebhookHeal:
             if name not in ids:
                 continue
             kind = name.removeprefix(f"{bot.name}-")
-            events = events_of(attempts_of(listing(self.kit.run(["api", f"repos/{mine.repo}/hooks/{ids[name]}/deliveries?per_page={PAGE}"]))))
-            wanted = lost_events(kind, events, floor)
+            events = events_of(self.attempts(f"repos/{mine.repo}/hooks/{ids[name]}/deliveries?per_page={PAGE}", floor))
+            wanted = lost_events(kind, events, floor, self.state.redelivered)
             if before is not None and not before.ok:
                 wanted += [e for e in recovered_events(kind, events, max(floor, before.ok_at or 0.0)) if e not in wanted]
             if self.signature_refused(kind, events, floor):
                 self.kit.github_hook(mine.repo, route_url(self.base, bot.name, name), github_events(route), secret, renew_secret=True)
                 mine.repaired.append(f"GitHub hook of {name} got this machine's secret again")
             self.redeliver(mine, bot, name, kind, ids[name], wanted)
+
+    def attempts(self, path: str, floor: float) -> list[Attempt]:
+        newest = attempts_of(listing(self.kit.run(["api", path])))
+        if len(newest) < PAGE or min(a.at for a in newest) <= floor:
+            return newest
+        return list({a.id: a for a in [*attempts_of(listing(self.kit.run(["api", f"{path}&status=failure"]))), *newest]}.values())
 
     def signature_refused(self, kind: str, events: list[Event], since: float) -> bool:
         newest = max((e for e in events if e.last.at >= since and wanted_event(kind, e)), key=lambda e: (e.last.at, e.last.id), default=None)
@@ -465,25 +470,21 @@ class WebhookHeal:
         return tries is None or tries.count < MAX_TRIES
 
     def redeliver(self, mine: BotReport, bot: Bot, name: str, kind: str, hook: int, wanted: list[Event]) -> None:
-        cap, sent = (ISSUES_PER_RUN if kind in EACH_EVENT_KINDS else 1), 0
-        for event in wanted:
-            tries = self.state.redelivered.get(event.guid, Tries(0, self.now))
-            if tries.count >= MAX_TRIES:
-                if event.failed:
-                    mine.problems.append(
-                        Problem(
-                            f"bot:{bot.name}:stuck:{event.guid}",
-                            f"GitHub could not deliver the {event.last.event} event {event.guid[:8]} of {bot.project} after {MAX_TRIES} tries, "
-                            f"so its bot may have missed it. The owner opens Settings > Webhooks > Recent deliveries of {mine.repo} and redelivers it.",
-                        )
-                    )
-                continue
-            if sent >= cap:
-                break
+        tries = {event.guid: self.state.redelivered.get(event.guid, Tries(0, self.now)) for event in wanted}
+        stuck = [e for e in wanted if tries[e.guid].count >= MAX_TRIES and e.failed and e.last.event in WAKING_TYPES]
+        if stuck:
+            more = f" and {len(stuck) - 1} more" if len(stuck) > 1 else ""
+            mine.problems.append(
+                Problem(
+                    f"bot:{bot.name}:stuck:{kind}:{stuck[0].guid}",
+                    f"GitHub could not deliver the {stuck[0].last.event} event {stuck[0].guid[:8]}{more} of {bot.project} after {MAX_TRIES} tries, "
+                    f"so its bot may have missed it. The owner opens Settings > Webhooks > Recent deliveries of {mine.repo} and redelivers it.",
+                )
+            )
+        for event in [e for e in wanted if tries[e.guid].count < MAX_TRIES][:RESENDS_PER_RUN]:
             self.kit.run(["api", "-X", "POST", f"repos/{mine.repo}/hooks/{hook}/deliveries/{event.last.id}/attempts"])
-            self.state.redelivered[event.guid] = Tries(tries.count + 1, self.now)
+            self.state.redelivered[event.guid] = Tries(tries[event.guid].count + 1, self.now, event.last.id)
             mine.repaired.append(f"asked GitHub to redeliver the {event.last.event} event {event.guid[:8]} of {name}")
-            sent += 1
 
     def session_step(self, report: Report) -> None:
         current: set[str] = set()

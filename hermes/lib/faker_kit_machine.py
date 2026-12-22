@@ -6,11 +6,13 @@ import json
 import os
 import re
 import stat
-from dataclasses import dataclass, field
+from collections.abc import Collection
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TypedDict
 
 import yaml
+from faker_kit_github_events import EVENT_TEXT, EVERY_EVENT, PR_EVENTS, WAKING_EVENTS, EventRule
 from faker_kit_guard.policy import PolicyError, parse_ssh_allow
 from faker_kit_incidents import SETTINGS as INCIDENT_SETTING_KEYS
 from faker_kit_merge import platform_rules
@@ -35,17 +37,27 @@ SUBSCRIPTION_PROVIDER = "claude-subscription-directsdk-experimental"
 WEBHOOK_HOST = "127.0.0.1"
 WEBHOOK_PORT = 8644
 WEBHOOK_RATE_LIMIT = 300
-PR_EVENTS = ("pull_request", "pull_request_review", "pull_request_review_comment", "pull_request_review_thread", "check_suite", "check_run",
-             "workflow_run", "status", "issue_comment", "push")
 PROBE_FIELD = "faker_kit_probe"
 IDENTITY_PREFIX = "faker-kit-route-"
-ROUTE_JOBS: dict[str, tuple[str, tuple[str, ...], str, tuple[dict[str, str | bool], ...]]] = {
-    "pr": ("faker-kit-babysit", PR_EVENTS,
-           "GitHub event {event_type} in {repository.full_name}. Babysit the open pull requests.", ({"field": PROBE_FIELD, "exists": False},)),
-    "issues": ("faker-kit-babysit", ("issues",),
-               "GitHub event issues ({action}) in {repository.full_name}: the faker:fix label was added to issue {issue.number}. "
-               "Follow the Bug reports section of references/bug-reports.md in the dispatch skill.",
-               ({"field": "action", "equals": "labeled"}, {"field": "label.name", "equals": "faker:fix"})),
+
+
+@dataclass(frozen=True)
+class EventRoute:
+    job: str
+    events: tuple[str, ...]
+    prompt: str
+    filters: tuple[EventRule, ...]
+    prompts: dict[str, str] = field(default_factory=dict)
+    wake: EventRule | None = None
+
+
+ROUTE_JOBS = {
+    "pr": EventRoute("faker-kit-babysit", (EVERY_EVENT, *PR_EVENTS), "GitHub event {event_type} in {repository.full_name}",
+                     ({"field": PROBE_FIELD, "exists": False},), EVENT_TEXT, WAKING_EVENTS),
+    "issues": EventRoute("faker-kit-babysit", ("issues",),
+                         "GitHub event issues ({action}) in {repository.full_name}: the faker:fix label was added to issue {issue.number}. "
+                         "Follow the Bug reports section of references/bug-reports.md in the dispatch skill.",
+                         ({"field": "action", "equals": "labeled"}, {"field": "label.name", "equals": "faker:fix"})),
 }
 
 
@@ -67,7 +79,9 @@ class Route(TypedDict):
     cron_job: str
     deliver: str
     prompt: str
-    filters: list[dict[str, str | bool]]
+    prompts: dict[str, str]
+    wake: EventRule | None
+    filters: list[EventRule]
     coalesce: dict[str, str | int]
 
 
@@ -353,15 +367,15 @@ def secret_env(bot: str) -> str:
     return "FAKER_KIT_WEBHOOK_SECRET_" + re.sub(r"[^A-Z0-9]", "_", bot.upper())
 
 
-def route_identity(bot: str, events: tuple[str, ...], job: str, prompt: str, filters: tuple[dict[str, str | bool], ...]) -> str:
-    digest = hashlib.sha256(json.dumps([bot, events, job, prompt, filters, COALESCE], sort_keys=True).encode()).hexdigest()
+def route_identity(bot: str, made: EventRoute) -> str:
+    digest = hashlib.sha256(json.dumps([bot, asdict(made), COALESCE], sort_keys=True).encode()).hexdigest()
     return IDENTITY_PREFIX + digest[:12]
 
 
 def routes(bot: str) -> dict[str, Route]:
-    return {f"{bot}-{kind}": Route(events=[*events, route_identity(bot, events, job, prompt, filters)], secret="${" + secret_env(bot) + "}", profile=bot, cron_job=job,
-                                   deliver="log", prompt=prompt, filters=[dict(f) for f in filters], coalesce=dict(COALESCE))
-            for kind, (job, events, prompt, filters) in ROUTE_JOBS.items()}
+    return {f"{bot}-{kind}": Route(events=[*made.events, route_identity(bot, made)], secret="${" + secret_env(bot) + "}", profile=bot, cron_job=made.job, deliver="log",
+                                   prompt=made.prompt, prompts=dict(made.prompts), wake=made.wake, filters=[*made.filters], coalesce=dict(COALESCE))
+            for kind, made in ROUTE_JOBS.items()}
 
 
 def session_route_name(bot: str) -> str:
@@ -381,7 +395,15 @@ def session_report_key(webhook_secret: str, project: str, unit: str, nonce: str)
 
 
 def github_events(route: Route) -> list[str]:
-    return [event for event in route["events"] if not event.startswith(IDENTITY_PREFIX)]
+    return [EVERY_EVENT] if EVERY_EVENT in route["events"] else probed_events(route)
+
+
+def probed_events(route: Route) -> list[str]:
+    return [event for event in route["events"] if event != EVERY_EVENT and not event.startswith(IDENTITY_PREFIX)]
+
+
+def subscribed(registered: Collection[str], event: str) -> bool:
+    return EVERY_EVENT in registered or event in registered
 
 
 def identity_event(route: Route) -> str:
