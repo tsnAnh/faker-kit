@@ -5,7 +5,7 @@ import fcntl
 import json
 from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
 from urllib.parse import urlsplit
@@ -189,9 +189,10 @@ def failed_status(code: int) -> bool:
 
 def stamp(text: object) -> float | None:
     try:
-        return datetime.fromisoformat(str(text)).timestamp()
+        moment = datetime.fromisoformat(str(text))
     except ValueError:
         return None
+    return moment.replace(tzinfo=moment.tzinfo or UTC).timestamp()
 
 
 def attempts_of(rows: list[dict]) -> list[Attempt]:
