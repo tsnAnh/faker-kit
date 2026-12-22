@@ -14,9 +14,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
+import gateway_rules
 import yaml
 from faker_kit_hooks import Answered
-from faker_kit_machine import PR_EVENTS, ROUTE_JOBS, github_events, identity_event, route_url, routes, secret_env, session_route_name, session_secret, stale_route
+from faker_kit_machine import PR_EVENTS, ROUTE_JOBS, github_events, identity_event, probed_events, route_url, routes, secret_env, session_route_name, session_secret, stale_route
 
 if TYPE_CHECKING:
     from run_dispatch_e2e import Run
@@ -28,7 +29,6 @@ SUBSCRIPTIONS = "webhook_subscriptions.json"
 RESTART = ["-p", "default", "gateway", "restart"]
 ROUTE_PATH = re.compile(r"^/p/(?P<profile>[^/]+)/webhooks/(?P<route>[^/]+)$")
 ENV_REF = re.compile(r"\$\{([A-Za-z0-9_]+)\}")
-MISSING = object()
 
 
 def held_copies(bot: str, change: Callable[[dict], None]) -> dict[str, dict]:
@@ -50,6 +50,7 @@ class PalReader:
         self.starts = 0
         self.seen: set[tuple[str, str, str]] = set()
         self.fired: list[tuple[str, str, str]] = []
+        self.quiet: list[tuple[str, str]] = []
         self.scripted: list[tuple[str, dict]] = []
         self.dropped: list[tuple[str, str, str, int]] = []
         self.window_open = False
@@ -127,16 +128,19 @@ class PalReader:
         if not hmac.compare_digest(expected, headers.get("X-Hub-Signature-256", "")):
             return 401
         event = headers.get("X-GitHub-Event")
-        if route.get("events") and event not in route["events"]:
+        if route.get("events") and not gateway_rules.accepts(route, event):
             return Answered(200, json.dumps({"status": "ignored", "event": event}))
         payload = json.loads(body or b"{}")
-        if not all(self.filter_holds(spec, payload) for spec in route.get("filters") or []):
+        if not gateway_rules.filters_pass(route, payload, event):
             return Answered(200, json.dumps({"status": "ignored", "reason": "filter", "route": match["route"]}))
         delivery = headers.get("X-GitHub-Delivery")
         if delivery and route.get("cron_job"):
             if (match["profile"], match["route"], delivery) in self.seen:
                 return Answered(200, json.dumps({"status": "duplicate", "delivery_id": delivery}))
             self.seen.add((match["profile"], match["route"], delivery))
+        if route.get("cron_job") and not gateway_rules.wakes(route, payload, event):
+            self.quiet.append((match["route"], event or ""))
+            return Answered(202, json.dumps({"status": "recorded", "route": match["route"], "event": event}))
         if route.get("cron_job"):
             wake = (match["profile"], route["cron_job"], event or "")
             entity = self.entity(route.get("coalesce"), payload)
@@ -175,14 +179,6 @@ class PalReader:
         except ValueError:
             return True, {**payload, "script_output": out}
         return (isinstance(changed, dict) and changed.get("[SILENT]") is not True, changed if isinstance(changed, dict) else payload)
-
-    @staticmethod
-    def filter_holds(spec: dict, payload: dict) -> bool:
-        found: object = payload
-        for part in spec["field"].split("."):
-            found = found.get(part, MISSING) if isinstance(found, dict) else MISSING
-        present = found is not MISSING
-        return present is bool(spec["exists"]) if "exists" in spec else present and found == spec.get("equals")
 
     @staticmethod
     def entity(coalesce: object, payload: dict) -> str | None:
@@ -263,11 +259,11 @@ def hot_load_scenario(run: Run, machine_yaml: str) -> None:
 
     probe_hits = [(p, r) for p, r in reader.hits if p.endswith("-pr")]
     run.step("the hot-loaded pr subscription carries every PR_EVENTS event and the per-event probe, sent to the gateway that read the file after it started, reports each one delivered",
-             stored["crm-bot-pr"]["events"] == routes("crm-bot")["crm-bot-pr"]["events"] and github_events(routes("crm-bot")["crm-bot-pr"]) == list(PR_EVENTS)
+             stored["crm-bot-pr"]["events"] == routes("crm-bot")["crm-bot-pr"]["events"] and github_events(routes("crm-bot")["crm-bot-pr"]) == ["*"]
              and added["events"] == dict.fromkeys([*PR_EVENTS, "issues"], "delivered")
              and len(probe_hits) >= len(PR_EVENTS) + 2 and all(r in (200, 202) for _, r in probe_hits), json.dumps(added["events"])[:300])
 
-    fields = {"events", "secret", "profile", "cron_job", "deliver", "prompt", "filters", "coalesce", "managed_by"}
+    fields = {"events", "secret", "profile", "cron_job", "deliver", "prompt", "prompts", "wake", "filters", "coalesce", "managed_by"}
     session_name = session_route_name("crm-bot")
     session = stored.get(session_name, {})
     github_routes = {name: entry for name, entry in stored.items() if name != session_name}
@@ -415,7 +411,7 @@ def layers_scenario(run: Run, machine_yaml: str, agent_turn: dict[str, str], boo
              code == EXIT_HOOKS and states(silent)["route"] == "failed" and unreachable.fired == [] and "connection refused" in err, json.dumps([code, err.strip()[:160]]))
 
     def stale_gateway() -> PalReader:
-        return PalReader(run.hermes, held=held_copies("crm-bot", lambda route: route.update(events=[event for event in route["events"] if event != "pull_request"])))
+        return PalReader(run.hermes, held=held_copies("crm-bot", lambda route: route.update(events=[event for event in route["events"] if event not in ("*", "pull_request")])))
 
     stale = stale_gateway()
     restarts = stale.restarts()
@@ -522,13 +518,20 @@ def layers_scenario(run: Run, machine_yaml: str, agent_turn: dict[str, str], boo
 
     fired = len(fresh.fired)
     fresh.window_open = True
-    burst = [delivery(fresh, "crm-bot", secret, event, {"repository": {"full_name": "acme/crm"}}, f"burst-{number}")
-             for number, event in enumerate(("check_run", "check_run", "workflow_run", "check_suite", "push"))]
+    red, done = {"conclusion": "failure"}, {"action": "completed"}
+    events = (("check_run", {**done, "check_run": red}), ("check_run", {**done, "check_run": red}), ("workflow_run", {**done, "workflow_run": red}),
+              ("check_suite", {**done, "check_suite": red}), ("push", {"ref": "refs/heads/main"}))
+    burst = [delivery(fresh, "crm-bot", secret, event, {"repository": {"full_name": "acme/crm"}, **body}, f"burst-{number}") for number, (event, body) in enumerate(events)]
     during = len(fresh.fired) - fired
     fresh.close_window()
     run.step("five GitHub events on one repository inside the route's quiet window wake the bot's job once, with the latest event, because the route groups by repository",
              burst == [202] * 5 and during == 0 and len(fresh.fired) == fired + 1 and fresh.fired[-1][0] == "crm-bot" and fresh.fired[-1][2] == "push",
              json.dumps([burst, during, len(fresh.fired) - fired]))
+    fired = len(fresh.fired)
+    green = delivery(fresh, "crm-bot", secret, "check_run", {"repository": {"full_name": "acme/crm"}, **done, "check_run": {"conclusion": "success"}}, "green-1")
+    starred = delivery(fresh, "crm-bot", secret, "star", {"repository": {"full_name": "acme/crm"}, "action": "created"}, "star-1")
+    run.step("one passed check and an event type the kit has no rule for are recorded by the gateway and start no job",
+             [json.loads(answer.body)["status"] for answer in (green, starred)] == ["recorded"] * 2 and len(fresh.fired) == fired, json.dumps([green, starred]))
 
     registered = json.loads(jobs_file.read_text())
     jobs_file.write_text(json.dumps([*registered, {**next(j for j in registered if j["name"] == "faker-kit-babysit"), "id": "copy-2"}], sort_keys=True))
@@ -584,7 +587,7 @@ def events_scenario(run: Run, machine_yaml: str) -> None:
     run.step("events: host status reports every event of every route per layer (github, gateway, public) and none is not delivered",
              set(row["event_layers"]) == {*PR_EVENTS, "issues"} and all(set(v) == {"github", "gateway", "public"} for v in row["event_layers"].values())
              and all(v["github"] == v["gateway"] == "delivered" for k, v in row["event_layers"].items() if k in PR_EVENTS), json.dumps(row["event_layers"])[:300])
-    stale = PalReader(run.hermes, held=held_copies("crm-bot", lambda route: route.update(events=[e for e in route["events"] if e != "check_run"])))
+    stale = PalReader(run.hermes, held=held_copies("crm-bot", lambda route: route.update(events=[e for e in route["events"] if e not in ("*", "check_run")])))
     status = host_status(run, stale)
     row = next(r for r in status["data"]["projects"] if r["project"] == "crm")
     restarts = stale.restarts()
@@ -642,7 +645,7 @@ def upgrade_scenario(run: Run, machine_yaml: str, agent_turn: dict[str, str], bo
         code, _, err = run.kit("add-project", repo, "--bot", bot, "--project", project, bot=None, post=PalReader(run.hermes))
         assert code == 0, err
     secrets = {bot: read_env(run.hermes)[secret_env(bot)] for bot, _, _ in bots}
-    predecessor = {bot: held_copies(bot, lambda route: route.update(events=github_events(route))) for bot, _, _ in bots}
+    predecessor = {bot: held_copies(bot, lambda route: route.update(events=probed_events(route))) for bot, _, _ in bots}
     config = yaml.safe_load(config_path.read_text())
     config["platforms"]["webhook"]["extra"]["routes"] = {**{name: route for bot in predecessor for name, route in predecessor[bot].items()}, **operator}
     config_path.write_text(yaml.safe_dump(config, sort_keys=True))
@@ -704,7 +707,7 @@ def upgrade_scenario(run: Run, machine_yaml: str, agent_turn: dict[str, str], bo
     def older(name: str, entry: dict) -> dict:
         if not name.endswith("-pr"):
             return entry
-        return {**entry, "events": [event for event in entry["events"] if event not in ("pull_request", identity_event(entry))], "filters": []}
+        return {**entry, "events": [event for event in entry["events"] if event not in ("*", "pull_request", identity_event(entry))], "filters": []}
 
     live = PalReader(run.hermes)
     stored = json.loads(store.read_text())

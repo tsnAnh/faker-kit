@@ -309,15 +309,38 @@ def deliveries_scenario(run: Run) -> None:
     aa, bb = PEOPLE["aa-bot"][1], PEOPLE["bb-bot"][1]
     assert bed.heal() == (0, "", "")
     pr = "pull_request"
-    bed.deliveries(aa, PR_HOOK, [bed.row(5, "g-new", pr, 502, 300, "synchronize"), bed.row(4, "g-mid", "push", 200, 900), bed.row(3, "g-old", "check_run", 429, 1500, "completed")])
+    bed.deliveries(
+        aa,
+        PR_HOOK,
+        [
+            bed.row(5, "g-new", pr, 502, 300, "synchronize"),
+            bed.row(4, "g-mid", "push", 200, 900),
+            bed.row(3, "g-old", "check_run", 429, 1500, "completed"),
+            bed.row(2, "g-star", "star", 502, 2000, "created"),
+            bed.row(1, "g-ping", "ping", 502, 2100),
+        ],
+    )
     report = bed.report()
+    resent = [r["guid"] for r in bed.repo_state(aa)["redeliveries"]]
     run.step(
-        "the newest failed delivery is redelivered once, and the older failed one before a success is not",
-        report["told"] == [] and bed.posts() == [f"repos/{aa}/hooks/{PR_HOOK}/deliveries/5/attempts"] and [r["guid"] for r in bed.repo_state(aa)["redeliveries"]] == ["g-new"],
-        json.dumps(bed.writes()),
+        "every failed delivery is redelivered once, an older one before a success too, the types that can wake the bot first and oldest first, and a ping never",
+        report["told"] == [] and resent == ["g-old", "g-new", "g-star"],
+        json.dumps(resent),
     )
     bed.report()
-    run.step("after the redelivery succeeded nothing is redelivered again", bed.posts() == [] and len(bed.repo_state(aa)["redeliveries"]) == 1, json.dumps(bed.writes()))
+    run.step("after the redeliveries succeeded nothing is redelivered again", bed.posts() == [] and len(bed.repo_state(aa)["redeliveries"]) == 3, json.dumps(bed.writes()))
+
+    busy = [bed.row(2000 - i, f"g-busy-{i}", "check_run", 200, 60 + i, "created") for i in range(100)]
+    bed.deliveries(aa, PR_HOOK, [*busy, bed.row(900, "g-hidden", pr, 502, 4000, "closed")])
+    bed.report()
+    hidden = [r["guid"] for r in bed.repo_state(aa)["redeliveries"]][3:]
+    bed.deliveries(aa, PR_HOOK, [*busy, bed.row(901, "g-hidden", pr, 200, 3000, "closed"), bed.row(900, "g-hidden", pr, 502, 4000, "closed")])
+    bed.report()
+    run.step(
+        "a failed delivery older than the newest hundred is found and redelivered, and not again once it was accepted out of sight",
+        hidden == ["g-hidden"] and bed.posts() == [],
+        json.dumps([hidden, bed.writes()]),
+    )
 
     for ident, status in ((6, 401), (7, 404)):
         bed.deliveries(aa, PR_HOOK, [bed.row(ident, f"g-refused-{status}", pr, status, 60, "synchronize")])
@@ -335,30 +358,23 @@ def deliveries_scenario(run: Run) -> None:
     bed.report()
     run.step("a refused ping does not rewrite the hook", bed.writes() == [], json.dumps(bed.writes()))
 
-    bed.deliveries(bb, PR_HOOK, [bed.row(10, "g-ping", "ping", 502, 100), bed.row(9, "g-ok", pr, 200, 300, "opened"), bed.row(8, "g-fail", pr, 504, 600, "synchronize")])
-    bed.report()
-    run.step(
-        "a failed delivery older than a later success is not redelivered, and a failed ping is never redelivered",
-        bed.posts() == [] and "redeliveries" not in bed.repo_state(bb),
-        json.dumps(bed.writes()),
-    )
-
     bed.gh(bb, lambda s: s.update(redelivery_status=502))
-    bed.deliveries(bb, PR_HOOK, [bed.row(20, "g-stuck", pr, 500, 60, "synchronize"), *bed.repo_state(bb)["deliveries"][str(PR_HOOK)]])
+    bed.deliveries(bb, PR_HOOK, [bed.row(20, "g-stuck", pr, 500, 60, "synchronize"), bed.row(19, "g-star", "star", 500, 70, "created")])
     found = []
     for _ in range(3):
         found.append(bed.report()["told"])
-    sent = [r["guid"] for r in bed.repo_state(bb).get("redeliveries", [])]
+    sent = [r["guid"] for r in bed.repo_state(bb)["redeliveries"] if r["guid"] != "g-star"]
     fourth = bed.report()
     fifth = bed.report()
-    sent_after = [r["guid"] for r in bed.repo_state(bb).get("redeliveries", [])]
+    sent_after = [r["guid"] for r in bed.repo_state(bb)["redeliveries"] if r["guid"] != "g-star"]
     run.step(
-        "an event that GitHub keeps failing is redelivered three times and no more, then told once as a problem with what the owner does",
+        "an event that GitHub keeps failing is redelivered three times and no more, then told once as a problem with what the owner does, unless its type wakes no bot",
         sent == ["g-stuck"] * 3
         and sent_after == sent
         and found == [[], [], []]
         and len(fourth["told"]) == 1
         and "g-stuck"[:8] in fourth["told"][0]
+        and "more of" not in fourth["told"][0]
         and "redelivers it" in fourth["told"][0]
         and fifth["told"] == [],
         json.dumps([sent, fourth["told"]]),
@@ -387,11 +403,11 @@ def deliveries_scenario(run: Run) -> None:
     bed.report()
     run.step("the issues events are not redelivered again once GitHub accepted them", bed.posts() == [], json.dumps(bed.writes()))
     bed.gh(bb, lambda s: s.pop("redelivery_status", None))
-    bed.deliveries(bb, ISSUES_HOOK, [bed.row(100 + i, f"many-{i:02d}", "issues", 503, 5000 - i * 10, "labeled") for i in range(12)])
+    bed.deliveries(bb, ISSUES_HOOK, [bed.row(100 + i, f"many-{i:02d}", "issues", 503, 5000 - i * 10, "labeled") for i in range(32)])
     bed.report()
     first = len(bed.posts())
     bed.report()
-    run.step("at most ten issues events are redelivered in one run, and the rest in the next", first == 10 and len(bed.posts()) == 2, json.dumps([first, len(bed.posts())]))
+    run.step("at most thirty events of a hook are redelivered in one run, and the rest in the next", first == 30 and len(bed.posts()) == 2, json.dumps([first, len(bed.posts())]))
 
     bed.net.local["*"] = DOWN
     bed.deliveries(aa, PR_HOOK, [bed.row(60, "g-down", pr, 502, 100, "synchronize")])
