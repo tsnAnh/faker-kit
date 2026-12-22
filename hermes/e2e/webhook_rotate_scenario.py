@@ -87,7 +87,10 @@ def rotation_steps(run: Run) -> None:
         (run.bin / "seen.json").unlink(missing_ok=True)
 
     def command(*argv: str, bot: str | None = aa, post: object = None) -> tuple[int, str, str]:
-        done = run.kit("webhooks", *argv, bot=bot, post=post or bed.net)
+        try:
+            done = run.kit("webhooks", *argv, bot=bot, post=post or bed.net)
+        except SystemExit as stop:
+            done = (int(stop.code or 0), "", f"the faker-kit command line rejected `webhooks {' '.join(argv)}` with exit {stop.code}")
         outputs.append(done[1] + done[2])
         return done
 
