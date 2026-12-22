@@ -9,6 +9,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ci_classification_scenario import PAYMENTS
+
 if TYPE_CHECKING:
     from run_dispatch_e2e import OwnerBed, Run
 
@@ -187,6 +189,105 @@ def merge_flexible_scenario(run: Run, bed_type: Callable[[Run], OwnerBed], check
         landed = landed_of(result)
         run.step("merge flexible 9: one owner-typed request lands a non-default base over checks queued for hours and lists them as bypassed",
                  bed.landed_now(result, 1) and any("CI queued over threshold" in line for line in landed.get("bypassed", [])), result[1].strip() or result[2].strip())
+
+        billing_blocked_cases(run, bed, check_run, asks)
+
+
+def billing_blocked_cases(run: Run, bed: OwnerBed, check_run: Callable[..., dict], asks: Callable[..., tuple[int, str, str]]) -> None:
+    head = bed.head
+    platform = "ios-test"
+    actions = {"id": 15368, "slug": "github-actions"}
+    guard = run.team / "guard.yaml"
+    guard.write_text(guard.read_text().replace("trusted_authors:", f'platform_checks:\n  acme/shop:\n    - {{paths: ["apps/ios/**"], context: "{platform}"}}\ntrusted_authors:', 1))
+
+    def billed(name: str, ident: int) -> dict:
+        now = datetime.fromtimestamp(run.clock, UTC)
+        began, ended = ((now - timedelta(seconds=ago)).strftime("%Y-%m-%dT%H:%M:%SZ") for ago in (3, 0))
+        return {**check_run(name, 20100, "failure"), "id": ident, "app": actions, "started_at": began, "completed_at": ended, "output": {"annotations_count": 1}}
+
+    def broke(name: str) -> dict:
+        return {**check_run(name, 20100, "failure"), "app": actions}
+
+    def put(*checks: dict, statuses: tuple[dict, ...] = (), ios: bool = False) -> None:
+        bed.gates()
+
+        def change(state: dict) -> None:
+            state["check_runs"][head] = list(checks)
+            state["statuses"][head] = list(statuses)
+            state["pull_files"]["1"] = [{"filename": "apps/ios/App.swift" if ios else "README.md"}]
+            state["annotations"].update({str(check["id"]): [{"message": PAYMENTS}] for check in checks if "id" in check})
+
+        run.update_gh(change)
+
+    def bypassed(result: tuple[int, str, str], *needles: str) -> bool:
+        if not bed.landed_now(result, 1):
+            return False
+        landed = json.loads(result[1])
+        return "override" not in landed and all(any(needle in line for line in landed.get("bypassed", [])) for needle in needles)
+
+    put(billed("check", 31), billed("lint", 32))
+    result = asks("merge #1", **OWNER_HOOK)
+    run.step("merge flexible 10: the owner's request with no override lands a head whose every failed check never started for billing, and lists each under bypassed",
+             bypassed(result, "CI billing blocked", "failed check check", "failed check lint"), result[1].strip() or result[2].strip())
+    put(billed("check", 31), billed(platform, 33), ios=True)
+    result = asks("merge #1", **OWNER_HOOK)
+    run.step("merge flexible 10b: a required platform check that never started for billing is bypassed by the owner's request and named under bypassed",
+             bypassed(result, f"failed check {platform}", f"the platform check {platform} never started on the head"), result[1].strip() or result[2].strip())
+
+    status = {"context": "ci/deploy", "state": "failure"}
+    running = check_run("slow", 20100, "", "in_progress")
+    cases: tuple[tuple[str, tuple[dict, ...], tuple[dict, ...], bool, str], ...] = (
+        ("a check that ran and failed", (broke("check"),), (), False, "1 failed"),
+        ("a billing-blocked check next to a failed one", (billed("check", 31), broke("lint")), (), False, "2 failed"),
+        ("a billing-blocked check next to a failed commit status", (billed("check", 31),), (status,), False, "2 failed"),
+        ("a required platform check that ran and failed", (billed("check", 31), broke(platform)), (), True, f"the platform check {platform} failed"),
+        ("a required platform check nothing reports", (billed("check", 31),), (), True, "no GitHub Actions job reports it"),
+        ("a billing-blocked check next to one still running", (billed("check", 31), running), (), False, "1 pending"),
+    )
+    wrong = []
+    for name, checks, statuses, ios, needle in cases:
+        put(*checks, statuses=statuses, ios=ios)
+        result = asks("merge #1", **OWNER_HOOK)
+        if not bed.refused(result, needle):
+            wrong.append(f"{name}: {result[0]} {(result[2] or result[1]).strip()[:160]}")
+    run.step("merge flexible 10c: the billing bypass lifts no failed check or status, no failed or missing platform check and no running check", not wrong,
+             "; ".join(wrong) or f"{len(cases)} heads refused")
+
+    wrong = []
+    put(billed("check", 31))
+    plain = run.merge(1)
+    if not bed.refused(plain, "CI billing blocked"):
+        wrong.append(f"a merge nobody asked for: {(plain[2] or plain[1]).strip()[:160]}")
+    result = asks(STAMP.format(name="chief", handle=CHIEF) + 'Owner said (verbatim): "merge #1"', **bot_hook(CHIEF))
+    if not bed.refused(result, "owner's own"):
+        wrong.append(f"a relayed turn: {(result[2] or result[1]).strip()[:160]}")
+    run.update_gh(lambda state: next(p for p in state["pulls"] if p["number"] == 1).update(mergeable=False))
+    result = asks("merge #1", **OWNER_HOOK)
+    if not bed.refused(result, "conflict"):
+        wrong.append(f"a conflict: {(result[2] or result[1]).strip()[:160]}")
+    put(billed("check", 31))
+    bed.reviews({"user": {"login": "claude[bot]", "type": "Bot"}, "state": "CHANGES_REQUESTED", "commit_id": head, "body": ""})
+    result = asks("merge #1", **OWNER_HOOK)
+    if not bed.refused(result, "requested changes"):
+        wrong.append(f"requested changes: {(result[2] or result[1]).strip()[:160]}")
+    bed.reviews()
+    assert run.kit("andon", "raise", "stop", "everything")[0] == 0
+    result = asks("merge #1", **OWNER_HOOK)
+    if not bed.refused(result, "andon"):
+        wrong.append(f"a pulled andon cord: {(result[2] or result[1]).strip()[:160]}")
+    assert run.kit("andon", "clear")[0] == 0
+    run.step("merge flexible 10d: a billing-blocked head stays unmerged without the owner's own turn, with a conflict, requested changes or a pulled andon cord", not wrong,
+             "; ".join(wrong) or "five refused")
+
+    put(billed("check", 31))
+    bed.turn("merge everything", **OWNER_HOOK)
+    run.clock = time.time()
+    result = run.kit("merge", "--open", "--owner-approved", says=None)
+    rows = json.loads(result[1].splitlines()[-1]).get("results", []) if result[1].strip() else []
+    run.step("merge flexible 10e: the owner's merge --open lands the billing-blocked head too and lists it under bypassed",
+             any(row.get("pr") == 1 and row.get("status") == "merged" and any("CI billing blocked" in line for line in row.get("bypassed", [])) for row in rows)
+             and len(run.merged()) == bed.landed + 1, result[1].strip()[-400:] or result[2].strip())
+    bed.landed = len(run.merged())
 
 
 def install_owner_scenario(run: Run, bed_type: Callable[[Run], OwnerBed], machine: str, kit_hermes: Path) -> None:
