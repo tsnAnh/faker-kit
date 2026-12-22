@@ -4,6 +4,8 @@ import path from "node:path";
 
 const STATE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const SEND_TIMEOUT_MS = 4000;
+const CLOSING_TRIES = 11;
+const TRY_AGAIN_MS = 10_000;
 const BEAT_EVERY_MS = 5 * 60 * 1000;
 const SUMMARY_CHARS = 12_000;
 const TRANSCRIPT_HEAD_BYTES = 1024 * 1024;
@@ -40,6 +42,7 @@ function sessionFile(dir, sessionId, kind) {
 
 const stateFile = (dir, sessionId) => sessionFile(dir, sessionId, "json");
 const beatFile = (dir, sessionId) => sessionFile(dir, sessionId, "beat");
+const unheardFile = (dir, sessionId) => sessionFile(dir, sessionId, "unheard");
 
 function createdStamp(file) {
   try {
@@ -100,20 +103,28 @@ export function pruneReporting(dir, now = Date.now()) {
     const file = path.join(dir, name);
     if (!fs.existsSync(file) || fs.statSync(file).mtimeMs >= now - STATE_TTL_MS) continue;
     fs.rmSync(file, { force: true });
-    if (name.endsWith(".json")) fs.rmSync(file.replace(/\.json$/, ".beat"), { force: true });
+    if (name.endsWith(".json")) for (const kind of [".beat", ".unheard"]) fs.rmSync(file.replace(/\.json$/, kind), { force: true });
   }
 }
 
-export async function sendReport(config, state, post = fetch, summary = "", beat = false) {
+const downForNow = (answer) => answer?.status === 408 || answer?.status === 429 || answer?.status >= 500;
+const pause = (ms) => new Promise((done) => setTimeout(done, ms));
+
+export async function sendReport(config, state, post = fetch, summary = "", beat = false, tries = 1, wait = pause) {
   const body = new URLSearchParams({ unit: config.unit, launch: config.launch, key: config.key, state, note: "", ...(summary && { summary }), ...(beat && { beat: "1" }) });
   const { url, token } = destination(config);
-  await post(url, {
-    method: "POST",
-    headers: { "X-Gitlab-Token": token, "Content-Type": "application/x-www-form-urlencoded" },
-    body,
-    redirect: "error",
-    signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
-  });
+  for (let left = tries - 1; ; left -= 1) {
+    const answer = await post(url, {
+      method: "POST",
+      headers: { "X-Gitlab-Token": token, "Content-Type": "application/x-www-form-urlencoded" },
+      body,
+      redirect: "error",
+      signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
+    }).catch(() => ({ status: 503 }));
+    if (!downForNow(answer)) return true;
+    if (left === 0) return false;
+    await wait(TRY_AGAIN_MS);
+  }
 }
 
 export function closingMessage(input) {
@@ -126,7 +137,7 @@ export function stopState(input) {
   return busy(input.background_tasks) || busy(input.session_crons) ? "working" : "idle";
 }
 
-export async function handleReport(event, input, { dir = reportsDir(), post } = {}) {
+export async function handleReport(event, input, { dir = reportsDir(), post, wait } = {}) {
   if (event === "user-prompt-submit") {
     const stored = loadReporting(dir, input.session_id);
     const config = stored ?? parseStatusCommand(input.prompt);
@@ -147,6 +158,11 @@ export async function handleReport(event, input, { dir = reportsDir(), post } = 
     const config = stored ?? reportingFromTranscript(input.transcript_path);
     if (config && !stored) saveReporting(dir, input.session_id, config);
     const state = stopState(input);
-    if (config) await sendReport(config, state, post, state === "idle" ? closingMessage(input) : "");
+    if (!config) return;
+    if (state !== "idle") return void (await sendReport(config, state, post));
+    const unheard = unheardFile(dir, input.session_id);
+    const heard = await sendReport(config, state, post, closingMessage(input), false, fs.existsSync(unheard) ? 1 : CLOSING_TRIES, wait);
+    if (heard) fs.rmSync(unheard, { force: true });
+    else fs.writeFileSync(unheard, "", { mode: 0o600 });
   }
 }

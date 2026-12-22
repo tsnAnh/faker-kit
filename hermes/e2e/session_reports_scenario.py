@@ -24,8 +24,8 @@ GOAL = "Add a keyboard shortcut for the search box and cover it in the shop test
 HOOK_KEY = "kit-webhook-secret-for-the-session-reports"
 GOOD = "session_01E2Egood"
 FAILING = "session_01E2Efail"
-STATUS_RULE = re.compile(r"Status rule: run this to say where you are, and never print or commit its token: `curl -sS -m 20 --retry 3 '([^']+)' -H 'X-Gitlab-Token: ([0-9a-f]{64})' "
-                         r"-d 'unit=([a-z0-9-]+)&launch=([0-9a-f]{16})&key=([0-9a-f]{32})&state=STATE' --data-urlencode \"note=ONE LINE\"`")
+STATUS_RULE = re.compile(r"Status rule: run this to report, never print or commit its token: `curl -sS -m 20 --retry 3 '([^']+)' -H 'X-Gitlab-Token: ([0-9a-f]{64})' "
+                         r"-d 'unit=([a-z0-9-]+)&launch=([0-9a-f]{16})&key=([0-9a-f]{32})&state=STATE' --data-urlencode \"note=ONE LINE\" --retry 9 --retry-delay 10`")
 
 
 def reports_scenario(run: Run, machine_yaml: str) -> None:

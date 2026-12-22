@@ -272,7 +272,7 @@ def link_steps(run: Run, project: Callable[..., tuple[int, str, str]], brief: Ca
     reprinted = project("launch", "--brief-file", brief("on-mac-linked", "yes simulator"))
     call = json.loads(launched[1])
     message = call["call"]["args"]["message"]
-    command = re.search(r"run this to say where you are, and never print or commit its token: `([^`]+)`", message)
+    command = re.search(r"run this to report, never print or commit its token: `([^`]+)`", message)
     run.step("webhook link: a T3 launch then carries a status command that names the Mac's private file, with no address and no token, and a reprint is the same message",
              command is not None and call["reports"] == "on" and f'curl -K "$HOME/.config/faker-kit/session-{BOT}.curl"' in command[1] and "<key>" in shown_prompt[1]
              and BASE not in message and clean("".join((*shown_prompt, *launched, *reprinted)[1::3])) and json.loads(reprinted[1])["call"] == call["call"], launched[2] + message[-400:])
