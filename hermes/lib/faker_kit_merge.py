@@ -463,25 +463,28 @@ def from_github_actions(run: dict) -> bool:
     return isinstance(app, dict) and app.get("id") == GITHUB_ACTIONS_APP_ID and app.get("slug") == GITHUB_ACTIONS_APP_SLUG
 
 
-def platform_findings(snapshot: Snapshot) -> tuple[list[str], list[str]]:
+def platform_findings(snapshot: Snapshot, billing_blocked: bool) -> tuple[list[str], list[str], list[str]]:
     evidence = snapshot.evidence
     if not snapshot.platforms:
-        return [], []
+        return [], [], []
     if evidence.files is None:
-        return [f"the files of #{snapshot.pr} could not be read, so the platforms it touches are unknown"], []
+        return [f"the files of #{snapshot.pr} could not be read, so the platforms it touches are unknown"], [], []
     checks = parse_checks([run for run in evidence.check_runs if from_github_actions(run)], [])
     failing: list[str] = []
+    unstarted: list[str] = []
     waiting: list[str] = []
     for rule in touched_platforms(snapshot.platforms, evidence.files):
         context = printable(rule.context)
         outcomes = {check.outcome for check in checks if check.name == rule.context}
         if not outcomes:
             failing.append(f"#{snapshot.pr} touches {', '.join(rule.paths)}, which needs the check {context} green on the head, and no GitHub Actions job reports it on this head")
+        elif Outcome.FAILED in outcomes and billing_blocked:
+            unstarted.append(f"the platform check {context} never started on the head")
         elif Outcome.FAILED in outcomes:
             failing.append(f"the platform check {context} failed on the head")
         elif Outcome.PENDING in outcomes:
             waiting.append(f"the platform check {context} is still pending on the head")
-    return failing, waiting
+    return failing, unstarted, waiting
 
 
 def merge_verdict(snapshot: Snapshot) -> Verdict:
@@ -500,12 +503,17 @@ def merge_verdict(snapshot: Snapshot) -> Verdict:
                      "and no owner override lifts it")
     findings, failed, pending = check_findings(evidence.check_runs, evidence.statuses, head_runs, head, repo, pr, default, evidence.head_ref, evidence.opened, evidence.workflows_match)
     stuck = evidence.ci if evidence.ci is not None and evidence.ci.stuck else None
-    platform_failing, platform_waiting = platform_findings(snapshot)
+    billing_blocked = stuck is not None and stuck.kind == "billing_blocked"
+    platform_failing, platform_unstarted, platform_waiting = platform_findings(snapshot, billing_blocked)
     lifts_stuck = bool(snapshot.owner_approved and stuck and stuck.kind != NO_CHECKS_AT_ALL)
-    if lifts_stuck and snapshot.override is None and (failed or platform_failing):
-        return Block(platform_failing[0] if platform_failing else f"checks have not all passed ({failed} failed); the owner's request lifts only checks stuck queued, never a failed one")
+    if lifts_stuck and snapshot.override is None:
+        if platform_failing or (failed and not billing_blocked):
+            return Block(platform_failing[0] if platform_failing else
+                         f"checks have not all passed ({failed} failed); the owner's request lifts only checks stuck queued or billing-blocked, never a failed one")
+        if billing_blocked and pending:
+            return Wait(f"checks have not all passed ({pending} pending); the owner's request lifts billing-blocked checks only once every other check has finished")
     if snapshot.override is not None or lifts_stuck:
-        return Merge((*([stuck.text] if stuck else []), *findings, *platform_failing, *platform_waiting))
+        return Merge((*([stuck.text] if stuck else []), *findings, *platform_failing, *platform_unstarted, *platform_waiting))
     if stuck:
         return Block(stuck.text)
     if platform_failing:

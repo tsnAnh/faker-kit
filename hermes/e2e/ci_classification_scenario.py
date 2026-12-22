@@ -66,7 +66,7 @@ def ci_classification_scenario(run: Run, shop_and_crm: Callable[..., None], read
         run.step("ci: a run that failed in 3 s with the payments annotation reads billing blocked with the quoted cause in status and merge, never as failed checks",
                  'CI billing blocked: "The job was not started because recent account payments have failed' in billing_line and "checks have not all passed" not in billing_line
                  and merged[0] == 1 and "CI billing blocked" in merged[2] and "payments have failed" in merged[2], billing_line + merged[2])
-        approved = run.kit("merge", "--pr", "31", "--owner-approved", bot=project)
+        approved = run.kit("merge", "--pr", "31", "--owner-approved", bot=project, says="merge #31")
         run.step("ci: --owner-approved still merges over a billing-blocked head and prints the class among the bypassed gates",
                  approved[0] == 0 and "CI billing blocked" in approved[1], approved[1] + approved[2])
         run.update_gh(lambda state: (state["merges"].clear(), state["pulls"][0].update(state="open", merged_at=None)))
