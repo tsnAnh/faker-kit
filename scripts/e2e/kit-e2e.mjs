@@ -202,6 +202,44 @@ step("the session report hook parses only the exact status command, stores it pe
   };
 });
 
+const macRun = await (async () => {
+  const home = tmp("mac-home");
+  const data = path.join(tmp("mac-data"), "reports");
+  const linkDir = path.join(home, ".config", "faker-kit");
+  fs.mkdirSync(linkDir, { recursive: true });
+  const link = (bot, routeBot = bot) => fs.writeFileSync(path.join(linkDir, `session-${bot}.curl`),
+    `url = "https://hermes.example.dev/p/${routeBot}/webhooks/${routeBot}-session"\nheader = "X-Gitlab-Token: ${TOKEN}"\nsilent\n`);
+  link("pal");
+  link("mixed", "pal");
+  const macLine = (bot) => `Brief.\nStatus rule: run this: \`curl -K "$HOME/.config/faker-kit/session-${bot}.curl" -d 'unit=fix-login&launch=${"b".repeat(16)}&key=${"c".repeat(32)}&state=STATE' --data-urlencode "note=ONE LINE"\`.\n`;
+  const transcript = path.join(tmp("mac-transcript"), "t.jsonl");
+  fs.writeFileSync(transcript, `${JSON.stringify({ type: "user", message: { content: macLine("pal") } })}\n`);
+  const sent = [];
+  const post = async (url, init) => { sent.push([url, init.headers["X-Gitlab-Token"] === TOKEN, init.body.get("unit"), init.body.get("state")]); return {}; };
+  const before = process.env.HOME;
+  process.env.HOME = home;
+  const refused = {};
+  try {
+    await reporting.handleReport("user-prompt-submit", { session_id: "mac", prompt: macLine("pal") }, { dir: data, post });
+    await reporting.handleReport("stop", { session_id: "mac", background_tasks: [] }, { dir: data, post });
+    await reporting.handleReport("stop", { session_id: "mac-late", transcript_path: transcript, background_tasks: [] }, { dir: data, post });
+    for (const bot of ["absent", "mixed"]) refused[bot] = await reporting.handleReport("user-prompt-submit", { session_id: bot, prompt: macLine(bot) }, { dir: data, post }).then(() => "sent", () => "not sent");
+  } finally {
+    process.env.HOME = before;
+  }
+  return { sent, refused, stored: fs.readFileSync(path.join(data, "mac.json"), "utf8") };
+})();
+
+step("a T3 session's status command names only a private file of the Mac: the hook takes address and token from there, stores neither, and sends nothing for a bot this Mac is not linked to", () => {
+  const url = "https://hermes.example.dev/p/pal/webhooks/pal-session";
+  const wanted = [[url, true, "fix-login", "working"], [url, true, "fix-login", "idle"], [url, true, "fix-login", "idle"]];
+  return {
+    ok: JSON.stringify(macRun.sent) === JSON.stringify(wanted) && !macRun.stored.includes(TOKEN) && !macRun.stored.includes("hermes.example.dev")
+      && Object.values(macRun.refused).every((what) => what === "not sent"),
+    observed: { sent: macRun.sent.map((call) => call.slice(1)), refused: macRun.refused },
+  };
+});
+
 step("the session report hook does nothing for a session without the status command: no request, no state, no output, exit 0", () => {
   const data = tmp("data");
   const results = ["user-prompt-submit", "stop"].map((event) => {

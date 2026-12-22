@@ -11,6 +11,7 @@ from faker_kit_gh import Refused, Runner
 from faker_kit_guard.policy import Bot
 from faker_kit_host import clean
 from faker_kit_machine import Machine, github_events, route_url, routes, secret_env, session_route_name, session_secret
+from faker_kit_session_link import LINK_COMMAND, linked_bots
 from faker_kit_subscriptions import SubscriptionsError, sync_subscriptions
 from faker_kit_webhook_heal import STATE_DIR, exclusive
 from install_config import InstallError
@@ -119,7 +120,9 @@ class Rotation:
         return {
             "project": self.bot.project, "repo": self.repo, "rotated": True,
             "routes": [*routes(self.bot.name), session_route_name(self.bot.name)], "hooks": list(routes(self.bot.name)),
-            "notice": "the previous value is rejected; cloud sessions launched before this can no longer report, so follow them on GitHub",
+            "notice": "the previous value is rejected; sessions launched before this can no longer report, so follow them on GitHub"
+                      + (f"; T3 sessions of {self.bot.project} report again once the owner links their Mac: ssh <this host> {LINK_COMMAND} | sh"
+                         if self.bot.name in linked_bots(self.kit.home) else ""),
         }
 
 

@@ -315,6 +315,7 @@ from faker_kit_session_card import (
     with_summary,
     with_verify_followup,
 )
+from faker_kit_session_link import LINK_COMMAND, NOT_LINKED, is_linked, link_script
 from faker_kit_session_summary import BODY_SUMMARY, STEER_MESSAGE, closing_comments, read_summary
 from faker_kit_session_watch import Pass, session_id, watch_sessions
 from faker_kit_story import TOLD_ORIGINS, WRITERS_KEY_PREFIX, check_origin
@@ -698,14 +699,15 @@ class Kit:
         origin = checks.run(partial(self.launch_origin, origin, unit_card_found)) if origin is not None else None
         files = self.unit_attachments(unit_card_found)
         refs = (thread_text(files) if dispatch is not None and dispatch.backend == T3CODE_BACKEND else cloud_text(str(session_unit), files)) if files and session_unit else ""
-        reporting = None if route is not None and route.backend == T3CODE_BACKEND else self.reporting(target)
+        on_mac = route is not None and route.backend == T3CODE_BACKEND
+        reporting = self.mac_reporting(target) if on_mac else self.reporting(target)
         if check or show_prompt or text is None or dispatch is None or route is None:
             report = checks.report()
             if route is not None:
                 report.update(backend=route.backend, routing=route.line)
             if show_prompt and text is not None:
                 report.setdefault("backend", None)
-                status = placeholder_status(reporting.url, session_unit, mockup) if reporting is not None and session_unit and unit_card_found is not None else ""
+                status = placeholder_status(reporting.url, session_unit, mockup, reporting.mac_bot) if reporting is not None and session_unit and unit_card_found is not None else ""
                 report.update(describe(text, repo, session_unit, history.paragraph if history else None, status, refs, mockup))
             if history is not None and history.previous:
                 report["previous"] = list(history.previous)
@@ -714,7 +716,8 @@ class Kit:
             return report
         launcher = pick_factory(dispatch, self.backends(caller.name if caller else "default", brief_file))(dispatch)
         nonce = self.launch_nonce(held, reporting, session_unit, unit_card_found is not None)
-        status = status_footer(reporting.url, str(session_unit), reporting.token, nonce, reporting.key(str(session_unit), nonce), mockup) if nonce and reporting is not None else ""
+        status = (status_footer(reporting.url, str(session_unit), reporting.token, nonce, reporting.key(str(session_unit), nonce), mockup, reporting.mac_bot)
+                  if nonce and reporting is not None else "")
         prompt = prompt_of(text, repo, session_unit, history.paragraph if history else None, status, refs, mockup)
         digest = hashlib.sha256(prompt.encode()).hexdigest()[:8]
         owner, name = repo.split("/")
@@ -740,6 +743,8 @@ class Kit:
             checks.note(str(result.fields["notice"]))
         self.record_session(target, unit, result.fields.get("session"))
         out = {"repo": repo, "backend": dispatch.backend, "routing": route.line, "brief": digest, **result.fields}
+        if on_mac:
+            out["reports"] = "on" if status else NOT_LINKED
         if history is not None and history.previous:
             out["previous"] = list(history.previous)
         if mockup:
@@ -780,6 +785,14 @@ class Kit:
         except (MachineError, EnvFileError, OSError, yaml.YAMLError):
             return None
         return reporting_for(machine.webhook_url if machine else None, target.name, str(target.project), secret)
+
+    def mac_reporting(self, target: Bot) -> Reporting | None:
+        reporting = self.reporting(target)
+        return replace(reporting, mac_bot=target.name) if reporting is not None and is_linked(self.home, target.name, reporting) else None
+
+    def webhooks_link(self, to_a_person: bool) -> list[str]:
+        found = {bot.name: reporting for bot in self.policy().projects().values() if (reporting := self.reporting(bot)) is not None}
+        return [link_script(self.home, found, to_a_person, self.write_private)]
 
     def launch_nonce(self, held: tuple[Kanban, Card] | None, reporting: Reporting | None, unit: str | None, has_card: bool) -> str:
         if reporting is None or unit is None or not has_card:
@@ -4678,8 +4691,9 @@ def parser() -> argparse.ArgumentParser:
     secret_flag(cmd)
     cmd = sub.add_parser("refresh")
     cmd = sub.add_parser("webhooks", description="Check every project bot's GitHub webhooks and repair what can be repaired: the hook on GitHub, the gateway's stored route, lost deliveries, "
-                         "a failed babysit run. Prints nothing unless the owner has something to do. rotate: give one project a new webhook value, on the gateway and its GitHub hooks")
-    cmd.add_argument("action", choices=("heal", "rotate"))
+                         "a failed babysit run. Prints nothing unless the owner has something to do. rotate: give one project a new webhook value, on the gateway and its GitHub hooks. "
+                         "link: from the owner's shell, let the T3 Code sessions of one Mac report: ssh <this host> faker-kit webhooks link | sh, run on that Mac")
+    cmd.add_argument("action", choices=("heal", "rotate", "link"))
     cmd.add_argument("--project", help="rotate: the project to rotate; a project bot may name only its own")
     cmd.add_argument("--json", action="store_true")
     cmd = sub.add_parser("canary", description="The daily check that the whole coding flow works on a test repository: without an action it prints the check's state and each step's "
@@ -4898,6 +4912,12 @@ def run_command(args: argparse.Namespace, kit: Kit, who: str, stdin: IO[bytes]) 
             if caller is not None and caller.role == "project" and args.project not in (None, caller.project):
                 raise Refused(f"{caller.name} may rotate only the webhook secret of its own project, {caller.project}")
             return rotate_webhook(kit, kit.launch_target(caller, args.project, "webhooks rotate --project P"))
+        if args.action == "link":
+            if caller is not None:
+                raise Refused(f"{LINK_COMMAND} runs only from the owner's own shell, never from a bot")
+            if args.project or args.json:
+                raise Refused("webhooks link takes no --project and no --json")
+            return kit.webhooks_link(sys.stdout.isatty())
         if caller is not None and caller.role == "project":
             raise Refused(f"{caller.name} is a project bot; faker-kit webhooks heal is not one of its commands")
         if args.project:
