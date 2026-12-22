@@ -24,7 +24,7 @@ MUTATING = frozenset({"create", "link", "edit", "claim", "heartbeat", "reclaim",
 ACCEPTANCE_CLASSIFICATIONS = ("pending", "failure", "missing", "stale", "provenance", "auth", "infra", "mismatch")
 EVIDENCE_KINDS = ("execution_ref", "pr_published", "pr_merged", "artifact_built", "app_installed", "other_result")
 SINGLE = ("Key", "Ref", "Kind", "Project", "Bot", "Outcome", "State", "Waits-on", "PRs", "Reported", "Part", "Added", "Updated", "Decisions", "Run", "Work", "Acceptance",
-          "Without-PR", "Backend", "Touches", "Launch-at", "Launch-failed", "Thread", "Thread-state", "Unit", "Source", "Item", "Reviewer", "Reviewer-kind", "Where",
+          "Without-PR", "Backend", "Touches", "Launch-at", "Launch-failed", "Launch-waits", "Thread", "Thread-state", "Unit", "Source", "Item", "Reviewer", "Reviewer-kind", "Where",
           "Claimed", "Merge-request", "Merge-pr", "Merge-head", "Merge-at", "Merge-source", "Merge-words", "Merge-patch", "Merge-proof", "Merge-note", "Merged-by", "Reverted-by",
           "Pushed", "Head", "Checked", "Checks", "Branch", "Probe", "Probe-note", "Finished", "Output", "Launch-nonce",
           "Ops", "Session-state", "Session-note", "Verify", "Owner-hold", "Writes", "Fenced",

@@ -126,6 +126,51 @@ def launch_scenario(run: Run) -> None:
     run.step("launch claims: the card that failed to start launches on the next call, with one live run and the failure note cleared",
              retried[0] == 0 and card("fails-first")["status"] == "running" and len(runs("fails-first", True)) == 1 and field("fails-first", "Launch-failed") == "", retried[2])
 
+    clock = run.clock
+    for unit in ("waits-first", "waits-signin"):
+        assert project("loop", "unit", unit, "--title", f"Visitors see {unit}")[0] == 0
+
+    def again(unit: str) -> list[dict]:
+        return [f for f in json.loads(project("loop", "check")[1])["findings"] if f["class"] == "launch_again" and f["subject"] == f"unit {unit}"]
+
+    def told_owner() -> dict[str, dict]:
+        rows = json_of(run.kit("loop", "story", "--told-stdin", bot=CHIEF, stdin=b'{"told": []}'))["story"]
+        return {row["unit"]: row for row in rows if row["events"] == ["launch-waits"]}
+
+    flag.write_text("")
+    waits = str(brief("waits-first"))
+    assert project("launch", "--brief-file", waits, env={"E2E_CLAUDE_FAIL": str(flag)})[0] != 0
+    at_once, unheard = again("waits-first"), told_owner()
+    run.clock += 16 * 60
+    due = again("waits-first")
+    assert project("launch", "--brief-file", waits, env={"E2E_CLAUDE_FAIL": str(flag)})[0] != 0
+    run.clock += 16 * 60
+    too_soon, heard = again("waits-first"), told_owner().get("waits-first", {})
+    run.clock += 15 * 60
+    second = again("waits-first")
+    flag.unlink()
+    started = project("launch", "--brief-file", waits)
+    run.step("launch waits: a launch that fails because the service is down is due again after 15 minutes and then after 30 with the command to run, the owner hears once it waited 30 minutes "
+             "and not for a first hiccup, and the launch that works clears it",
+             at_once == [] and unheard == {} and len(due) == 1 and "faker-kit launch --brief-file" in due[0]["line"] and "failed 1 time(s)" in due[0]["line"] and too_soon == []
+             and "keeps trying" in heard.get("line", "") and heard.get("waited") == "32 min" and len(second) == 1 and "failed 2 time(s)" in second[0]["line"]
+             and started[0] == 0 and again("waits-first") == [] and told_owner() == {} and field("waits-first", "Launch-waits") == "",
+             json.dumps([at_once, unheard, due, too_soon, heard, second, started[2]])[:700])
+    signed_out = {"claude_state": lambda: "signed_out"}
+    looked = run.kit("launch", "--brief-file", str(brief("waits-signin")), "--check", bot=BOT, wiring=signed_out)
+    untouched = field("waits-signin", "Launch-failed")
+    refused_signin = run.kit("launch", "--brief-file", str(brief("waits-signin")), bot=BOT, wiring=signed_out)
+    asked = told_owner().get("waits-signin", {})
+    silent = run.kit("launch", "--brief-file", str(brief("waits-signin")), bot=BOT, wiring={"claude_state": lambda: "silent"})
+    run.step("launch waits: with Claude Code signed out the unit keeps its card, a check writes nothing, the owner hears at once that a sign-in is needed, and a CLI that did not answer is never "
+             "called signed out",
+             untouched == "" and json.loads(looked[1])["ok"] is False and refused_signin[0] != 0 and card("waits-signin")["status"] == "ready" and not runs("waits-signin") and asked.get("needs_sign_in") is True
+             and "signed in again" in asked.get("line", "") and "did not answer whether it is signed in" in silent[2] and "not signed in" not in silent[2],
+             json.dumps([looked[2], refused_signin[2], asked, silent[2]])[:600])
+    board.edit_card(key("waits-first"), status="archived")
+    board.edit_card(key("waits-signin"), status="archived")
+    run.clock = clock
+
     held = f"Launch-at: {run.clock - (STALE_MINUTES + 1) * 60}"
     for unit in ("stale-launch", "stale-gate"):
         board.edit_card(key(unit), body=unit_body(unit, "Run: pending launch claude launch deadbeef", held))

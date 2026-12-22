@@ -11,6 +11,7 @@ from faker_kit_item_dispatch import owner_only
 from faker_kit_items import CLASS_WORDS, OWNER_QUESTION, SOURCE_SUMMARY
 from faker_kit_items import by_unit as items_by_unit
 from faker_kit_kanban import EXTERNAL, Card, EvidenceRow, Header, Kanban, KanbanError
+from faker_kit_launch_retry import FAILED_FIELD, WAITS_FIELD, failed_launch, waits_after
 from faker_kit_liveness import compact_output, fix_text, flag_of, last_message_at, saw_text, stamp_time
 from faker_kit_loop import CLOSED, Loop
 from faker_kit_passes import Budget, Checkpoint, Reach, out_of_time
@@ -109,7 +110,8 @@ def release_launch(kanban: Kanban, card: Card, reason: str, now: float, repo: st
         kanban.release(card.id, reason)
     fresh = kanban.find_card(card.key or "")
     if fresh is not None and fresh.header is not None:
-        changes: dict[str, str | None] = {"Run": None, "Launch-at": None, "Launch-failed": f"{when(now)} {scrub(reason)}"[:300].replace("\n", " "), **dict.fromkeys(extra or {})}
+        changes: dict[str, str | None] = {"Run": None, "Launch-at": None, FAILED_FIELD: f"{when(now)} {scrub(reason)}"[:300].replace("\n", " "),
+                                              WAITS_FIELD: waits_after(fresh.header.fields, now), **dict.fromkeys(extra or {})}
         kanban.edit_body_if_changed(fresh.id, refresh(fresh.header.with_fields(changes), fresh.title, repo), fresh.header)
 
 
@@ -273,6 +275,13 @@ def check(kanban: Kanban, role: str, project: str | None, open_units: dict[tuple
                 report("review_open", card, subject, f"{len(waiting)} review item(s) open: {review_summary(waiting)}",
                        "the owning session addresses each item and the reviewer approves or resolves the thread (the kit closes the item on its next faker-kit item scan); "
                        "only the owner waives one, through the chief: faker-kit item waive <card> --reason TEXT")
+            failed = failed_launch(card) if role == "project" and not live_unit(card, open_units) else None
+            if failed is not None:
+                if now >= failed.again_at:
+                    report("launch_again", card, subject, f"the launch failed {failed.tries} time(s), last at {when(failed.at)}: {failed.reason}",
+                           f"it waited long enough, so launch it again: faker-kit launch --brief-file ~/.hermes/faker-kit/briefs/{card.assignee}/{card.slug}.md; when it fails again the kit "
+                           "waits longer and wakes you, and the kit itself tells the owner")
+                return
             if role == "project" and bot and project and needs_brief(card, bot, project) and not live_unit(card, open_units):
                 tally("truly_idle", card)
                 report("needs_brief", card, subject, "ready, but only a title and no owner decisions, so pickup never launches it", "ask the chief for a brief or owner decisions", False)
