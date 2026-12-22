@@ -30,7 +30,7 @@ from faker_kit_reports import (
     new_nonce,
 )
 from faker_kit_reviews import instant
-from faker_kit_session_card import with_report_back
+from faker_kit_session_card import THREAD_BACK, with_report_back
 from faker_kit_text import summary_of
 
 KIT_OWNED = True
@@ -155,7 +155,7 @@ def steer_message(pr: int, link: str) -> str:
 
 
 def steer_call(thread: str, message: str) -> dict:
-    return {"tool": "mcp__t3code__t3_thread_send", "args": {"threadId": thread, "message": with_report_back(message)}}
+    return {"tool": "mcp__t3code__t3_thread_send", "args": {"threadId": thread, "message": with_report_back(message, THREAD_BACK)}}
 
 
 class Verifier:

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from kanban_scenario import BOT, PROJECT, Board, commit_of, head_of, json_of
@@ -11,6 +12,7 @@ from pickup_scenario import card_body, cron
 if TYPE_CHECKING:
     from run_dispatch_e2e import Run
 
+HERMES = Path(__file__).resolve().parent.parent
 SESSION = "https://claude.ai/code/session_01E2Eabc"
 GOAL = "Add a keyboard shortcut for the search box and cover it in the shop tests"
 DECISIONS = "shortcut is slash; no settings page"
@@ -92,6 +94,16 @@ def pickup_limit_scenario(run: Run) -> None:
     low = launch(names[UNITS])
     run.step("pickup per-project limit: a machine value of 2 under a repository value of 10 lowers the limit to 2, prints source machine, and refuses a third running unit naming 2 of 2",
              lowered.get("per_project") == 2 and lowered.get("per_project_source") == "machine" and low[0] != 0 and "2 of 2 unit cards" in low[2], low[2].strip()[:200])
+
+    shipped = (HERMES.parent / ".agents" / "dispatch.json").read_text()
+    run.update_gh(lambda st: st["files"].__setitem__(".agents/dispatch.json", shipped))
+    real = json_of(project("pickup", "status"))
+    real_low = launch(names[UNITS])
+    run.step("shipped dispatch.json: this repository's own file declares no backend or max_in_flight, keeps infra/ forbidden and has no blanket lockfile rule, so the machine's 2 binds with no notice",
+             {"backend", "max_in_flight"}.isdisjoint(json.loads(shipped)) and json.loads(shipped)["forbidden_paths"] == ["infra/"]
+             and real.get("per_project") == 2 and real.get("per_project_source") == "machine" and real_low[0] != 0 and "2 of 2 unit cards" in real_low[2]
+             and "still sets" not in real_low[2],
+             real_low[2].strip()[:200])
 
     machine(None, 500)
     repository(3)

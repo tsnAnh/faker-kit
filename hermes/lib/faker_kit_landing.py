@@ -92,6 +92,7 @@ class Hold:
     reason: str
     owner: bool = False
     unverified: bool = False
+    recovery: str = ""
 
 
 Landing = Land | Verify | Hold
@@ -177,13 +178,16 @@ def pending_verdict(facts: Facts, why: str) -> Landing:
             return Hold("a verification session is checking this head")
         if held.state == REJECTED:
             if held.count >= VERIFICATION_LIMIT:
-                return Hold(f"the verification found problems twice ({VERIFICATION_LIMIT} verifications used) and it is still not approved", True, True)
+                return Hold(f"the verification found problems twice ({VERIFICATION_LIMIT} verifications used) and it is still not approved", True, True,
+                        "the owning bot reads the recorded findings, fixes them on the same branch and pushes a new head; the verifications used stay counted")
             return Hold("the verification found problems and the owning session has to fix and push them")
     used = held.count if held is not None else 0
     if used >= VERIFICATION_LIMIT:
-        return Hold(f"{VERIFICATION_LIMIT} verifications were used and none approved it", True, True)
+        return Hold(f"{VERIFICATION_LIMIT} verifications were used and none approved it", True, True,
+                    "the owning bot gets an approval on GitHub from someone other than the author, or pushes a fix to the findings; the verifications used stay counted")
     if not facts.reporting:
-        return Hold("it needs a verification session and this machine takes no session reports (no webhook address), so none can run", True)
+        return Hold("it needs a verification session and this machine takes no session reports (no webhook address), so none can run", True, False,
+                    "the owning bot runs faker-kit refresh to restore the machine's report address and tells the chief once if that does not; the kit then verifies on its next tick")
     return Verify(why)
 
 
@@ -211,6 +215,9 @@ def refusal_text(verdict: Verify | Hold, pr: int) -> str:
     if isinstance(verdict, Verify):
         return (f"#{pr} needs an independent check before it merges ({verdict.reason}): the kit starts a verification session for it on its next tick and merges it by itself "
                 "when that approves; nothing to do, and never merge it another way")
+    if verdict.recovery:
+        return (f"#{pr} cannot merge by itself: {verdict.reason}; technical recovery stays with the owning bot: {verdict.recovery}; "
+                "it still lands only through the kit, or when the owner merges it with --owner-approved")
     if verdict.owner:
         return (f"#{pr} cannot merge by itself: {verdict.reason}; ask the owner, who either merges it with --owner-approved or tells the session what to change")
     return f"#{pr} waits: {verdict.reason}; the kit retries on its next tick and merges it by itself when it can; nothing to do"

@@ -37,6 +37,8 @@ CHECKOUT = "repo"
 CLAUDE_GLOBAL_CONFIG = ".claude.json"
 CLAUDE_LEGACY_CONFIG = ".config.json"
 REDACTED_PROMPT = "[redacted prompt]"
+REDACTED_STATUS = "[redacted status credential]"
+STATUS_SECRET = re.compile(r"X-Gitlab-Token: ([^'\s]+)|launch=([0-9a-f]{16})&|key=([0-9a-f]{16,64})&")
 GIT_TIMEOUT_SECONDS = 120
 GIT_GRACE_SECONDS = 10
 STALE_LOCK_SECONDS = 600
@@ -236,8 +238,14 @@ def git_holders(repo: Path) -> list[int] | None:
     return found
 
 
+def status_secrets(prompt: str) -> list[str]:
+    return sorted({value for found in STATUS_SECRET.finditer(prompt) for value in found.groups() if value and not value.startswith("<")}, key=len, reverse=True)
+
+
 def write_log(log: Path, text: str, prompt: str) -> str:
     safe = text.replace(prompt, REDACTED_PROMPT) if prompt else text
+    for secret in status_secrets(prompt):
+        safe = re.sub(r"\s*".join(map(re.escape, secret)), REDACTED_STATUS, safe)
     log.write_text(safe, encoding="utf-8", errors="replace")
     return safe
 

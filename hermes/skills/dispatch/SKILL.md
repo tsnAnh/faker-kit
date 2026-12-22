@@ -80,7 +80,7 @@ Briefs come only from the owner's message in Desktop and the repository's files.
 | `references/other-bots.md` | Another bot's message started the turn and says `Work from the chief of staff:`, `Owner said (verbatim):`, `Chief of staff asks:` or a follow-up, you are in a group chat, or you need a requirements packet |
 | `references/incidents.md` | The owner asks you to check for incidents or says one is under way |
 | `references/bug-reports.md` | The gate output lists an issue, or a `faker:fix` label wakes you |
-| `references/commands.md` | You need a `loop` command other than `reconcile` and `check` (`unit`, `show`, `title`, `close`, `set`, `ready`, `backfill`), or a gateway restart |
+| `references/commands.md` | You need a rarer `loop` command (`unit`, `show`, `title`, `close`, `set`, `ready`, `backfill`), a gateway restart or `webhooks rotate` |
 
 ## Wake: babysit, land
 

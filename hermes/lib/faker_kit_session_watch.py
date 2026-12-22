@@ -67,9 +67,13 @@ def commit_time(gh: Gh, sha: str) -> float | None:
     return instant(((gh.commit(sha).get("commit") or {}).get("committer") or {}).get("date"))
 
 
+def recorded_prs(fields: dict[str, str]) -> list[int]:
+    return [int(n) for n in fields.get("PRs", "").split(",") if n.isdigit()]
+
+
 def watched(card: Card, project: str, bot: str, pulls: dict[str, dict]) -> bool:
     fields = card.header.fields if card.header else {}
-    return (card.header is not None and unit_card(card, project) and card.assignee == bot and open_card(card) and not fields.get("Finished")
+    return (card.header is not None and unit_card(card, project) and card.assignee == bot and open_card(card) and (not fields.get("Finished") or bool(recorded_prs(fields) or card.slug in pulls))
             and bool(fields.get("Run") or card.header.lines("Session") or card.slug in pulls))
 
 
@@ -156,9 +160,15 @@ def watch_card(p: Pass, card: Card, cards: list[Card], branches: tuple[dict, set
     fields = card.header.fields
     unit = card.slug
     row: dict = {"unit": unit, "card": card.id}
-    recorded = [int(n) for n in fields.get("PRs", "").split(",") if n.isdigit()]
+    recorded = recorded_prs(fields)
+    finished = bool(fields.get("Finished"))
     pull = p.open_pulls.get(unit)
     pr = int(pull["number"]) if pull else max(recorded) if recorded else None
+    detail: dict = {}
+    if pull is None and pr is not None:
+        detail = p.gh.pull(pr)
+        if not detail.get("merged_at") and (detail.get("state") or "open") == "open":
+            pull = detail
     changes: dict[str, str | None] = {}
     reported, report_state, report_at = reported_changes(p, fields, unit)
     pushed = number(fields, "Pushed")
@@ -173,7 +183,6 @@ def watch_card(p: Pass, card: Card, cards: list[Card], branches: tuple[dict, set
                         "Checks": "pending" if pending else "settled", "Branch": None})
         state = "open"
     elif pr is not None:
-        detail = p.gh.pull(pr)
         state = "merged" if detail.get("merged_at") else str(detail.get("state") or "open")
     elif fields.get("Backend") != "t3code" and launched_at(fields) is not None:
         mine, ambiguous, readable = branches
@@ -185,6 +194,11 @@ def watch_card(p: Pass, card: Card, cards: list[Card], branches: tuple[dict, set
             changes.update({"Pushed": str(float(when)), "Branch": f"{name}@{sha[:7]}", "Head": sha})
         else:
             changes["Branch"] = UNATTRIBUTED if unit in ambiguous else None
+    if finished:
+        if pull is not None:
+            row["wrote"] = write(p, card, {k: v for k, v in changes.items() if k in ("PRs", "Head", "Pushed", "Checks")})
+        row.update({"pr": pr, "refreshed": pull is not None, "head": changes.get("Head")})
+        return row
     if pr is not None:
         comments = p.gh.pages(f"repos/{p.gh.repo}/issues/{pr}/comments")
         basis = pull or p.gh.pull(pr)
