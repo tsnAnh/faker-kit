@@ -848,10 +848,19 @@ class Kit:
             kept_text = with_machine_t3code_projects(kept.read_text(), {**load_machine(kept).t3code_projects, key: found}) if kept.exists() else None
             if kept_text is not None and parse_machine_text(kept_text).t3code_projects.get(key) != found:
                 raise Refused("machine.yaml would not hold the mapping after the write, so nothing was changed; the owner adds it under guard.t3code_projects")
-            if held.get(key) != found:
-                self.write_guard(with_t3code_projects((self.home / "guard.yaml").read_text(), {**held, key: found}))
-            if kept_text is not None and kept_text != kept.read_text():
+            guard_text = with_t3code_projects((self.home / "guard.yaml").read_text(), {**held, key: found}) if held.get(key) != found else None
+            if guard_text is not None:
+                parse_policy(yaml.safe_load(guard_text), self.bots_file(), self.home)
+            before = kept.read_text() if kept_text is not None else None
+            if kept_text is not None and kept_text != before:
                 self.write_private(kept, kept_text)
+            if guard_text is not None:
+                try:
+                    self.write_guard(guard_text)
+                except Exception:
+                    if before is not None:
+                        self.write_private(kept, before)
+                    raise
         return {"repo": key, "project": found, "mapped": True, "machine_file": kept_text is not None, "next": "run the launch again"}
 
     def held_t3_launch(self, caller: Bot | None, target: Bot, unit: str | None, dispatch: Dispatch | None) -> tuple[Kanban, Card] | None:

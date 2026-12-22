@@ -600,6 +600,13 @@ def override_cases(run: Run, host: Host, bot: str, real: float) -> None:
              in_machine[0] == 0 and f'acme/shop: "{MAP_UUID}"' in first_text and "guard:\n  t3code_projects:" in first_text and idempotent[0] == 0 and after_idempotent == first_text
              and refused_id[0] == 1 and refused_list[0] == 1 and after_refused == first_text and remapped[0] == 0 and final_text.count('acme/shop: "') == 1
              and f'acme/shop: "{other_id}"' in final_text and MAP_UUID not in final_text and "Codertocat" in final_text, in_machine[2][:200] or final_text[:300])
+    machine_before = kept_machine.read_text()
+    broken_guard = kept_guard.replace("trusted_authors:", "other_authors:")
+    guard_file.write_text(broken_guard)
+    unwritable = t3map("acme/shop", MAP_UUID, good, CHIEF)
+    run.step("t3code automap: when guard.yaml cannot take the mapping, t3 map refuses and leaves guard.yaml and machine.yaml exactly as they were, so the two never disagree",
+             unwritable[0] == 1 and kept_machine.read_text() == machine_before and guard_file.read_text() == broken_guard and "faker-kit: refused" in unwritable[2], unwritable[2][:160])
+    guard_file.write_text(kept_guard)
     kept_machine.unlink()
     guard_file.write_text(mapped_text)
     foreign_folder = run.team / "briefs" / "sep-crm"
