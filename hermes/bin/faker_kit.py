@@ -398,6 +398,8 @@ CI_NOTICE_TITLE = 80
 UPDATED_AT = re.compile(r"\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z")
 LOOP_ACTIONS = {"chief": ("show", "set", "digest", "migrate", "reconcile", "backfill", "close", "check", "align", "title", "ci", "asks", "story", "told"),
                 "project": ("show", "set", "migrate", "unit", "reconcile", "ready", "land", "backfill", "close", "check", "title", "thread")}
+# Why: owner decision, part 424: "the chief may start a session for a bot lacking a tool" (launch) and the kit maps a repo to its T3 project itself (t3).
+# Proof: the "t3code automap" steps in hermes/e2e/t3code_scenario.py show the chief's launch keeps the andon cord, project and brief refusals.
 ROLE_COMMANDS = {
     "project": {"launch", "merge", "status", "andon", "incidents", "issues", "loop", "news", "session", "item", "pickup", "host", "packet", "gateway", "batch", "webhooks", "t3"},
     "bootstrap": {"add-project", "launch", "status", "andon", "refresh", "import", "gateway", "webhooks", "t3"},
@@ -823,6 +825,8 @@ class Kit:
             checks.run(partial(self.refuse, found.refusal))
         return found
 
+    # Why: owner decision, part 424: a launch with no T3 project is unblocked by the bot that hit it; the owner's shell may still map by hand.
+    # Proof: the "t3code automap" steps in hermes/e2e/t3code_scenario.py refuse a forged, altered, other-bot or stale list, a project another repository holds and a bot's other repository.
     def t3_map(self, caller: Bot | None, repo: str, project: str, listing: bytes | None) -> dict:
         check_repo(repo)
         found = mapped_project(project)

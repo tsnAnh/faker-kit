@@ -493,9 +493,11 @@ def override_cases(run: Run, host: Host, bot: str, real: float) -> None:
     other_bots_list = t3map("acme/shop", MAP_UUID, good, seen=False)
     host.result("mcp__t3code__t3_project_list", {}, good.decode(), profile=bot)
     tampered = t3map("acme/shop", MAP_UUID, altered, seen=False)
-    run.step("t3code automap: a list the bot's guard never saw t3_project_list return (forged, another bot's, or edited) cannot map a repository",
-             all(code == 1 and "your guard saw in the last hour" in err for code, _, err in (forged, other_bots_list, tampered)) and guard_file.read_text() == unmapped,
-             " | ".join(err.strip()[:90] for _, _, err in (forged, other_bots_list, tampered)))
+    for label, attempt, why in (("forged: a list the guard never saw t3_project_list return", forged, "forged"),
+                                ("another bot's: a list only the chief's guard profile saw", other_bots_list, "other"),
+                                ("altered: a real list with one character changed", tampered, "altered")):
+        run.step(f"t3code automap: a bot's t3 map refuses a list that is {label}, and guard.yaml stays as it was",
+                 attempt[0] == 1 and "your guard saw in the last hour" in attempt[2] and guard_file.read_text() == unmapped, f"{why}: {attempt[2].strip()[:120]}")
     code, out, err = t3map("Acme/Shop", MAP_UUID.upper(), project_list({"id": MAP_UUID, "remote": "git@github.com:Acme/Shop.git"}))
     again = t3map("acme/shop", MAP_UUID, good)
     code2, mapped, err2 = prepare(run, "automap-unit.md", unit, bot, *flag)
@@ -571,9 +573,10 @@ def override_cases(run: Run, host: Host, bot: str, real: float) -> None:
     stranger_repo = t3map("acme/stranger", other_id, project_list(listed(other_id, "acme/stranger")), CHIEF)
     stale = t3map("acme/shop", MAP_UUID, good, later=2 * 3600)
     no_brief = run.kit("launch", "--project", "shop", "--brief-file", str(run.team / "briefs" / bot / "no-such-brief.md"), bot=CHIEF)
-    run.step("t3code automap: a list older than an hour cannot map a repository, and the chief's launch of a brief that does not exist is refused",
-             stale[0] == 1 and "your guard saw in the last hour" in stale[2] and guard_file.read_text() == mapped_text
-             and no_brief[0] == 1 and "cannot read" in no_brief[2], f"{stale[2][:100]} | {no_brief[2][:100]}")
+    run.step("t3code automap: a real list replayed more than an hour after the guard saw it cannot map a repository, and guard.yaml stays as it was",
+             stale[0] == 1 and "your guard saw in the last hour" in stale[2] and guard_file.read_text() == mapped_text, stale[2][:120])
+    run.step("t3code automap: the chief's launch of a brief that does not exist is refused",
+             no_brief[0] == 1 and "cannot read" in no_brief[2], no_brief[2][:120])
     run.clock = time.time()
     own_folder = run.kit("launch", "--project", "shop", "--brief-file", str(run.brief_for(CHIEF, "chief-own.md", unit + "NEEDS-MAC-TEST: no e2e fixture\n")), bot=CHIEF)
     run.step("t3code automap: a bot does not map a repository that is not a project on this machine, and the chief launches only a brief the project bot wrote in its own briefs folder",
@@ -621,11 +624,13 @@ def override_cases(run: Run, host: Host, bot: str, real: float) -> None:
     run.kit("andon", "clear")
     before_calls = claude_calls(run)
     forced = prepare(run, "chief-forced.md", unit + "NEEDS-MAC-TEST: no e2e fixture\n", CHIEF, *flag, writer=bot)
-    run.step("t3code automap: the chief's launch still refuses with no project, an unknown project and a pulled andon cord, and a chief's --backend t3code does not override the brief's no line",
-             no_project[0] == 1 and "name the project" in no_project[2] and unknown[0] == 1 and "no project nope" in unknown[2]
-             and cord[0] == 0 and pulled[0] == 1 and "nothing starts until it is cleared" in pulled[2]
-             and forced[0] == 0 and forced[1].get("backend") == "claude" and claude_calls(run) == before_calls + 1 and "--backend t3code ignored" in forced[1].get("notice", ""),
-             " | ".join(text[:90] for text in (no_project[2], unknown[2], pulled[2], json.dumps(forced[1])[:120])))
+    run.step("t3code automap: the chief's launch with no project or an unknown project is refused like a project bot's, and starts nothing",
+             no_project[0] == 1 and "name the project" in no_project[2] and unknown[0] == 1 and "no project nope" in unknown[2], f"{no_project[2][:90]} | {unknown[2][:90]}")
+    run.step("t3code automap: the chief's launch with the andon cord pulled is refused and starts nothing",
+             cord[0] == 0 and pulled[0] == 1 and "nothing starts until it is cleared" in pulled[2], pulled[2][:120])
+    run.step("t3code automap: a chief's --backend t3code does not override the brief's no line",
+             forced[0] == 0 and forced[1].get("backend") == "claude" and claude_calls(run) == before_calls + 1 and "--backend t3code ignored" in forced[1].get("notice", ""),
+             json.dumps(forced[1])[:160])
     for record in [*records(run, bot), *records(run, CHIEF)]:
         record.unlink()
     bots_file.write_text(kept_bots)
