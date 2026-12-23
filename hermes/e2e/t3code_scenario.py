@@ -32,6 +32,7 @@ NO_PROJECT = "no T3 project for acme/shop: call t3_project_list"
 MAP_STEP = "pipe that result to faker-kit t3 map acme/shop <project-id> --list-stdin, then run this launch again"
 MAP_UUID = "8d1a3c52-6f0e-4b7a-9c1d-2e5f7a9b0c13"
 CHIEF = "ba-truong"
+TOOL_SCHEMAS = json.loads((Path(__file__).parent / "fixtures" / "t3code-0.1.15-model-selection.json").read_text())["tools"]
 
 
 def dispatch(run: Run, config: object) -> None:
@@ -72,6 +73,19 @@ def prepare(run: Run, name: str, text: str, bot: str, *flags: str, writer: str |
 
 def call_args(printed: dict) -> dict:
     return dict(printed["call"]["args"])
+
+
+def schema_errors(schema: dict, value: object, at: str = "modelSelection") -> list[str]:
+    unknown = sorted(set(schema) - {"type", "properties", "required"})
+    if unknown or schema.get("type") not in (None, "object"):
+        return [f"{at}: this check cannot read {unknown or schema['type']}"]
+    if schema and not isinstance(value, dict):
+        return [f"{at}: {value!r} is not of type 'object'"]
+    found = [f"{at}.{name}: required" for name in schema.get("required", []) if name not in value]
+    for name, inner in schema.get("properties", {}).items():
+        if isinstance(value, dict) and name in value:
+            found += schema_errors(inner, value[name], f"{at}.{name}")
+    return found
 
 
 def refusal_cases(run: Run, bot: str) -> None:
@@ -408,8 +422,14 @@ def flag_cases(run: Run, host: Host, bot: str) -> None:
              err or err2 or json.dumps(opus_alias)[:300])
     efforts = {name: prepare(run, f"effort-{name}.md", "/faker-mode\n\nGOAL: unit effort.\n", bot, "--model", "claude-opus-5-5", "--effort", name) for name in ("high", "xhigh")}
     run.step("t3code: an explicit effort is carried in modelSelection options exactly as asked, with no cloud ceiling and no default in its place",
-             all(out[0] == 0 and out[1]["call"]["args"]["modelSelection"] == {**opus, "options": [{"id": "effort", "value": name}]} and out[1].get("effort") == name
+             all(out[0] == 0 and out[1]["call"]["args"]["modelSelection"] == {**opus, "options": {"effort": name}} and out[1].get("effort") == name
                  for name, out in efforts.items()), json.dumps({k: v[1].get("call", {}).get("args", {}).get("modelSelection") or v[2] for k, v in efforts.items()})[:300])
+    selection = efforts["high"][1].get("call", {}).get("args", {}).get("modelSelection")
+    rejected = {tool: schema_errors(schema, selection) for tool, schema in TOOL_SCHEMAS.items()}
+    run.step("t3code: a prepared modelSelection with an effort fits the input schema T3 0.1.15 advertises for t3_thread_launch and t3_thread_configure",
+             selection is not None and not any(rejected.values()), json.dumps(rejected))
+    effort_readbacks(run, bot)
+    effort_limits(run, bot)
     kept = len(records(run, bot))
     unsupported = {name: prepare(run, f"unsupported-{index}.md", "/faker-mode\n\nGOAL: unit unsupported.\n", bot, *flags)
                    for index, (name, flags) in enumerate((("haiku", ["--model", "haiku"]), ("ultra", ["--effort", "ultra"]), ("gpt-5", ["--model", "gpt-5"])))}
@@ -419,6 +439,55 @@ def flag_cases(run: Run, host: Host, bot: str) -> None:
     code, shown, err = prepare(run, "noted-flags-check.md", "/faker-mode\n\nGOAL: unit noted flags check.\n", bot, "--check", "--model", "haiku")
     run.step("t3code: launch --check lists the unsupported model and writes no prepared launch",
              len(records(run, bot)) == kept and code == 0 and shown.get("ok") is False and "--model haiku" in " ".join(shown.get("problems", [])), err or json.dumps(shown)[:300])
+
+
+def effort_readbacks(run: Run, bot: str) -> None:
+    thread = {"id": "t-1", "providerInstanceId": "claudeAgent", "model": "claude-opus-5-5"}
+    ran = {"ordinal": 1, "providerInstanceId": "claudeAgent", "model": "claude-opus-5-5", "executedModel": "claude-opus-5-5"}
+
+    def verify(seen: dict) -> tuple[int, dict, str]:
+        code, out, err = run.kit("session", "verify", "effort-high", bot=bot, stdin=json.dumps({**seen, "recentRuns": [ran]}).encode())
+        return code, json.loads(out) if code == 0 else {}, err.strip()
+
+    def selected(options: object) -> dict:
+        return {"threadId": "t-1", "modelSelection": {"instanceId": "claudeAgent", "model": "claude-opus-5-5", "options": options}}
+
+    def shapes(value: str) -> dict:
+        listed, mapped = [{"id": "thinking", "value": True}, {"id": "effort", "value": value}], {"thinking": True, "effort": value}
+        return {"configure list": selected(listed), "configure object": selected(mapped),
+                "thread list": {"thread": {**thread, "options": listed}}, "thread object": {"thread": {**thread, "options": mapped}}}
+
+    same = {name: verify(seen) for name, seen in shapes("high").items()}
+    run.step("t3code verify: an effort the thread shows, as a list or an object, is compared and the run is verified when it is the one asked",
+             all(code == 0 and out.get("status") == "verified" and out["fields"].get("effort") == "verified" for code, out, _ in same.values()), json.dumps(same)[:600])
+    other = {name: verify(seen) for name, seen in shapes("low").items()}
+    run.step("t3code verify: another effort on the thread, as a list or an object, fails the run",
+             all(code == 1 and "FAILED" in err and "effort differ" in err for code, _, err in other.values()), json.dumps({k: v[2][:90] for k, v in other.items()}))
+    hidden = verify({"thread": thread})
+    run.step("t3code verify: a thread read that shows no effort reports effort as not verified",
+             hidden[0] == 0 and hidden[1].get("status") == "not_verified" and hidden[1].get("unverified") == ["effort"], json.dumps(hidden)[:300])
+    path = next(p for p in records(run, bot) if json.loads(p.read_text()).get("unit") == "effort-high")
+    record = json.loads(path.read_text())
+    record["call"]["modelSelection"]["options"] = [{"id": "effort", "value": "high"}]
+    path.write_text(json.dumps(record))
+    old = {"same": verify(shapes("high")["thread object"]), "other": verify(shapes("low")["thread list"])}
+    run.step("t3code verify: a prepared launch stored with the older list of options is still read and compared",
+             old["same"][0] == 0 and old["same"][1].get("status") == "verified" and old["other"][0] == 1 and "effort differ" in old["other"][2], json.dumps(old)[:300])
+
+
+def effort_limits(run: Run, bot: str) -> None:
+    def asked(index: int, model: str, effort: str) -> tuple[int, dict, str]:
+        return prepare(run, f"limit-{index}.md", "/faker-mode\n\nGOAL: unit effort limit.\n", bot, "--model", model, "--effort", effort)
+
+    kept = len(records(run, bot))
+    cases = (("claude-haiku-4-5", "low"), ("claude-haiku-4-5-20251001", "high"), ("claude-opus-4-5", "xhigh"), ("claude-opus-4-6", "xhigh"), ("claude-sonnet-4-6", "xhigh"))
+    refused = {f"{model} {effort}": asked(index, model, effort) for index, (model, effort) in enumerate(cases)}
+    run.step("t3code: an effort T3 does not offer for the model is refused with nothing prepared",
+             all(code == 1 and "not supported on T3 Code" in err for code, _, err in refused.values()) and len(records(run, bot)) == kept,
+             json.dumps({k: v[2][:120] for k, v in refused.items()}))
+    taken = asked(len(cases), "claude-sonnet-4-6", "max")
+    run.step("t3code: an effort T3 offers for an older model is still prepared",
+             taken[0] == 0 and taken[1]["call"]["args"]["modelSelection"].get("options") == {"effort": "max"}, taken[2] or json.dumps(taken[1])[:300])
 
 
 def override_cases(run: Run, host: Host, bot: str, real: float) -> None:

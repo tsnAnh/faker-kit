@@ -14,7 +14,7 @@ if TYPE_CHECKING:
     from run_dispatch_e2e import Run
 
 INSTANCE, MODEL = "claude_a_nhat", "claude-opus-5-5"
-SELECTION = {"instanceId": INSTANCE, "model": MODEL, "options": [{"id": "effort", "value": "high"}]}
+SELECTION = {"instanceId": INSTANCE, "model": MODEL, "options": {"effort": "high"}}
 EXACT = ("--instance", INSTANCE, "--model", MODEL, "--effort", "high")
 BRANCH = "claude/duet-x1"
 REVIEW = f"Review PaI Duet's change.\nDELIVERABLE: review\nREVIEW-REF: {BRANCH}\n"

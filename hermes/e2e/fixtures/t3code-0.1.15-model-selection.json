@@ -1,0 +1,33 @@
+{
+  "source": "github.com/pingdotgg/t3code tag v0.1.15: tools/list input schema of modelSelection, produced by running advertisedJsonSchema (apps/server/src/mcp/advertisedJsonSchema.ts) on ProjectToolkit t3_thread_launch and ThreadToolkit t3_thread_configure",
+  "tools": {
+    "t3_thread_launch": {
+      "type": "object",
+      "properties": {
+        "provider": {},
+        "instanceId": {},
+        "model": {},
+        "options": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "model"
+      ]
+    },
+    "t3_thread_configure": {
+      "type": "object",
+      "properties": {
+        "provider": {},
+        "instanceId": {},
+        "model": {},
+        "options": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "model"
+      ]
+    }
+  }
+}
