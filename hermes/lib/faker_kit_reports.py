@@ -24,6 +24,7 @@ STATE_FIELD = "Session-state"
 NOTE_FIELD = "Session-note"
 FOLDER = "reports"
 LOCK = ".lock"
+RETIRED = "retired"
 VERSION = 1
 LAUNCHED = "launched"
 WORKING = "working"
@@ -120,6 +121,7 @@ class Report:
     summary_at: float | None = None
     alive: float | None = None
     beats: bool = False
+    first_at: float | None = None
 
     @property
     def heard_at(self) -> float:
@@ -208,14 +210,14 @@ def read_report(path: Path) -> Report | None:
                   explicit if isinstance(explicit, str) else None, text_of(data.get("explicit_note")), number(data.get("explicit_at")),
                   number(data.get("answering")), number(data.get("answered")), bound if isinstance(bound, int) and not isinstance(bound, bool) else None,
                   text_of(data.get("head")), text_of(data.get("summary")), number(data.get("summary_at")),
-                  number(data.get("alive")), data.get("beats") is True)
+                  number(data.get("alive")), data.get("beats") is True, number(data.get("first_at")))
 
 
 def fields_of(report: Report) -> dict[str, object]:
     return {"version": VERSION, "unit": report.unit, "nonce": report.nonce, "launched": report.launched, "session": report.session, "state": report.state, "note": report.note,
             "at": report.at, "explicit_state": report.explicit_state, "explicit_note": report.explicit_note, "explicit_at": report.explicit_at,
             "answering": report.answering, "answered": report.answered, "pr": report.pr, "head": report.head,
-            "summary": report.summary, "summary_at": report.summary_at, "alive": report.alive, "beats": report.beats}
+            "summary": report.summary, "summary_at": report.summary_at, "alive": report.alive, "beats": report.beats, "first_at": report.first_at}
 
 
 def parse_report(raw: bytes, known: tuple[str, ...] = ()) -> Fields:
@@ -313,7 +315,7 @@ class SessionReports:
                 raise ReportRefused("the report is not for this unit's current launch")
             now = self.now()
             known = session or found.session
-            found = replace(found, alive=now if heard else found.heard_at)
+            found = replace(found, alive=now if heard else found.heard_at, first_at=found.first_at or (now if heard else None))
             said = bool(summary) and summary != found.summary
             if said:
                 found = replace(found, summary=summary, summary_at=now)
@@ -336,7 +338,7 @@ class SessionReports:
                 raise ReportRefused("the report is not for this unit's current launch")
             now = self.now()
             started = found if found.reported else replace(found, state=WORKING, at=now)
-            self.write(replace(started, alive=now, beats=True))
+            self.write(replace(started, alive=now, beats=True, first_at=found.first_at or now))
             return Outcome(WORKING, False, False)
 
     def begin_answer(self, unit: str) -> Report:
@@ -358,19 +360,47 @@ class SessionReports:
         found = [read_report(path) for path in sorted(self.folder.glob("*.json"))] if self.folder.is_dir() else []
         return [report for report in found if report is not None]
 
+    def history(self, since: float) -> tuple[list[Report], list[Path]]:
+        found: list[Report] = []
+        unreadable: list[Path] = []
+        if not self.folder.is_dir():
+            return found, unreadable
+        with self.locked():
+            for path in (*sorted(self.folder.glob("*.json")), *sorted((self.folder / RETIRED).glob("*.json"))):
+                report = read_report(path)
+                if report is not None:
+                    found.append(report)
+                elif path.stat().st_mtime >= since:
+                    unreadable.append(path)
+        return found, unreadable
+
     def prune(self, keep: Collection[str]) -> list[str]:
         removed: list[str] = []
         if not self.folder.is_dir():
             return removed
         with self.locked():
             now = self.now()
-            for path in sorted(self.folder.glob("*.json")):
-                report = read_report(path)
-                if report is None or path.name.startswith(".") or (report.unit not in keep or now - max(report.at, report.heard_at, report.launched) >= KEEP_SECONDS):
+            retired = self.folder / RETIRED
+            for path in sorted(retired.glob("*.json")):
+                if expired(path, read_report(path), now):
                     with contextlib.suppress(OSError):
                         path.unlink()
+            for path in sorted(self.folder.glob("*.json")):
+                report = read_report(path)
+                if report is None or path.name.startswith(".") or report.unit not in keep or expired(path, report, now):
+                    with contextlib.suppress(OSError):
+                        if path.name.startswith(".") or expired(path, report, now):
+                            path.unlink()
+                        else:
+                            retired.mkdir(mode=0o700, exist_ok=True)
+                            path.replace(retired / path.name)
                     removed.append(path.stem)
         return removed
+
+
+def expired(path: Path, report: Report | None, now: float) -> bool:
+    last = path.stat().st_mtime if report is None else max(report.at, report.heard_at, report.launched)
+    return now - last >= KEEP_SECONDS
 
 
 def crossings(reports: list[Report], now: float) -> dict[str, str]:
