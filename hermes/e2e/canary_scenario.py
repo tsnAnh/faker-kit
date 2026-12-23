@@ -15,6 +15,8 @@ from faker_kit_canary import day_of, key_for, line_for
 from faker_kit_reports import SessionReports
 from kanban_scenario import BOT, CHIEF, PROJECT, REPO, Board, ledger
 from metrics_scenario import bot_records, chief_records
+from pickup_scenario import cron
+from session_reports_scenario import STATUS_RULE
 
 if TYPE_CHECKING:
     from run_dispatch_e2e import Run
@@ -26,6 +28,7 @@ DAY = 86400
 STAMP = "%Y-%m-%dT%H:%M:%SZ"
 TASK = "Canary task for project"
 FAULT = "Canary fault:"
+HOOK_KEY = "kit-webhook-secret-for-the-canary-prune"
 OUTCOME = '[message_agent outcome from the scheduled job "Canary", not your user. That run sent a request to @{bot} and has ended.]\n\nOutcome: @{bot} {what}.\nStatus: settled'
 CANARY = '\ncanary:\n  bot: {bot}\n  at: "09:00"\n'
 
@@ -266,6 +269,125 @@ def canary_scenario(run: Run, machine_yaml: str) -> None:
              BOT in without_canary["bots"] and BOT not in with_canary["bots"]
              and not any(part["project"] == PROJECT for part in with_canary["chief"]["parts"]) and any(part["project"] == PROJECT for part in without_canary["chief"]["parts"]),
              f"{sorted(with_canary['bots'])} / {sorted(without_canary['bots'])}")
+
+
+def prune_scenario(run: Run, machine_yaml: str) -> None:
+    os.environ["TZ"] = "UTC"
+    time.tzset()
+    bots = run.team / "bots.yaml"
+    bots.write_text(bots.read_text().replace("bots:\n", f"bots:\n  {CHIEF}:\n    role: chief\n", 1))
+    (run.hermes / "profiles" / CHIEF).mkdir(parents=True, exist_ok=True)
+    (run.team / "machine.yaml").write_text(machine_yaml + CANARY.format(bot=BOT))
+    with (run.hermes / ".env").open("a") as env_file:
+        env_file.write(f"\nFAKER_KIT_WEBHOOK_SECRET_{BOT.upper().replace('-', '_')}={HOOK_KEY}\n")
+    run.update_gh(lambda state: state.update(pulls=[]))
+    run.clock += HOUR
+    morning = run.clock
+    Board(run)
+    chat = run.hermes / "profiles" / CHIEF / "state.db"
+    assert run.kit("pickup", "off", bot=CHIEF, tool=cron)[0] == 0
+    assert run.kit("loop", "migrate", "--apply", bot=CHIEF)[0] == 0
+    assert run.kit("loop", "migrate", "--apply", tool=cron)[0] == 0
+
+    def tick() -> tuple[int, dict, str]:
+        code, out, err = run.kit("canary", "tick", bot=CHIEF)
+        return code, json.loads(out) if code == 0 else {}, err
+
+    def status() -> dict:
+        return json.loads(run.kit("canary", "--json", bot=CHIEF)[1])
+
+    def stamp(moment: float) -> str:
+        return time.strftime(STAMP, time.gmtime(moment))
+
+    def line() -> str:
+        return line_for(day_of(run.clock), key_for(day_of(run.clock), REPO))
+
+    def stored(unit: str) -> Path:
+        return run.team / "reports" / BOT / f"{unit}.json"
+
+    def launch(unit: str) -> dict[str, str]:
+        assert run.kit("loop", "unit", unit, "--title", f"Visitors see {unit}", tool=cron)[0] == 0
+        brief = str(run.brief(f"{unit}.md", f"/faker-mode\n\nGOAL: {unit}.\n"))
+        code, _, err = run.kit("launch", "--brief-file", brief, tool=cron)
+        assert code == 0, err
+        rule = STATUS_RULE.search(json.loads(run.claude_log.read_text().splitlines()[-1])["argv"][-1])
+        assert rule is not None
+        return {"unit": unit, "launch": rule.group(4), "key": rule.group(5)}
+
+    def report(session: dict[str, str], state: str) -> None:
+        body = {**session, "state": state, "note": ""}
+        code, _, err = run.kit("session", "report", stdin=json.dumps(body).encode(), tool=cron)
+        assert code == 0, err
+
+    def merged_pull(number: int, unit: str) -> None:
+        head, text, now = f"{number:040x}", line(), stamp(run.clock)
+
+        def change(state: dict) -> None:
+            done = {"created_at": now, "merged_at": now, "state": "closed", "merge_commit_sha": head}
+            state["pulls"].append({**run.pull(number, head), **done, "body": f"Unit: {unit}\n\nchange", "branch": f"claude/{unit}"})
+            state["files"]["canary.txt"] = text + "\n"
+        run.update_gh(change)
+
+    def prune() -> list[str]:
+        code, out, err = run.kit("loop", "reconcile", tool=cron)
+        assert code == 0, err
+        return json.loads(out).get("reports_pruned", [])
+
+    def answered() -> None:
+        with contextlib.closing(sqlite3.connect(chat)) as store, store:
+            store.execute("CREATE TABLE IF NOT EXISTS messages (role TEXT, content TEXT, timestamp REAL)")
+            store.execute("INSERT INTO messages VALUES ('user', ?, ?)", (OUTCOME.format(bot=BOT, what="answered"), run.clock))
+
+    assert tick()[1]["kind"] == "task"
+    run.clock += 2 * MINUTE
+    fast = launch("canary-fast")
+    run.clock += MINUTE
+    report(fast, "working")
+    answered()
+    run.clock += 2 * MINUTE
+    merged_pull(1, "canary-fast")
+    run.clock += MINUTE
+    report(fast, "done")
+    pruned = prune()
+    code, said, err = tick()
+    row = (status()["history"] or [{}])[-1]
+    run.step("a session that launches, reports, opens, merges and has its report pruned between two ticks passes with the times of each step's first record",
+             "canary-fast" in pruned and not stored("canary-fast").exists() and code == 0 and said["kind"] is None and row.get("ok") is True
+             and row["durations"] == {"launched": 2 * MINUTE, "reported": MINUTE, "opened": 2 * MINUTE, "merged": 0, "answered": 3 * MINUTE}, json.dumps([pruned, said, row, err])[:400])
+
+    run.clock = morning + DAY
+    assert tick()[1]["kind"] == "task"
+    launch("canary-mute")
+    answered()
+    merged_pull(2, "canary-mute")
+    pruned = prune()
+    waiting = tick()[1]
+    run.clock += 31 * MINUTE
+    mute = tick()[1]
+    run.step("a pruned session that never reported still fails the day at the reported step",
+             "canary-mute" in pruned and waiting["kind"] is None and mute["kind"] == "fault" and mute["stage"] == "reported", json.dumps([pruned, waiting, mute])[:400])
+
+    run.clock = morning + 2 * DAY
+    assert tick()[1]["kind"] == "task"
+    run.clock += 31 * MINUTE
+    none = tick()[1]
+    run.step("a day with no session launched fails at the launched step, whatever earlier days left behind",
+             none["kind"] == "fault" and none["stage"] == "launched", json.dumps(none)[:300])
+
+    run.clock = morning + 3 * DAY
+    assert tick()[1]["kind"] == "task"
+    report(launch("canary-torn"), "working")
+    stored("canary-torn").write_text("{")
+    os.utime(stored("canary-torn"), (run.clock, run.clock))
+    run.clock += 31 * MINUTE
+    live = tick()
+    merged_pull(3, "canary-torn")
+    pruned = prune()
+    kept = tick()
+    days = len(status()["history"])
+    run.step("an unreadable session record stops the tick with a message naming it, before and after the prune, and no step is called missed",
+             "canary-torn" in pruned and all(code == 1 and "canary-torn.json cannot be read" in err and "move it aside" in err for code, _, err in (live, kept))
+             and days == 3 and status()["stage"] == "asked", json.dumps([live, kept, days])[:400])
 
 
 def render_gates(run: Run) -> tuple[Path, Path]:

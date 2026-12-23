@@ -3,6 +3,7 @@
   "canary": 8.0,
   "canary-gate": 8.0,
   "canary-install": 40.0,
+  "canary-prune": 8.0,
   "card-prefixes": 12.0,
   "card-refs": 8.0,
   "card-refs-backfill": 8.0,

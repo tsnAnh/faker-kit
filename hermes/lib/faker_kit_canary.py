@@ -310,13 +310,17 @@ class GithubWorld:
         return self.failed(since)
 
     def seen(self, line: str, asked_at: float) -> Seen:
-        launched = sorted((r for r in self.reports.all() if r.launched >= asked_at and not r.unit.endswith(VERIFY_SUFFIX)), key=lambda r: r.launched)
+        reports, unreadable = self.reports.history(asked_at)
+        launched = sorted((r for r in reports if r.launched >= asked_at and not r.unit.endswith(VERIFY_SUFFIX)), key=lambda r: r.launched)
         report = launched[0] if launched else None
         reported = report.effective if report is not None else None
+        torn = [path for path in unreadable if not path.stem.endswith(VERIFY_SUFFIX)]
+        if torn and reported is None:
+            raise Refused(f"the coding session's record {torn[0]} cannot be read; move it aside and the next tick goes on")
         found = self.pulls_since(asked_at)
         pull = found[0] if found else None
         merged = stamp_of(pull.get("merged_at")) if pull else None
-        return Seen(report.launched if report else None, reported[2] if reported else None, self.answered(asked_at), report.unit if report else None,
+        return Seen(report.launched if report else None, (report.first_at or reported[2]) if report and reported else None, self.answered(asked_at), report.unit if report else None,
                     int(pull["number"]) if pull else None, str(pull.get("html_url") or "") or None if pull else None,
                     stamp_of(pull.get("created_at")) if pull else None, merged if merged is not None and self.landed(self.gh.default_branch(), line) else None)
 
