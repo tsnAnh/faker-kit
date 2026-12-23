@@ -35,7 +35,9 @@ It writes, under ~/.hermes:
   faker-kit                 a symlink to it next to the hermes executable, which is on every bot terminal's PATH
   profiles/<bot>/           for each bot in bots.yaml: SOUL.md, config, the guard plugin, its skill
 
-It stops before changing anything if a file it did not write is at one of the bin/ paths. A file it did not
+It needs Python 3.11+: HERMES_PYTHON when set, else the first usable of python3 on PATH, the one the current
+launcher runs on, Hermes's own, and python3.11 to 3.14 on PATH. It stops before changing anything if none is usable,
+or if a file it did not write is at one of the bin/ paths. A file it did not
 write next to the hermes executable is left alone with a warning.
 USAGE
 }
@@ -92,30 +94,90 @@ if { [ -e "$path" ] || [ -L "$path" ]; } && ! is_kit_wrapper "$path"; then
 fi
 
 usable_python() {
-  [ -n "$1" ] && "$1" -c 'import sys; assert sys.version_info >= (3, 9)' >/dev/null 2>&1
+  [ -n "$1" ] && "$1" -c 'import sys; sys.exit(sys.version_info < (3, 11))' >/dev/null 2>&1
+}
+launcher_python() {
+  local line sq="'" q="'\\''"
+  [ -f "$path" ] || return 0
+  while IFS= read -r line; do
+    [[ $line == py=\'*\' ]] || continue
+    line=${line#py=\'}
+    line=${line%\'}
+    printf '%s\n' "${line//"$q"/$sq}"
+    return 0
+  done < "$path"
+}
+python_candidates() {
+  local shebang=''
+  command -v python3 || true
+  launcher_python
+  IFS= read -r shebang < "$(command -v hermes)" || true
+  case $shebang in
+    '#!'/*python*) printf '%s\n' "${shebang#\#!}" ;;
+  esac
+  type -aP python3.14 python3.13 python3.12 python3.11 python3 || true
 }
 py=''
 if [ "${HERMES_PYTHON+x}" = x ]; then
   py=$HERMES_PYTHON
-  usable_python "$py" || die "HERMES_PYTHON must name an executable Python 3.9+"
+  usable_python "$py" || die "HERMES_PYTHON must name an executable Python 3.11+; nothing was changed"
 else
-  candidate=$(command -v python3 || true)
-  if usable_python "$candidate"; then
-    py=$candidate
-  else
-    IFS= read -r shebang < "$(command -v hermes)" || true
-    case $shebang in
-      '#!'/*python*) candidate=${shebang#\#!} ;;
-      *) candidate='' ;;
-    esac
-    usable_python "$candidate" || die "No usable Python 3.9+; install one or set HERMES_PYTHON to its executable path"
-    py=$candidate
-  fi
+  while IFS= read -r candidate; do
+    if usable_python "$candidate"; then
+      py=$candidate
+      break
+    fi
+  done < <(python_candidates)
+  [ -n "$py" ] || die "No usable Python 3.11+; install one or set HERMES_PYTHON to its executable path; nothing was changed"
 fi
+
+previous=''
+read -r previous 2>/dev/null < "$kit_home/installed-ref" || true
+if ! [[ $previous =~ ^[0-9a-f]{40}$ ]] || [ "$previous" = "$ref" ] || ! git -C "$kit" cat-file -e "$previous^{commit}" 2>/dev/null; then
+  previous=''
+fi
+kept_launcher=''
+profiles_touched=''
+committed=''
+restore_previous() {
+  [ -z "$kept_launcher" ] || mv -f "$kept_launcher" "$path" || return 1
+  bash "$here/../plugins/trust-ladder/skills/setup-cloud-agents/scripts/install-kit-skills.sh" \
+    --ref "$previous" --source "$kit" --checkout "$kit" --dest "$kit_home/all-skills" >/dev/null 2>&1 || return 1
+}
+on_exit() {
+  local status=$? config=() note=''
+  trap - EXIT
+  rm -f "$path.tmp.$$"
+  if [ -z "$committed" ] && [ -n "$previous" ]; then
+    [ "$status" != 0 ] || status=1
+    if ! restore_previous; then
+      note="could not restore the previous kit; run install.sh --ref $previous"
+    else
+      note="kept the previous kit at $previous"
+      if [ -n "$profiles_touched" ]; then
+        [ ! -f "$machine" ] || config=(--config "$machine")
+        local again=0
+        owner_kit "$py" "$kit/hermes/bin/faker_kit.py" install ${config[@]+"${config[@]}"} >/dev/null 2>&1 || again=$?
+        case $again in
+          0|5) ;;
+          *) note="$note; its bot profiles were not rewritten, so run install.sh again once the cause is fixed" ;;
+        esac
+      fi
+    fi
+    printf 'install.sh: %s\n' "$note" >&2
+  fi
+  [ -z "$kept_launcher" ] || rm -f "$kept_launcher"
+  exit "$status"
+}
 
 mkdir -p "$root/bin"
 mkdir -p "$kit_home"
 chmod 700 "$kit_home"
+trap on_exit EXIT
+if [ -n "$previous" ] && usable_python "$(launcher_python)"; then
+  cp -p "$path" "$path.previous.$$"
+  kept_launcher=$path.previous.$$
+fi
 bash "$here/../plugins/trust-ladder/skills/setup-cloud-agents/scripts/install-kit-skills.sh" \
   --ref "$ref" --source "$source" --checkout "$kit" --dest "$kit_home/all-skills" >/dev/null
 [ "$(git -C "$kit" rev-parse HEAD)" = "$ref" ] || die "kit checkout is not at $ref"
@@ -127,7 +189,7 @@ if [ ! -f "$kit_home/guard.yaml" ]; then
   printf 'wrote %s; set trusted_authors to your GitHub login\n' "$kit_home/guard.yaml"
 fi
 
-printf '#!/usr/bin/env bash\nexport FAKER_KIT_HOME=%s\npy=%s\n[ -x "$py" ] || py=$(command -v python3) || { echo "faker-kit: no python3 to run it" >&2; exit 1; }\nexec "$py" %s "$@"\n' \
+printf '#!/usr/bin/env bash\nexport FAKER_KIT_HOME=%s\npy=%s\n[ -x "$py" ] || { py=$(command -v python3) && "$py" -c "import sys; sys.exit(sys.version_info < (3, 11))"; } || { echo "faker-kit: its Python is gone and it needs Python 3.11+; run hermes/install.sh again" >&2; exit 1; }\nexec "$py" %s "$@"\n' \
   "$(shell_quote "$kit_home")" "$(shell_quote "$py")" "$(shell_quote "$pkg/bin/faker_kit.py")" > "$path.tmp.$$"
 chmod 755 "$path.tmp.$$"
 mv -f "$path.tmp.$$" "$path"
@@ -168,6 +230,7 @@ owner_kit() {
 }
 runner_failed=''
 projects_failed=''
+profiles_touched=1
 if [ -f "$machine" ]; then
   install_status=0
   owner_kit "$py" "$pkg/bin/faker_kit.py" install --config "$machine" ${bootstrap_bot:+--bootstrap-bot "$bootstrap_bot"} ${model:+--model "$model"} ${provider:+--provider "$provider"} ${claude_subscription:+--claude-subscription} >/dev/null \
@@ -199,8 +262,11 @@ write_record() {
 if [ -z "$runner_failed" ] && [ -z "$projects_failed" ]; then
   write_record kit-source "$source"
   write_record installed-ref "$ref"
+  committed=1
 fi
 
-printf 'faker-kit Hermes module installed at kit %s.\n' "$ref"
+if [ -z "$runner_failed$projects_failed" ] || [ -z "$previous" ]; then
+  printf 'faker-kit Hermes module installed at kit %s.\n' "$ref"
+fi
 [ -z "$runner_failed" ] || die "the CI runner services were not refreshed; fix the cause, then run install.sh again"
-[ -z "$projects_failed" ] || die "the kit is installed, but a project's launch checkout was not prepared (named above); fix the cause, then run faker-kit refresh or install.sh again"
+[ -z "$projects_failed" ] || die "a project's launch checkout was not prepared (named above); fix the cause, then run faker-kit refresh or install.sh again"
