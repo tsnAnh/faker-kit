@@ -337,7 +337,7 @@ def path_without_python(into: Path) -> None:
     into.mkdir()
     for folder in (Path("/usr/bin"), Path("/bin")):
         for tool in folder.iterdir():
-            if not tool.name.startswith("python") and not (into / tool.name).exists():
+            if not tool.name.startswith("python") and not (into / tool.name).is_symlink():
                 (into / tool.name).symlink_to(tool)
 
 
