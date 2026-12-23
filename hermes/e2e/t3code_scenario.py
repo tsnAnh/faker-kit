@@ -481,7 +481,8 @@ def effort_limits(run: Run, bot: str) -> None:
 
     kept = len(records(run, bot))
     cases = (("claude-haiku-4-5", "low"), ("claude-haiku-4-5-20251001", "high"), ("claude-opus-4-5", "xhigh"), ("claude-opus-4-6", "xhigh"), ("claude-sonnet-4-6", "xhigh"),
-             ("claude-opus-4-6-20251117", "xhigh"), ("claude-sonnet-4-6-20251117", "xhigh"))
+             ("claude-opus-4-6-20251117", "xhigh"), ("claude-sonnet-4-6-20251117", "xhigh"),
+             ("claude-opus-4-6-20260101", "xhigh"))
     refused = {f"{model} {effort}": asked(index, model, effort) for index, (model, effort) in enumerate(cases)}
     run.step("t3code: an effort T3 does not offer for the model is refused with nothing prepared",
              all(code == 1 and "not supported on T3 Code" in err for code, _, err in refused.values()) and len(records(run, bot)) == kept,

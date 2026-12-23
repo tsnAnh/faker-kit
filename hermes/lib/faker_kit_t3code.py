@@ -27,9 +27,9 @@ UNIT_MAX_CHARS = 64
 EFFORT_OPTION = "effort"
 NO_XHIGH = tuple(level for level in EFFORT_LEVELS if level != "xhigh")
 T3_MODEL_EFFORTS = {
-    "claude-haiku-4-5": (), "claude-haiku-4-5-20251001": (), "claude-opus-4-5": NO_XHIGH, "claude-opus-4-6": NO_XHIGH,
-    "claude-opus-4-6-20251117": NO_XHIGH, "claude-sonnet-4-6": NO_XHIGH, "claude-sonnet-4-6-20251117": NO_XHIGH,
+    "claude-haiku-4-5": (), "claude-opus-4-5": NO_XHIGH, "claude-opus-4-6": NO_XHIGH, "claude-sonnet-4-6": NO_XHIGH,
 }
+DATE_SUFFIX = re.compile(r"-[0-9]{8}\Z")
 ORIGIN_PREFIX = "origin/"
 VERIFIED, MISMATCH, UNOBSERVABLE = "verified", "mismatch", "unobservable"
 DEFAULT_PROVIDER = "claudeAgent"
@@ -92,7 +92,7 @@ def requested_selection(settings: T3Settings, instance: str | None, model: str |
     claude = chosen.startswith("claude-")
     if effort is not None and (effort not in EFFORT_LEVELS or not claude):
         raise unsupported(f"--effort {shown(effort)}", f"a claude- model takes one of {', '.join(EFFORT_LEVELS)}")
-    offered = T3_MODEL_EFFORTS.get(chosen, EFFORT_LEVELS)
+    offered = T3_MODEL_EFFORTS.get(DATE_SUFFIX.sub("", chosen), EFFORT_LEVELS)
     if effort is not None and effort not in offered:
         fix = f"pass --effort as one of {', '.join(offered)}, or drop --effort" if offered else "it takes no effort, so drop --effort"
         raise unsupported(f"--effort {effort} on {chosen}", fix)
