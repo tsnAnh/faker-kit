@@ -25,6 +25,11 @@ SLUG = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}\Z")
 UNIT_CHARS = re.compile(r"[^a-z0-9-]+")
 UNIT_MAX_CHARS = 64
 EFFORT_OPTION = "effort"
+NO_XHIGH = tuple(level for level in EFFORT_LEVELS if level != "xhigh")
+T3_MODEL_EFFORTS = {
+    "claude-haiku-4-5": (), "claude-opus-4-5": NO_XHIGH, "claude-opus-4-6": NO_XHIGH, "claude-sonnet-4-6": NO_XHIGH,
+}
+DATE_SUFFIX = re.compile(r"-[0-9]{8}\Z")
 ORIGIN_PREFIX = "origin/"
 VERIFIED, MISMATCH, UNOBSERVABLE = "verified", "mismatch", "unobservable"
 DEFAULT_PROVIDER = "claudeAgent"
@@ -64,7 +69,7 @@ class Selection:
 
     @property
     def call(self) -> dict[str, object]:
-        options = {"options": [{"id": EFFORT_OPTION, "value": self.effort}]} if self.effort else {}
+        options = {"options": {EFFORT_OPTION: self.effort}} if self.effort else {}
         return {"instanceId": self.instance, "model": self.model, **options}
 
 
@@ -87,6 +92,10 @@ def requested_selection(settings: T3Settings, instance: str | None, model: str |
     claude = chosen.startswith("claude-")
     if effort is not None and (effort not in EFFORT_LEVELS or not claude):
         raise unsupported(f"--effort {shown(effort)}", f"a claude- model takes one of {', '.join(EFFORT_LEVELS)}")
+    offered = T3_MODEL_EFFORTS.get(DATE_SUFFIX.sub("", chosen), EFFORT_LEVELS)
+    if effort is not None and effort not in offered:
+        fix = f"pass --effort as one of {', '.join(offered)}, or drop --effort" if offered else "it takes no effort, so drop --effort"
+        raise unsupported(f"--effort {effort} on {chosen}", fix)
     if review and not claude:
         raise unsupported(f"a read-only review on {shown(chosen)}", "only the Claude provider's plan mode is verified; pass --model with a claude- name")
     return Selection(chosen_instance, chosen, effort)
@@ -278,6 +287,12 @@ def prepared_call(home: Path, bot: str, unit: str) -> dict[str, object]:
     return call
 
 
+def option_values(options: object) -> dict[object, object]:
+    if isinstance(options, dict):
+        return options
+    return {option.get("id"): option.get("value") for option in options if isinstance(option, dict)} if isinstance(options, list) else {}
+
+
 def judged(wanted: object, seen: list[object], proven: object) -> str:
     if any(found is not None and found != wanted for found in (*seen, proven)):
         return MISMATCH
@@ -293,6 +308,9 @@ def verify_thread(home: Path, bot: str, unit: str, raw: bytes) -> dict[str, obje
     except ValueError:
         raise Refused(f"the input is not the JSON that {READ_TOOL} returned: pipe that result to faker-kit session verify {unit}") from None
     thread = read["thread"] if isinstance(read, dict) and isinstance(read.get("thread"), dict) else read
+    configured = thread["modelSelection"] if isinstance(thread, dict) and isinstance(thread.get("modelSelection"), dict) else {}
+    if configured:
+        thread = {"model": configured.get("model"), "providerInstanceId": configured.get("instanceId"), **thread}
     if not isinstance(thread, dict) or not isinstance(thread.get("model"), str):
         raise Refused(f"the thread read shows no model, so nothing proves which model runs it: treat unit {unit} as failed and tell the owner")
     listed = read.get("recentRuns") if isinstance(read, dict) else None
@@ -305,8 +323,10 @@ def verify_thread(home: Path, bot: str, unit: str, raw: bytes) -> dict[str, obje
         "instance": judged(instance, [run.get("providerInstanceId") for run in runs], thread.get("providerInstanceId")),
         "model": judged(model, [thread["model"], *(run.get("model") for run in runs), *earlier], executed),
     }
-    if any(option.get("id") == EFFORT_OPTION for option in selection.get("options") or ()):
-        fields["effort"] = UNOBSERVABLE
+    effort = option_values(selection.get("options")).get(EFFORT_OPTION)
+    if effort is not None:
+        found = option_values(configured.get("options", thread.get("options"))).get(EFFORT_OPTION)
+        fields["effort"] = judged(effort, [], found)
     fields.update({name: judged(call[name], [], thread.get(name)) for name in REVIEW_MODES if name in call})
     wanted = f"{instance}/{model}"
     report: dict[str, object] = {"unit": unit, "requested": wanted, "model": shown(thread["model"]), "executedModel": shown(executed) if executed is not None else None, "fields": fields}
