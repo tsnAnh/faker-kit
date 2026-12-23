@@ -3,9 +3,12 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import json
+import os
+import shlex
 import shutil
 import stat
 import subprocess
+import sys
 from collections.abc import Callable
 from pathlib import Path
 
@@ -108,12 +111,12 @@ def refresh_scenario(work: Path, step: Step, base_env: dict[str, str], fake_herm
     failed = refresh({"E2E_HERMES_CONFIG_FAIL": "1"})
     retried = refresh({"E2E_HERMES_CONFIG_FAIL": "1"})
     step("an install that fails midway refuses with its last line, never claims the kit current, and tries again on the next refresh",
-         failed.returncode == 1 and "config set failed" in failed.stderr and installed() == second and head() == fixed
+         failed.returncode == 1 and "config set failed" in failed.stderr and installed() == second and head() == second
          and retried.returncode == 1 and "config set failed" in retried.stderr and not list(state.glob(".refresh-*")),
          (failed.stdout + failed.stderr).strip())
 
     recovered = refresh()
-    step("the next refresh after the cause is fixed reports the move from the last commit that fully installed, though the checkout already holds the new one",
+    step("the next refresh after the cause is fixed reports the move from the last commit that fully installed",
          recovered.returncode == 0 and recovered.stdout.strip() == f"kit moved {second[:12]} -> {fixed[:12]}" and installed() == fixed and head() == fixed
          and yaml.safe_load((hermes_home / "config.yaml").read_text())["updates"]["post_update_steps"]["faker-kit"]["timeout"] == 1801,
          (recovered.stdout + recovered.stderr).strip())
@@ -328,3 +331,123 @@ def refresh_claude_scenario(work: Path, step: Step, base_env: dict[str, str], fa
     plain = unit_refresh()
     step("a machine that does not use the subscription provider needs no claude: the same step moves the kit",
          plain.returncode == 0 and plain.stdout.strip() == f"kit moved {third[:12]} -> {fourth[:12]}" and installed() == fourth, (plain.stdout + plain.stderr).strip())
+
+
+def path_without_python(into: Path) -> None:
+    into.mkdir()
+    for folder in (Path("/usr/bin"), Path("/bin")):
+        for tool in folder.iterdir():
+            if not tool.name.startswith("python") and not (into / tool.name).is_symlink():
+                (into / tool.name).symlink_to(tool)
+
+
+def script(path: Path, text: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"#!/bin/sh\n{text}\n")
+    path.chmod(0o755)
+    return path
+
+
+def interpreter(path: Path, too_old_when: str, runs_scripts: bool) -> Path:
+    real = shlex.quote(sys.executable)
+    pretend = "import sys; sys.version_info = (3, 9, 6); exec(sys.argv.pop(1))"
+    script_line = f'exec {real} "$@"' if runs_scripts else 'echo "ImportError: cannot import name \'UTC\' from \'datetime\'" >&2; exit 1'
+    return script(path, f'''if {too_old_when}; then
+  if [ "$1" = -c ]; then shift; exec {real} -c "{pretend}" "$@"; fi
+  {script_line}
+fi
+exec {real} "$@"''')
+
+
+def install_python_scenario(work: Path, step: Step, base_env: dict[str, str], fake_hermes: Path, make_source: Callable[[Path], tuple[Path, str]]) -> None:
+    home = work / "home"
+    hermes_home = home / ".hermes"
+    state = hermes_home / "faker-kit"
+    source, first = make_source(work)
+    git(source, "branch", "-M", "main")
+    system = work / "system"
+    path_without_python(system)
+    script(work / "tools" / "hermes", f'exec {shlex.quote(sys.executable)} {shlex.quote(str(fake_hermes))} "$@"')
+    refuses = work / "newer-python-needed"
+    current = interpreter(work / "current" / "python3", f"[ -e {shlex.quote(str(refuses))} ]", runs_scripts=True)
+    old = interpreter(work / "old" / "python3", "true", runs_scripts=False)
+    other = interpreter(work / "other" / "python3", "false", runs_scripts=True)
+    wrapper = hermes_home / "bin" / "faker-kit"
+
+    def env_with(*pythons: Path, **extra: str) -> dict[str, str]:
+        path = os.pathsep.join([*(str(p.parent) for p in pythons), str(work / "tools"), str(system)])
+        env = {**base_env, "HOME": str(home), "FAKER_KIT_HOME": str(state), "PATH": path, **extra}
+        env.pop("HERMES_HOME", None)
+        if "HERMES_PYTHON" not in extra:
+            env.pop("HERMES_PYTHON", None)
+        return env
+
+    def install(ref: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["bash", str(source / "hermes" / "install.sh"), "--ref", ref, "--source", str(source), "--no-gateway"],
+                              env=env, capture_output=True, text=True, timeout=300)
+
+    def refresh(env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+        return subprocess.run([str(wrapper), "refresh"], env=env, capture_output=True, text=True, timeout=600)
+
+    def installed() -> str:
+        return (state / "installed-ref").read_text().strip()
+
+    def head() -> str:
+        return git(state / "kit", "rev-parse", "HEAD")
+
+    def runs_on(python: Path) -> bool:
+        return f"\npy='{python}'\n" in wrapper.read_text()
+
+    def works() -> bool:
+        return subprocess.run([str(wrapper), "--help"], env=env_with(old), capture_output=True, text=True, timeout=120).returncode == 0
+
+    def links_resolve() -> bool:
+        return all(link.exists() for link in (state / "all-skills").iterdir())
+
+    def said(done: subprocess.CompletedProcess[str]) -> str:
+        return (done.stdout + done.stderr).strip()[-400:]
+
+    done = install(first, env_with(current))
+    step("install.sh on a usable python3 writes a launcher that runs on it", done.returncode == 0 and runs_on(current) and works(), said(done))
+
+    second = commit(source, "hermes/templates/refresh-marker", "second\n", "second kit commit")
+    moved = refresh(env_with(old))
+    step("refresh with an older python3 first in PATH keeps the launcher's Python and moves the kit",
+         moved.returncode == 0 and installed() == second == head() and runs_on(current) and works(), said(moved))
+
+    third = commit(source, "hermes/templates/refresh-marker", "third\n", "third kit commit")
+    done = install(third, env_with(old))
+    step("install.sh with an older python3 first in PATH keeps the launcher's Python and moves the kit",
+         done.returncode == 0 and installed() == third == head() and runs_on(current) and works(), said(done))
+
+    fourth = commit(source, "hermes/templates/refresh-marker", "fourth\n", "fourth kit commit")
+    refresh(env_with(current, HERMES_PYTHON=str(old)))
+    before = tree_state(hermes_home)
+    explicit = [install(fourth, env_with(current, HERMES_PYTHON=str(old))), refresh(env_with(current, HERMES_PYTHON=str(old)))]
+    step("an unusable explicit HERMES_PYTHON is refused by install.sh and refresh with the version needed, though a usable python3 is in PATH, and nothing changes",
+         all(d.returncode == 1 and "HERMES_PYTHON must name an executable Python 3.11+" in d.stderr for d in explicit)
+         and tree_state(hermes_home) == before and installed() == third, " / ".join(said(d) for d in explicit))
+
+    refuses.touch()
+    none = [install(fourth, env_with(old)), refresh(env_with(old))]
+    step("with no usable Python, install.sh and refresh name the version needed and change nothing under ~/.hermes",
+         all(d.returncode == 1 and "No usable Python 3.11+" in d.stderr for d in none) and tree_state(hermes_home) == before and installed() == third == head(),
+         " / ".join(said(d) for d in none))
+    refuses.unlink()
+
+    launcher = wrapper.read_bytes()
+    git(source, "rm", "-q", "hermes/templates/refresh-marker")
+    (source / "plugins" / "pstack" / "skills" / "added").mkdir()
+    (source / "plugins" / "pstack" / "skills" / "added" / "SKILL.md").write_text("# added\n")
+    broken = commit(source, "hermes/bin/faker_kit.py", "raise SystemExit('this kit cannot install')\n", "a kit that fails after the checkout")
+    for entry, run_entry in (("install.sh", lambda: install(broken, env_with(other))), ("refresh", lambda: refresh(env_with(old)))):
+        failed = run_entry()
+        step(f"{entry} failing after the checkout leaves the previous launcher and kit working, at the commit installed-ref names",
+             failed.returncode == 1 and "this kit cannot install" in failed.stderr and installed() == third == head() and wrapper.read_bytes() == launcher
+             and (state / "kit" / "hermes" / "templates" / "refresh-marker").read_text() == "third\n" and links_resolve() and works()
+             and not list((hermes_home / "bin").glob("faker-kit.*")), said(failed))
+
+    current.unlink()
+    gone = subprocess.run([str(wrapper), "--help"], env=env_with(old), capture_output=True, text=True, timeout=120)
+    step("a launcher whose Python is gone refuses an older python3 in PATH and names the version needed",
+         gone.returncode == 1 and "needs Python 3.11+" in gone.stderr and "ImportError" not in gone.stderr, said(gone))

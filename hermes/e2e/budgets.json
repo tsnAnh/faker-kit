@@ -67,6 +67,7 @@
   "quiet-work": 8.0,
   "refresh": 28.0,
   "refresh-claude": 22.0,
+  "install-python": 30.0,
   "review": 20.0,
   "requirements-packet": 8.0,
   "requirements-packet-rules": 8.0,

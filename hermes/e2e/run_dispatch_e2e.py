@@ -5238,6 +5238,11 @@ def scenario_refresh_claude(c: Ctx) -> None:
     refresh_scenario.refresh_claude_scenario(c.root / "refresh-claude", run.step, run.env(), run.bin / "hermes", run.bin / "gh", run.bin / "claude", kit_source)
 
 
+def scenario_install_python(c: Ctx) -> None:
+    run = c.run()
+    refresh_scenario.install_python_scenario(c.root / "install-python", run.step, run.env(), run.bin / "hermes", kit_source)
+
+
 def scenario_owner_merge(c: Ctx) -> None:
     run = c.run()
     owner_merge_scenario(run)
@@ -5284,6 +5289,7 @@ SCENARIOS: dict[str, Callable[[Ctx], None]] = {
     "install-wrapper": lambda c: install_wrapper_scenario(c.run(), c.root / "install-wrapper"),
     "refresh": scenario_refresh,
     "refresh-claude": scenario_refresh_claude,
+    "install-python": scenario_install_python,
     "provider": lambda c: provider_scenario(c.run(), c.root / "provider"),
     "runner": lambda c: runner_scenario(c.run(), c.root / "runner"),
     "profile-approval": lambda c: profile_approval_scenario(c.run(), c.root / "profile-approval"),
