@@ -480,11 +480,15 @@ def effort_limits(run: Run, bot: str) -> None:
         return prepare(run, f"limit-{index}.md", "/faker-mode\n\nGOAL: unit effort limit.\n", bot, "--model", model, "--effort", effort)
 
     kept = len(records(run, bot))
-    cases = (("claude-haiku-4-5", "low"), ("claude-haiku-4-5-20251001", "high"), ("claude-opus-4-5", "xhigh"), ("claude-opus-4-6", "xhigh"), ("claude-sonnet-4-6", "xhigh"))
+    cases = (("claude-haiku-4-5", "low"), ("claude-haiku-4-5-20251001", "high"), ("claude-opus-4-5", "xhigh"), ("claude-opus-4-6", "xhigh"), ("claude-sonnet-4-6", "xhigh"),
+             ("claude-opus-4-6-20251117", "xhigh"), ("claude-sonnet-4-6-20251117", "xhigh"))
     refused = {f"{model} {effort}": asked(index, model, effort) for index, (model, effort) in enumerate(cases)}
     run.step("t3code: an effort T3 does not offer for the model is refused with nothing prepared",
              all(code == 1 and "not supported on T3 Code" in err for code, _, err in refused.values()) and len(records(run, bot)) == kept,
              json.dumps({k: v[2][:120] for k, v in refused.items()}))
+    unnamed = [name for name, (_, _, err) in refused.items()
+               if ("it takes no effort, so drop --effort" if "haiku" in name else "pass --effort as one of low, medium, high, max, or drop --effort") not in err]
+    run.step("t3code: a refused effort names what to pass instead", not unnamed, json.dumps({name: refused[name][2][-160:] for name in unnamed}))
     taken = asked(len(cases), "claude-sonnet-4-6", "max")
     run.step("t3code: an effort T3 offers for an older model is still prepared",
              taken[0] == 0 and taken[1]["call"]["args"]["modelSelection"].get("options") == {"effort": "max"}, taken[2] or json.dumps(taken[1])[:300])

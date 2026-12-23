@@ -94,7 +94,8 @@ def requested_selection(settings: T3Settings, instance: str | None, model: str |
         raise unsupported(f"--effort {shown(effort)}", f"a claude- model takes one of {', '.join(EFFORT_LEVELS)}")
     offered = T3_MODEL_EFFORTS.get(chosen, EFFORT_LEVELS)
     if effort is not None and effort not in offered:
-        raise unsupported(f"--effort {effort} on {chosen}", f"T3 offers it {', '.join(offered) or 'no effort'}")
+        fix = f"pass --effort as one of {', '.join(offered)}, or drop --effort" if offered else "it takes no effort, so drop --effort"
+        raise unsupported(f"--effort {effort} on {chosen}", fix)
     if review and not claude:
         raise unsupported(f"a read-only review on {shown(chosen)}", "only the Claude provider's plan mode is verified; pass --model with a claude- name")
     return Selection(chosen_instance, chosen, effort)
