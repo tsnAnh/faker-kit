@@ -269,7 +269,7 @@ from faker_kit_profiles import Profiles
 from faker_kit_prompt import brief_notice, ci_wait_notice, describe, placeholder_status, prompt_of, status_footer
 from faker_kit_public_path import Redirected, diagnose
 from faker_kit_quiet import QuietWork, quiet_work
-from faker_kit_ready import BULK_DRAFT_HOLD, DRAFT_HOLD, WRONG_BASE, draft_gate, mark_ready, ready_pass, unit_hold, unowned
+from faker_kit_ready import BULK_DRAFT_HOLD, DRAFT_HOLD, WRONG_BASE, draft_gate, mark_ready, ready_pass, unit_card, unit_hold, unowned
 from faker_kit_reconcile import CardPass, CardSettler, LoopSettler, Tracked, Unreadable, card_item, counts, ledger_items, mark_unit, reconcile, render, seen_pull, tsv_items
 from faker_kit_refresh import CURRENT_PREFIX, clean_source, exclusive, installed_commit, latest_main, recorded_source, refresh
 from faker_kit_refs import belongs_elsewhere, ensure_prefix, find_ref, foreign, known_ref
@@ -347,7 +347,7 @@ from faker_kit_text import refresh as refresh_text
 from faker_kit_thread import NEEDS_DECISION, NEEDS_REPORT, THREAD_ID, THREAD_STATES, USAGE, park, record, verdict_for
 from faker_kit_touches import TOUCHES_FIELD, overlap_refusal, parse_touches
 from faker_kit_units import SESSION_URL
-from faker_kit_verify import Verifier, busy_session, comment_link, confirmed, read_verification, settled, steer_call, steer_message, verify_unit
+from faker_kit_verify import Verifier, busy_session, comment_link, current_state, read_verification, settled, steer_call, steer_message, verify_unit
 from faker_kit_webhook_heal import heal as heal_webhooks
 from faker_kit_webhook_rotate import rotate as rotate_webhook
 from faker_kit_writers import (
@@ -386,6 +386,7 @@ DECISIONS_NOTICE = ("--decisions is replaced by --packet <file>, one structured 
                     "the 600-character line still works for now")
 SESSION_MODEL = re.compile(r"\A(?:opus|sonnet|haiku|fable|claude-[a-z0-9]+(?:-[a-z0-9]+){1,6})\Z")
 UNIT_ID = re.compile(r"\A[a-z0-9][a-z0-9-]{0,63}\Z")
+VERIFICATION_UNREAD = "the verification of this head could not be read"
 STATUS_PRS = 100
 BUSY_NOTICE_UNITS = 25
 MERGEABLE_READS = 5
@@ -2032,7 +2033,7 @@ class Kit:
         default = gh.default_branch()
         own = [pull for pull in gh.open_pulls() if not from_fork(pull)]
         finder = self.pull_finder(caller)
-        holder = self.pull_holder(caller)
+        holder = self.pull_holder(caller, gh)
         return [self.pr_line(gh, pull, default, finder, holder) for pull in own[:STATUS_PRS]] or ["no open pull requests"]
 
     def pull_finder(self, bot: Bot) -> Callable[[dict], str | None]:
@@ -2053,7 +2054,21 @@ class Kit:
                 return unit
         return find
 
-    def pull_holder(self, bot: Bot) -> Callable[[dict], str | None]:
+    def verification_of(self, bot: Bot, gh: Gh, number: int, card: Card) -> tuple[Verification | None, Verification | None]:
+        held = read_verification(card.header)
+        report = SessionReports(self.home, bot.name, self.now).read(verify_unit(card.slug))
+        return held, current_state(held, report, self.now(), lambda: gh.pages(f"repos/{gh.repo}/issues/{number}/comments"), lambda: self.acting_login(bot))
+
+    def verification_hold(self, bot: Bot, gh: Gh, pull: dict, card: Card) -> str | None:
+        try:
+            seen = self.verification_of(bot, gh, int(pull["number"]), card)[1]
+        except (Refused, ValueError) as err:
+            return f"{VERIFICATION_UNREAD} ({scrub(str(err))[:80]})"
+        if seen is not None and seen.state == REJECTED and seen.head == str((pull.get("head") or {}).get("sha") or ""):
+            return "the verification of this head said changes needed"
+        return None
+
+    def pull_holder(self, bot: Bot, gh: Gh) -> Callable[[dict], str | None]:
         board: list[Kanban] = []
         cards: dict[str, Card] = {}
 
@@ -2062,9 +2077,19 @@ class Kit:
                 return None
             try:
                 if not board:
-                    board.append(self.kanban(bot))
-                    cards.update({c.key: c for c in board[0].cards(True) if c.key} if board[0].board().dispatch_mode == EXTERNAL else {})
-                return unit_hold(pull, str(bot.repo), str(bot.project), bot.name, cards, board[0])[0] if cards else None
+                    kanban = self.kanban(bot)
+                    cards.update({c.key: c for c in kanban.cards(True) if c.key} if kanban.board().dispatch_mode == EXTERNAL else {})
+                    board.append(kanban)
+            except KanbanError as err:
+                return f"{VERIFICATION_UNREAD} ({scrub(str(err))[:80]})"
+            if not cards:
+                return None
+            card = unit_card(pull, str(bot.project), cards)[1]
+            problem = self.verification_hold(bot, gh, pull, card) if card is not None else None
+            if problem is not None or pull.get("draft"):
+                return problem
+            try:
+                return unit_hold(pull, str(bot.repo), str(bot.project), bot.name, cards, board[0])[0]
             except KanbanError:
                 return None
         return held
@@ -2178,7 +2203,7 @@ class Kit:
         labels = label_state(detail)
         if labels != "labeled":
             gate = f"blocked: {unlabeled_text(labels)}"
-        elif isinstance(verdict, Merge) and not pull.get("draft") and (hold := held(detail)) is not None:
+        elif isinstance(verdict, Merge) and (hold := held(detail)) is not None:
             gate = f"blocked: {hold}"
         mergeable = {True: "mergeable", False: "conflicts", None: "mergeable unknown"}[detail.get("mergeable")]
         unit = find_unit(detail)
@@ -2474,7 +2499,8 @@ class Kit:
                 return mark_ready(gh, number, head)
 
         cord = self.cord(caller.name)
-        return ready_pass(gh, kanban, caller.name, str(caller.project), repo, lambda: self.acting_login(caller), checks, write, cord.describe() if cord else None, dry_run)
+        return ready_pass(gh, kanban, caller.name, str(caller.project), repo, lambda: self.acting_login(caller), checks,
+                          lambda pull, card: self.verification_hold(caller, gh, pull, card), write, cord.describe() if cord else None, dry_run)
 
     def verifier(self, caller: Bot, kanban: Kanban) -> Verifier:
         repo = str(caller.repo)
@@ -2605,10 +2631,7 @@ class Kit:
     def land_one(self, caller: Bot, kanban: Kanban, gh: Gh, pull: dict, card: Card, dry_run: bool, started: int, memo: dict[str, str | None], out: dict) -> int:
         number, head = int(pull["number"]), str((pull.get("head") or {}).get("sha") or "")
         row = {"pr": number, "unit": card.slug, "head": head[:12]}
-        held = read_verification(card.header)
-        now_state = settled(held, SessionReports(self.home, caller.name, self.now).read(verify_unit(card.slug)), self.now())
-        if now_state is not None and now_state != held and now_state.state == APPROVED:
-            now_state = confirmed(now_state, gh.pages(f"repos/{gh.repo}/issues/{number}/comments"), self.acting_login(caller))
+        held, now_state = self.verification_of(caller, gh, number, card)
         if not dry_run and now_state != held:
             self.verifier(caller, kanban).settle(card, held, now_state)
         if now_state is not None and now_state.state == REJECTED and now_state.count < VERIFICATION_LIMIT:
