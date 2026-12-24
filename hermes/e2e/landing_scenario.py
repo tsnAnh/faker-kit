@@ -419,6 +419,17 @@ def landing_scenario(run: Run, machine_yaml: str, check_run: Callable[..., dict]
         {"user": {"login": "stranger"}, "body": "Verification: approved", "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(run.clock + 30))}))
     assert report(58, "done")[0] == 0
     assert report(59, "done")[0] == 0
+
+    def as_draft(number: int, draft: bool) -> None:
+        run.update_gh(lambda gh: next(p for p in gh["pulls"] if p["number"] == number).update(draft=draft))
+
+    as_draft(59, True)
+    seen = json_of(project("loop", "ready", "--dry-run"))
+    shown = next((line for line in project("status")[1].splitlines() if line.startswith("#59 ")), "")
+    as_draft(59, False)
+    run.step("ready and status: a changes needed comment counts before a landing pass records it, so the draft stays one and status names the failed verification",
+             59 not in [row["pr"] for row in seen["would_mark"]] and any(row["pr"] == 59 and "changes needed" in row["reason"] for row in seen["held"])
+             and shown.endswith("the verification of this head said changes needed") and verify_of("lying-done")[0] == "running", json.dumps([shown, seen["would_mark"]])[:500])
     unbacked = land()
     run.step("landing: a done report approves nothing without this machine's own approved comment: with a stranger's the verification is lost, with changes needed it is rejected",
              not {58, 59} & set(merged()) and verify_of("lying-done")[0] == "rejected" and any(row["pr"] == 58 and row.get("count") == 2 for row in unbacked["verifying"]),

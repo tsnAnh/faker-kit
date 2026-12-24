@@ -19,8 +19,9 @@ POSTED = "2026-10-01T01:00:00Z"
 MINUTE = 60
 
 
-def unit_body(unit: str, pr: int) -> str:
-    lines = [f"Key: faker-kit:{PROJECT}:{unit}", "Kind: unit", f"Project: {PROJECT}", f"Bot: {BOT}", "Outcome: merged-pr", "State: in-progress", f"PRs: {pr}", "Added: 1.0", "Updated: 1.0"]
+def unit_body(unit: str, pr: int, verify: str = "") -> str:
+    lines = [f"Key: faker-kit:{PROJECT}:{unit}", "Kind: unit", f"Project: {PROJECT}", f"Bot: {BOT}", "Outcome: merged-pr", "State: in-progress", f"PRs: {pr}", "Added: 1.0", "Updated: 1.0",
+             *([f"Verify: {verify}"] if verify else [])]
     return "\n".join([f"Unit {unit}", "", FOOTER, *lines])
 
 
@@ -40,7 +41,7 @@ def ready_scenario(run: Run, check_run: Callable[..., dict], workflow_run: Calla
         return f"faker-kit:{PROJECT}:{unit}"
 
     def unit_pull(number: int, unit: str, draft: bool = True, summary: bool = True, green: bool = True, card: str | None = "ready", bound: int | None = None,
-                  labeled: bool = True, body: str | None = None, state: str = "open") -> None:
+                  labeled: bool = True, body: str | None = None, state: str = "open", verify: str = "") -> None:
         head = head_of(number)
         suite = (200 + number) * 100
 
@@ -52,7 +53,7 @@ def ready_scenario(run: Run, check_run: Callable[..., dict], workflow_run: Calla
             gh["pr_comments"][str(number)] = [{"user": {"login": author}, "body": SUMMARY, "created_at": POSTED}] if summary else []
         run.update_gh(change)
         if card is not None:
-            board.add_card(key(unit), f"FK-{number} {unit}", unit_body(unit, bound or number), status="blocked" if card == "blocked" else "ready")
+            board.add_card(key(unit), f"FK-{number} {unit}", unit_body(unit, bound or number, verify), status="blocked" if card == "blocked" else "ready")
             if card == "running":
                 board.leave_claim(key(unit), url=f"https://github.com/acme/shop/pull/{number}", head=head, commit=head)
 
@@ -172,7 +173,37 @@ def ready_scenario(run: Run, check_run: Callable[..., dict], workflow_run: Calla
              and not {22, 23, 24, 25, 28, 32, 33} & {row["number"] for row in first_line["resolved"]} and graphql() == calls + 1 and drafts()[22] is True,
              listing[1].splitlines()[0][:300] if listing[1].strip() else listing[2].strip())
 
+    verification_scenario(run, project, unit_pull)
     check_scenario(run, project, unit_pull)
+
+
+def verification_scenario(run: Run, project: Callable[..., tuple[int, str, str]], unit_pull: Callable[..., None]) -> None:
+    def said(state: str, number: int) -> str:
+        return f"{state} {head_of(number)} 1 {run.clock} - {'a' * 16} -"
+
+    def gates() -> dict[int, str]:
+        done = project("status")
+        return {int(line.split(" | ")[0][1:]): line.split(" | ")[-1] for line in done[1].splitlines() if line.startswith("#")}
+
+    unit_pull(51, "unit-rejected", verify=said("rejected", 51))
+    unit_pull(52, "unit-new-head", verify=said("rejected", 98))
+    unit_pull(53, "unit-garbled", verify="rejected by someone")
+    unit_pull(54, "unit-shown", draft=False, verify=said("rejected", 54))
+    lines = gates()
+    out = json_of(project("loop", "ready"))
+    held = {row["pr"]: row["reason"] for row in json_of(project("loop", "ready", "--dry-run"))["held"]}
+    drafts = {p["number"]: bool(p.get("draft")) for p in run.gh_now()["pulls"]}
+    marked = [row["pr"] for row in out["marked"]]
+    run.step("ready: a draft whose head the verification answered changes needed stays a draft, on every pass",
+             51 not in marked and drafts[51] is True and "changes needed" in held.get(51, ""), json.dumps(held)[:400])
+    run.step("ready: a verification of an older head holds nothing: the draft with a new head is marked ready",
+             52 in marked and drafts[52] is False, json.dumps(out)[:300])
+    run.step("ready: a draft whose verification cannot be read stays a draft and the pass says why",
+             53 not in marked and drafts[53] is True and "could not be read" in held.get(53, ""), json.dumps(held)[:400])
+    run.step("status: a draft and a ready pull request with a rejected head name the failed verification instead of ready to merge",
+             all(lines.get(n) == "blocked: the verification of this head said changes needed" for n in (51, 54)), json.dumps(lines)[:400])
+    run.step("status: an unreadable verification is named as not read, and a new head reads ready to merge",
+             "could not be read" in lines.get(53, "") and lines.get(52) == "ready to merge", json.dumps(lines)[:400])
 
 
 def check_scenario(run: Run, project: Callable[..., tuple[int, str, str]], unit_pull: Callable[..., None]) -> None:
