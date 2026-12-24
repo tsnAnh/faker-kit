@@ -52,17 +52,21 @@ def unowned(pull: dict, card: Card | None, bot: str) -> bool:
     return label_state(pull) == "labeled" and not from_fork(pull) and (card is None or (card.assignee == bot and card.status != "blocked"))
 
 
+def unit_card(pull: dict, project: str, cards: dict[str, Card]) -> tuple[str | None, Card | None]:
+    owner = owning_card(cards.values(), project, pull)
+    unit = owner.slug if owner is not None else unit_of(pull)
+    return unit, owner or (cards.get(unit_key(project, unit)) if unit is not None else None)
+
+
 def unit_hold(pull: dict, repo: str, project: str, bot: str, cards: dict[str, Card], kanban: Kanban) -> tuple[str | None, Card | None]:
     if from_fork(pull):
         return "comes from a fork", None
-    owner = owning_card(cards.values(), project, pull)
-    unit = owner.slug if owner is not None else unit_of(pull)
+    unit, card = unit_card(pull, project, cards)
     if unit is None:
         return "not a unit pull request: its body has no `Unit: <id>` first line", None
     state = label_state(pull)
     if state != "labeled":
         return f"not labeled faker-kit ({'labels unreadable' if state == 'unreadable' else 'no label'})", None
-    card = owner or cards.get(unit_key(project, unit))
     if card is None or card.header is None:
         return f"no unit card for {unit}; create it with faker-kit loop unit {unit} --title \"<phrase>\" --pr {pull['number']}", None
     if card.archived or card.status == "done":
@@ -78,12 +82,14 @@ def unit_hold(pull: dict, repo: str, project: str, bot: str, cards: dict[str, Ca
 
 
 def judge(gh: Gh, kanban: Kanban, pull: dict, repo: str, project: str, bot: str, cards: dict[str, Card], machine_login: Callable[[], str],
-          checks: Callable[[dict], str | None], stopped: str | None) -> str | None:
+          checks: Callable[[dict], str | None], verification: Callable[[dict, Card], str | None], stopped: str | None) -> str | None:
     reason, card = unit_hold(pull, repo, project, bot, cards, kanban)
     if reason is not None or card is None:
         return reason
     if stopped:
         return stopped
+    if (problem := verification(pull, card)) is not None:
+        return problem
     number, head = int(pull["number"]), str((pull.get("head") or {}).get("sha") or "")
     comments = gh.pages(f"repos/{repo}/issues/{number}/comments")
     pushed = ((gh.commit(head).get("commit") or {}).get("committer") or {}).get("date")
@@ -93,7 +99,7 @@ def judge(gh: Gh, kanban: Kanban, pull: dict, repo: str, project: str, bot: str,
 
 
 def ready_pass(gh: Gh, kanban: Kanban, bot: str, project: str, repo: str, machine_login: Callable[[], str], checks: Callable[[dict], str | None],
-               write: Callable[[int, str], str | None], stopped: str | None, dry_run: bool) -> dict:
+               verification: Callable[[dict, Card], str | None], write: Callable[[int, str], str | None], stopped: str | None, dry_run: bool) -> dict:
     cards = {c.key: c for c in kanban.cards(True) if c.key}
     marked: list[dict] = []
     would: list[dict] = []
@@ -107,7 +113,7 @@ def ready_pass(gh: Gh, kanban: Kanban, bot: str, project: str, repo: str, machin
         row = {"pr": number, "unit": unit, "head": head[:12]}
 
         try:
-            reason = judge(gh, kanban, pull, repo, project, bot, cards, machine_login, checks, stopped)
+            reason = judge(gh, kanban, pull, repo, project, bot, cards, machine_login, checks, verification, stopped)
         except Refused as err:
             errors.append({**row, "reason": scrub(str(err))})
             continue

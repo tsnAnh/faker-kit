@@ -110,6 +110,13 @@ def settled(held: Verification | None, report: Report | None, now: float) -> Ver
     return held
 
 
+def current_state(held: Verification | None, report: Report | None, now: float, comments: Callable[[], list[dict]], machine: Callable[[], str]) -> Verification | None:
+    seen = settled(held, report, now)
+    if seen is not None and seen != held and seen.state == APPROVED:
+        return confirmed(seen, comments(), machine())
+    return seen
+
+
 def busy_session(report: Report | None, nonce: str, now: float) -> str:
     if report is not None and nonce and report.nonce == nonce and not report.reported and now - report.launched < NEVER_STARTED_SECONDS:
         return "its session has just started"
