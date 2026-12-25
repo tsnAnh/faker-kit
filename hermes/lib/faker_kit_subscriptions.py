@@ -5,6 +5,7 @@ import fcntl
 import json
 import os
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 
 from faker_kit_machine import routes, session_route, session_route_name, stale_route
@@ -67,17 +68,24 @@ def publish(path: Path, snapshot: dict[str, object]) -> None:
         os.close(dir_fd)
 
 
-def sync_subscriptions(home: Path, bot: str, secret: str) -> bool:
+def update_store(home: Path, change: Callable[[dict[str, object]], dict[str, object]]) -> bool:
     path = home / SUBSCRIPTIONS_FILE
     try:
         with (home / LOCK_FILE).open("a+b") as lock:
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
             current = read_store(path)
-            wanted = {name: entry for name, entry in current.items() if not owned_stale(name, entry, bot)}
-            wanted.update(kit_entries(bot, secret))
+            wanted = change(current)
             if wanted == current:
                 return False
             publish(path, wanted)
             return True
     except OSError as err:
         raise SubscriptionsError(f"cannot write {path.name}: {err.strerror}") from None
+
+
+def sync_subscriptions(home: Path, bot: str, secret: str) -> bool:
+    return update_store(home, lambda current: {**{name: entry for name, entry in current.items() if not owned_stale(name, entry, bot)}, **kit_entries(bot, secret)})
+
+
+def sync_entries(home: Path, entries: dict[str, dict]) -> bool:
+    return update_store(home, lambda current: {**current, **entries})

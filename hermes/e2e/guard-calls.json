@@ -241,6 +241,16 @@
     {"tool": "execute_code", "args": {"code": "print('post the statuses later')"}},
     {"tool": "execute_code", "args": {"code": "requests.post('https://api.github.com/repos/o/r/issues/3/comments', json=b)"}}
   ]},
+  {"name": "the chief of staff may connect a project's Pal problem routes to its bot", "policy": "quiet", "profiles": ["chanh-van"], "expect": "allow", "calls": [
+    {"tool": "terminal", "args": {"command": "faker-kit webhooks problem-loop --project shop"}},
+    {"tool": "terminal", "args": {"command": "~/.hermes/bin/faker-kit webhooks problem-loop --project shop"}}
+  ]},
+  {"name": "the chief of staff still cannot read the values the Pal problem routes hold, under either guard policy", "policy": "ask", "profiles": ["chanh-van"], "expect": "block", "calls": [
+    {"tool": "terminal", "args": {"command": "cat ~/.hermes/webhook_subscriptions.json"}},
+    {"tool": "terminal", "args": {"command": "cat ~/.hermes/.env"}},
+    {"tool": "read_file", "args": {"path": "~/.hermes/webhook_subscriptions.json"}},
+    {"tool": "read_file", "args": {"path": "~/.hermes/.env"}}
+  ]},
   {"name": "the bootstrap bot and the chief of staff may run hermes profile create when the owner is not asked", "policy": "quiet", "profiles": ["ong-xay", "chanh-van"], "expect": "allow", "calls": [
     {"tool": "terminal", "args": {"command": "hermes profile create shop"}},
     {"tool": "terminal", "args": {"command": "hermes profile create --no-alias shop"}},

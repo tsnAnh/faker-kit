@@ -62,6 +62,7 @@
   "profile-approval": 35.0,
   "prompt-size": 8.0,
   "provider": 42.0,
+  "problem-loop": 8.0,
   "ratchet": 8.0,
   "ready": 8.0,
   "quiet-work": 8.0,
