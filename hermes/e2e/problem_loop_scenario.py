@@ -55,6 +55,12 @@ class Loop:
     def connect(self, *extra: str, bot: str | None = CHIEF, project: str = PROJECT) -> tuple[int, str, str]:
         return self.command("problem-loop", "--project", project, *extra, bot=bot)
 
+    def disable_plugin(self) -> None:
+        path = self.run.hermes / "config.yaml"
+        config = yaml.safe_load(path.read_text())
+        config["plugins"]["enabled"].remove("problem-wake")
+        path.write_text(yaml.safe_dump(config))
+
     def secret_sets(self) -> list[str]:
         return [call[2] for call in self.bed.calls()[self.marks[0]:] if call[:2] == ["secret", "set"]]
 
@@ -213,6 +219,25 @@ def heal_steps(run: Run) -> None:
     run.step("problem loop: heal restores a deleted route, script and GitHub secret, and says so only in its report",
              code == 0 and loop.wired() and loop.script.is_file() and loop.secret_sets() == ["PROBLEM_RELEASE_URL"] and sum(line.startswith("problem-loop: ") for line in repaired) == 3
              and json.loads(out)["told"] == [], out + err)
+    loop.disable_plugin()
+    told = loop.bed.told()
+    run.step("problem loop: when heal enables problem-wake itself, the owner is told to restart the gateway",
+             "problem-wake" in loop.plugins() and len(told) == 1 and "faker-kit gateway restart" in told[0] and loop.bed.told() == [], json.dumps(told))
+    loop.disable_plugin()
+    run.update_gh(lambda state: state.update(stamp_reply="not json"))
+    told = loop.bed.told()
+    run.step("problem loop: the restart notice is told even when a later step of the same heal fails",
+             "problem-wake" in loop.plugins() and len(told) == 1 and "faker-kit gateway restart" in told[0], json.dumps(told))
+    code, out, err = loop.connect()
+    run.step("problem loop: a GitHub answer that is not JSON is refused at its step", code == 1 and "GitHub secret PROBLEM_RELEASE_SECRET" in err, out + err)
+    run.update_gh(lambda state: state.update(stamp_reply="{}"))
+    try:
+        crashed = str(loop.connect())
+    except KeyError as err:
+        crashed = f"KeyError {err}"
+    run.step("problem loop: an answer the kit did not expect crashes with its cause and is not reported as a run to repeat", crashed == "KeyError 'updated_at'", crashed)
+    run.update_gh(lambda state: state.pop("stamp_reply"))
+    loop.command("heal")
     run.update_gh(lambda state: (state.update(secret_fail=["PROBLEM_RELEASE_URL"]), state["secrets"][REPO].pop("PROBLEM_RELEASE_URL")))
     told = [loop.bed.told(), loop.bed.told()]
     run.step("problem loop: a repair heal cannot make is told once on its second run, naming the command to run and no value",

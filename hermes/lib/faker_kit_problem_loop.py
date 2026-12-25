@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Protocol
 
-from faker_kit_env import parse_env_file, set_env
+from faker_kit_env import EnvFileError, parse_env_file, set_env
 from faker_kit_gh import Refused, Runner
 from faker_kit_guard.policy import Bot
 from faker_kit_hooks import Answered
@@ -37,7 +37,7 @@ PAL_SCRIPT = Path("scripts") / "problem_release" / "route.py"
 PAL_OLD = "the installed Pal is older than commit 46984ae6; update Pal first (hermes update), then run this command again"
 INSTALL_LINE = re.compile(r"^Install directory: (.+?)\s*$", re.MULTILINE)
 RESTART_NOTICE = f"{PLUGIN} was just enabled; run faker-kit gateway restart so the running gateway loads it"
-STEP_ERRORS = (Refused, InstallError, SubscriptionsError, OSError, ValueError, KeyError, TypeError)
+STEP_ERRORS = (Refused, InstallError, SubscriptionsError, EnvFileError, OSError)
 
 
 class Ports(Protocol):
@@ -195,9 +195,9 @@ class Linker:
             return False, answer
         try:
             said = json.loads(answer.body)
-            return said.get("status") == "ignored" and said.get("reason") == "filter", answer
-        except (ValueError, AttributeError):
+        except ValueError:
             return False, answer
+        return isinstance(said, dict) and said.get("status") == "ignored" and said.get("reason") == "filter", answer
 
     def check(self, name: str, secret: str) -> None:
         taken, answer = self.probe(name, secret)
@@ -206,11 +206,16 @@ class Linker:
 
     def secret_stamp(self, name: str) -> str | None:
         try:
-            return str(json.loads(self.kit.run(["api", f"repos/{self.repo}/actions/secrets/{name}"]))["updated_at"])
+            answer = self.kit.run(["api", f"repos/{self.repo}/actions/secrets/{name}"])
         except Refused as err:
             if "(HTTP 404)" in str(err):
                 return None
             raise
+        try:
+            held = json.loads(answer)
+        except ValueError:
+            raise Refused(f"GitHub's answer about {name} is not JSON") from None
+        return str(held["updated_at"])
 
     def ensure_github(self, name: str, value: str) -> None:
         fingerprint = hashlib.sha256(value.encode()).hexdigest()

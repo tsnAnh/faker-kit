@@ -17,7 +17,8 @@ from faker_kit_github_events import EVERY_EVENT, PR_EVENTS
 from faker_kit_guard.policy import Bot, Policy, PolicyError
 from faker_kit_host import Tool, clean
 from faker_kit_machine import ROUTE_JOBS, Machine, MachineError, github_events, route_url, routes, secret_env
-from faker_kit_problem_loop import Linker, read_state
+from faker_kit_problem_loop import RESTART_NOTICE, Linker, read_state
+from faker_kit_problem_loop import STEP_ERRORS as PROBLEM_ERRORS
 from faker_kit_reports import SessionReports, crossings
 from faker_kit_sign_ins import T3_KEY, SignIn
 from faker_kit_subscriptions import SUBSCRIPTIONS_FILE, SubscriptionsError, sync_subscriptions
@@ -314,8 +315,8 @@ class WebhookHeal:
             self.left = left
             try:
                 self.renames(report, found, judged)
-                self.problem_step(report, found, judged)
                 self.check_all(report)
+                self.problem_step(report, found, judged)
             except BudgetSpent:
                 report.partial = True
         self.session_step(report)
@@ -354,12 +355,14 @@ class WebhookHeal:
                 bot = self.kit.policy().bot(held["bot"])
                 linker = Linker(self.kit, bot, self.base, lambda: int(max(MIN_CALL_SECONDS, min(self.left(), CALL_SECONDS))))
                 linker.ensure()
-        except (*STEP_ERRORS, PolicyError) as err:
+        except (*PROBLEM_ERRORS, PolicyError) as err:
             owner = f"faker-kit webhooks problem-loop --project {linker.project if linker else 'P'}"
             found.append(Problem("problem-loop", f"Pal's problem reports and release results may not reach the bot: {self.text(str(err))}. The owner runs: {owner}", confirm=2))
         finally:
             if linker is not None:
                 report.repaired += [f"problem-loop: {line}" for line in linker.changed]
+                if "plugin" in linker.changed:
+                    found.append(Problem("problem-loop:restart", f"Pal's problem reports wait for a gateway restart: {RESTART_NOTICE}."))
         judged.append("problem-loop")
 
     def projects(self) -> list[Bot]:

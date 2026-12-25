@@ -318,6 +318,9 @@ if args[0] == "api":
         answer(permission)
     elif route.startswith(prefix + "/actions/secrets/") and method == "GET":
         held = root_state.get("secrets", {}).get(state["repo"], {}).get(route.rsplit("/", 1)[-1])
+        if "stamp_reply" in root_state:
+            print(root_state["stamp_reply"])
+            sys.exit(0)
         if held is None:
             fail("gh: Not Found (HTTP 404)")
         answer({"name": route.rsplit("/", 1)[-1], "created_at": held["updated_at"], "updated_at": held["updated_at"]})
