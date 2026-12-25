@@ -348,6 +348,7 @@ from faker_kit_thread import NEEDS_DECISION, NEEDS_REPORT, THREAD_ID, THREAD_STA
 from faker_kit_touches import TOUCHES_FIELD, overlap_refusal, parse_touches
 from faker_kit_units import SESSION_URL
 from faker_kit_verify import Verifier, busy_session, comment_link, current_state, read_verification, settled, steer_call, steer_message, verify_unit
+from faker_kit_webhook_heal import connect_problem_loop
 from faker_kit_webhook_heal import heal as heal_webhooks
 from faker_kit_webhook_rotate import rotate as rotate_webhook
 from faker_kit_writers import (
@@ -4778,9 +4779,10 @@ def parser() -> argparse.ArgumentParser:
     cmd = sub.add_parser("refresh")
     cmd = sub.add_parser("webhooks", description="Check every project bot's GitHub webhooks and repair what can be repaired: the hook on GitHub, the gateway's stored route, lost deliveries, "
                          "a failed babysit run. Prints nothing unless the owner has something to do. rotate: give one project a new webhook value, on the gateway and its GitHub hooks. "
+                         "problem-loop: from the owner's shell or the chief, send one project's bot Pal's problem reports and release results. "
                          "link: from the owner's shell, let the T3 Code sessions of one Mac report: ssh <this host> faker-kit webhooks link | sh, run on that Mac")
-    cmd.add_argument("action", choices=("heal", "rotate", "link"))
-    cmd.add_argument("--project", help="rotate: the project to rotate; a project bot may name only its own")
+    cmd.add_argument("action", choices=("heal", "rotate", "problem-loop", "link"))
+    cmd.add_argument("--project", help="rotate: the project to rotate, a project bot only its own; problem-loop: the project that handles Pal's problems")
     cmd.add_argument("--json", action="store_true")
     cmd = sub.add_parser("canary", description="The daily check that the whole coding flow works on a test repository: without an action it prints the check's state and each step's "
                          "recent durations; tick (the kit's job) advances it and prints the one line to say, if any")
@@ -5000,6 +5002,12 @@ def run_command(args: argparse.Namespace, kit: Kit, who: str, stdin: IO[bytes]) 
             if caller is not None and caller.role == "project" and args.project not in (None, caller.project):
                 raise Refused(f"{caller.name} may rotate only the webhook secret of its own project, {caller.project}")
             return rotate_webhook(kit, kit.launch_target(caller, args.project, "webhooks rotate --project P"))
+        if args.action == "problem-loop":
+            if caller is not None and caller.role != "chief":
+                raise Refused("webhooks problem-loop: only the chief of staff or the owner's own shell runs it")
+            if not args.project:
+                raise Refused("name the project: webhooks problem-loop --project P")
+            return connect_problem_loop(kit, kit.project_bot(kit.policy(), args.project))
         if args.action == "link":
             if caller is not None:
                 raise Refused(f"{LINK_COMMAND} runs only from the owner's own shell, never from a bot")

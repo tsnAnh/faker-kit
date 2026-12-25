@@ -3,14 +3,15 @@ from __future__ import annotations
 import re
 import secrets
 from collections.abc import Callable
-from pathlib import Path
 from typing import Protocol
 
 from faker_kit_env import parse_env_file, set_env
-from faker_kit_gh import Refused, Runner
+from faker_kit_gh import Refused
 from faker_kit_guard.policy import Bot
 from faker_kit_host import clean
-from faker_kit_machine import Machine, github_events, route_url, routes, secret_env, session_route_name, session_secret
+from faker_kit_machine import github_events, route_url, routes, secret_env, session_route_name, session_secret
+from faker_kit_problem_loop import ENV_KEYS, Linker, read_state
+from faker_kit_problem_loop import Ports as ProblemPorts
 from faker_kit_session_link import LINK_COMMAND, linked_bots
 from faker_kit_subscriptions import SubscriptionsError, sync_subscriptions
 from faker_kit_webhook_heal import STATE_DIR, exclusive
@@ -21,15 +22,7 @@ UNDO_ERRORS = (Refused, InstallError, SubscriptionsError, OSError, ValueError, K
 HTTP_STATUS = re.compile(r"\(HTTP (\d{3})\)")
 
 
-class Ports(Protocol):
-    run: Runner
-    home: Path
-    root: Path
-
-    def kept_machine(self) -> Machine | None: ...
-    def secrets_known(self) -> tuple[str, ...]: ...
-    def gateway_answers(self) -> bool: ...
-    def listener_base(self) -> str: ...
+class Ports(ProblemPorts, Protocol):
     def signed_ping(self, url: str, secret: str, attempts: int = ...) -> int | str: ...
     def drop_static_routes(self, bot: str, listener: tuple[str, str]) -> None: ...
     def github_hook(self, repo: str, url: str, events: list[str], secret: str, renew_secret: bool = False) -> str: ...
@@ -87,9 +80,17 @@ class Rotation:
     def hook(self, base: str, name: str, secret: str) -> None:
         self.kit.github_hook(self.repo, route_url(base, self.bot.name, name), github_events(routes(self.bot.name)[name]), secret, renew_secret=True)
 
-    def restore(self, base: str, old: str, touched: list[str]) -> list[str]:
+    def problem_routes(self, base: str) -> Linker | None:
+        try:
+            held = read_state(self.kit.home)
+        except Refused as err:
+            raise self.refused(str(err)) from None
+        return Linker(self.kit, self.bot, base) if held and held["bot"] == self.bot.name else None
+
+    def restore(self, base: str, old: str, touched: list[str], extra: list[tuple[str, Callable[[], None]]]) -> list[str]:
         steps: list[tuple[str, Callable[[], None]]] = [("gateway routes", lambda: self.store(old))]
         steps += [(f"GitHub hook {name}", lambda name=name: self.hook(base, name, old)) for name in touched]
+        steps += extra
         failed = []
         for what, undo in steps:
             try:
@@ -100,9 +101,11 @@ class Rotation:
 
     def run(self) -> dict:
         base, old = self.preflight()
+        problem = self.problem_routes(base)
         new = secrets.token_urlsafe(32)
         self.known = (*self.known, new, session_secret(new))
         step, touched = "gateway routes", []
+        undo: list[tuple[str, Callable[[], None]]] = []
         try:
             self.store(new)
             self.check_gateway(new, old)
@@ -110,8 +113,16 @@ class Rotation:
                 step = f"GitHub hook {name}"
                 touched.append(name)
                 self.hook(base, name, new)
+            if problem:
+                step = "Pal problem routes"
+                previous = problem.values()
+                self.known = (*self.known, *previous.values())
+                renewed = {name: secrets.token_urlsafe(32) for name in previous}
+                self.known = (*self.known, *renewed.values())
+                undo.append(("Pal problem routes", lambda: problem.renew(previous)))
+                problem.renew(renewed, previous)
         except BaseException as err:
-            failed = self.restore(base, old, touched)
+            failed = self.restore(base, old, touched, undo)
             if not isinstance(err, Exception):
                 raise
             state = (f"Putting the previous value back also failed at: {'; '.join(failed)}. Run the same command again: it sets every part to one new value"
@@ -119,7 +130,7 @@ class Rotation:
             raise Refused(f"webhook rotation of {self.bot.project} failed at step {step} ({self.cause(err)}). {state}") from None
         return {
             "project": self.bot.project, "repo": self.repo, "rotated": True,
-            "routes": [*routes(self.bot.name), session_route_name(self.bot.name)], "hooks": list(routes(self.bot.name)),
+            "routes": [*routes(self.bot.name), session_route_name(self.bot.name), *(ENV_KEYS if problem else ())], "hooks": list(routes(self.bot.name)),
             "notice": "the previous value is rejected; sessions launched before this can no longer report, so follow them on GitHub"
                       + (f"; T3 sessions of {self.bot.project} report again once the owner links their Mac: ssh <this host> {LINK_COMMAND} | sh"
                          if self.bot.name in linked_bots(self.kit.home) else ""),

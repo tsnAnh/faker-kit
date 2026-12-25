@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import copy
 import hashlib
 import hmac
@@ -8,6 +9,7 @@ import re
 import stat
 import subprocess
 import sys
+import time
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
@@ -38,8 +40,10 @@ def held_copies(bot: str, change: Callable[[dict], None]) -> dict[str, dict]:
 
 
 class PalReader:
-    def __init__(self, home: Path, reads_dynamic: bool = True, pauses_job_after: int | None = None, held: dict[str, dict] | None = None, refuses_restart: bool = False) -> None:
+    def __init__(self, home: Path, reads_dynamic: bool = True, pauses_job_after: int | None = None, held: dict[str, dict] | None = None, refuses_restart: bool = False,
+                 clock: Callable[[], float] = time.time) -> None:
         self.home = home
+        self.clock = clock
         self.reads_dynamic = reads_dynamic
         self.pauses_job_after = pauses_job_after
         self.held = held or {}
@@ -124,6 +128,8 @@ class PalReader:
             return 403
         if route.get("signature") == "gitlab":
             return self.answer_session(match, route, headers, body)
+        if route.get("signature") == "generic":
+            return self.answer_standard(match, route, headers, body)
         expected = "sha256=" + hmac.new(str(secret).encode(), body, hashlib.sha256).hexdigest()
         if not hmac.compare_digest(expected, headers.get("X-Hub-Signature-256", "")):
             return 401
@@ -164,6 +170,25 @@ class PalReader:
         if route.get("cron_job"):
             self.fire(match["profile"], route["cron_job"], payload.get("event_type", "unknown"))
         return Answered(202, json.dumps({"status": "accepted", "route": match["route"], "cron_job": route.get("cron_job")}))
+
+    def answer_standard(self, match: re.Match[str], route: dict, headers: dict[str, str], body: bytes) -> int | str:
+        ident, at, signature = (headers.get(name, "") for name in ("webhook-id", "webhook-timestamp", "webhook-signature"))
+        expected = base64.b64encode(hmac.new(str(route["secret"]).encode(), f"{ident}.{at}.".encode() + body, hashlib.sha256).digest()).decode()
+        if not (ident and at.isdigit() and abs(int(at) - self.clock()) <= 300 and hmac.compare_digest(f"v1,{expected}", signature)):
+            return 404
+        payload = json.loads(body)
+        if not gateway_rules.filters_pass(route, payload, None):
+            return Answered(200, json.dumps({"status": "ignored", "reason": "filter", "route": match["route"]}))
+        if (match["profile"], match["route"], ident) in self.seen:
+            return Answered(200, json.dumps({"status": "duplicate", "delivery_id": ident}))
+        self.seen.add((match["profile"], match["route"], ident))
+        if route.get("script"):
+            kept, payload = self.run_script(match["profile"], route["script"], payload)
+            if not kept:
+                return Answered(200, json.dumps({"status": "ignored", "reason": "script", "route": match["route"]}))
+        self.scripted.append((match["route"], payload))
+        self.fire(match["profile"], route["cron_job"], match["route"])
+        return Answered(202, json.dumps({"status": "accepted", "route": match["route"]}))
 
     def run_script(self, profile: str, script: object, payload: dict) -> tuple[bool, dict]:
         path = self.home / "profiles" / profile / "scripts" / str(script)

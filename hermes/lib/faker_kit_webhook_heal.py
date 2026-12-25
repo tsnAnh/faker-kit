@@ -15,8 +15,9 @@ from faker_kit_env import parse_env_file
 from faker_kit_gh import Refused, Runner, scrub, stamp_of
 from faker_kit_github_events import EVERY_EVENT, PR_EVENTS
 from faker_kit_guard.policy import Bot, Policy, PolicyError
-from faker_kit_host import clean
+from faker_kit_host import Tool, clean
 from faker_kit_machine import ROUTE_JOBS, Machine, MachineError, github_events, route_url, routes, secret_env
+from faker_kit_problem_loop import Linker, read_state
 from faker_kit_reports import SessionReports, crossings
 from faker_kit_sign_ins import T3_KEY, SignIn
 from faker_kit_subscriptions import SUBSCRIPTIONS_FILE, SubscriptionsError, sync_subscriptions
@@ -53,7 +54,11 @@ class Ports(Protocol):
     root: Path
     now: Callable[[], float]
     monotonic: Callable[[], float]
+    tool: Tool
 
+    def post(self, url: str, headers: dict[str, str], body: bytes) -> int | str: ...
+    def gateway_answers(self) -> bool: ...
+    def listener_base(self) -> str: ...
     def policy(self) -> Policy: ...
     def cord(self, bot: str | None) -> object | None: ...
     def kept_machine(self) -> Machine | None: ...
@@ -309,6 +314,7 @@ class WebhookHeal:
             self.left = left
             try:
                 self.renames(report, found, judged)
+                self.problem_step(report, found, judged)
                 self.check_all(report)
             except BudgetSpent:
                 report.partial = True
@@ -339,6 +345,22 @@ class WebhookHeal:
                 report.repaired.append(f"project {row['project']} follows its repository rename {row['from']} -> {row['to']}")
             elif row.get("different_repository"):
                 found.append(Problem(f"rename:{row['bot']}", f"Project {row['project']}: {self.text(str(row['reason']))}. The owner checks which repository the project follows."))
+
+    def problem_step(self, report: Report, found: list[Problem], judged: list[str]) -> None:
+        linker = None
+        try:
+            held = read_state(self.kit.home)
+            if held is not None:
+                bot = self.kit.policy().bot(held["bot"])
+                linker = Linker(self.kit, bot, self.base, lambda: int(max(MIN_CALL_SECONDS, min(self.left(), CALL_SECONDS))))
+                linker.ensure()
+        except (*STEP_ERRORS, PolicyError) as err:
+            owner = f"faker-kit webhooks problem-loop --project {linker.project if linker else 'P'}"
+            found.append(Problem("problem-loop", f"Pal's problem reports and release results may not reach the bot: {self.text(str(err))}. The owner runs: {owner}", confirm=2))
+        finally:
+            if linker is not None:
+                report.repaired += [f"problem-loop: {line}" for line in linker.changed]
+        judged.append("problem-loop")
 
     def projects(self) -> list[Bot]:
         return sorted((b for b in self.kit.policy().bots.values() if b.role == "project" and b.repo), key=lambda b: (self.state.checked.get(b.name, 0.0), b.name))
@@ -621,3 +643,13 @@ class WebhookHeal:
 
 def heal(kit: Ports) -> Report:
     return WebhookHeal(kit).run()
+
+
+def connect_problem_loop(kit: Ports, bot: Bot) -> dict:
+    with exclusive(kit.home / STATE_DIR) as free:
+        if not free:
+            raise Refused("a webhook check is running; run this command again in a few minutes")
+        machine = kit.kept_machine()
+        if machine is None or not machine.webhook_url:
+            raise Refused("this machine has no public webhook address, so nothing was changed")
+        return Linker(kit, bot, machine.webhook_url).ensure()

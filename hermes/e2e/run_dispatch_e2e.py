@@ -316,6 +316,11 @@ if args[0] == "api":
         if permission is None:
             fail("gh: Not Found (HTTP 404)")
         answer(permission)
+    elif route.startswith(prefix + "/actions/secrets/") and method == "GET":
+        held = root_state.get("secrets", {}).get(state["repo"], {}).get(route.rsplit("/", 1)[-1])
+        if held is None:
+            fail("gh: Not Found (HTTP 404)")
+        answer({"name": route.rsplit("/", 1)[-1], "created_at": held["updated_at"], "updated_at": held["updated_at"]})
     elif route == prefix + "/hooks" and method == "GET":
         read_fails("hooks")
         answer(state["hooks"])
@@ -458,6 +463,13 @@ if args[0] == "api":
         print("[]")
     else:
         fail(f"gh: Not Found (HTTP 404) {route}")
+elif args[:2] == ["secret", "set"]:
+    body = sys.stdin.read()
+    if args[2] in state.get("secret_fail", []):
+        fail(f"failed to set secret {args[2]} (HTTP 422): {body}")
+    state["secret_writes"] = state.get("secret_writes", 0) + 1
+    state.setdefault("secrets", {}).setdefault(args[args.index("--repo") + 1], {})[args[2]] = {"value": body, "updated_at": f"2026-12-01T00:00:{state['secret_writes']:02d}Z"}
+    save()
 elif args[:2] == ["auth", "status"]:
     print("Logged in")
 elif args[:2] == ["config", "get"]:
@@ -758,6 +770,8 @@ elif args[:2] == ["plugins", "enable"]:
     (base / "config.yaml").write_text(yaml.safe_dump(config, sort_keys=True))
 elif args[:1] == ["send"]:
     pass
+elif args == ["--version"]:
+    print(f"Hermes Agent v0.21.0\nInstall directory: {root / 'hermes-agent'}\nPython: 3.12.0")
 elif args[:1] == ["kanban"] and args[-1:] == ["batch"]:
     kanban_batch()
 elif args[:1] == ["kanban"]:
@@ -5335,6 +5349,7 @@ SCENARIOS: dict[str, Callable[[Ctx], None]] = {
     "merged-ready": lambda c: merged_ready_scenario.merged_ready_scenario(c.run()),
     "part-follows-units": lambda c: part_follows_units_scenario.part_follows_units_scenario(c.run()),
     "finished-units": lambda c: importlib.import_module("finished_units_scenario").finished_units_scenario(c.run()),
+    "problem-loop": lambda c: importlib.import_module("problem_loop_scenario").problem_loop_scenario(c),
     "webhook-rotate": lambda c: importlib.import_module("webhook_rotate_scenario").webhook_rotate_scenario(c),
     "session-reports": lambda c: importlib.import_module("session_reports_scenario").reports_scenario(c.run(), MACHINE_YAML),
     "open-prs": lambda c: importlib.import_module("open_prs_scenario").open_prs_scenario(c.run(), check_run, workflow_run, CI_PATH),
