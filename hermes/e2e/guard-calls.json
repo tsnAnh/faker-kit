@@ -517,10 +517,7 @@
     {"tool": "search_files", "args": {"path": "/Users", "pattern": "TODO"}},
     {"tool": "search_files", "args": {"path": "/home", "pattern": "TODO"}}
   ]},
-  {"name": "message_agent reaches any target, the default agent and itself included", "policy": "quiet", "profiles": ["meo-beo"], "expect": "allow", "calls": [
-    {"tool": "message_agent", "args": {"target": "default", "message": "x"}},
-    {"tool": "message_agent", "args": {"target": "@default", "message": "x"}},
-    {"tool": "message_agent", "args": {"target": "hermes", "message": "x"}},
+  {"name": "message_agent reaches a teammate on this install or a peer gateway, itself included", "policy": "quiet", "profiles": ["meo-beo"], "expect": "allow", "calls": [
     {"tool": "message_agent", "args": {"target": "laptop/meo-beo", "message": "x"}},
     {"tool": "message_agent", "args": {"target": "meo-beo", "message": "x"}},
     {"tool": "message_agent", "args": {"target": "", "message": "x"}}

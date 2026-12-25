@@ -858,6 +858,75 @@ def ssh_allowlist(host: Host) -> None:
         host.step(f"guard: an {name} ssh_allow blocks every ssh -i command on a .ssh key, as before", not leaks, f"{len(SSH_ALLOWED)} commands" if not leaks else f"allowed: {leaks[0]}")
 
 
+def default_agent(host: Host) -> None:
+    root = host.home / ".hermes"
+    own = root / "profiles" / "meo-beo"
+    for bot in ("hermes-helper", "default-crm"):
+        (root / "profiles" / bot).mkdir(parents=True, exist_ok=True)
+    fixtures = {
+        root / "profile.yaml": 'display_name: "Dr. Maia"\nui_meta:\n  hermes-bots: {title: "Front Desk"}\n',
+        root / "config.yaml": "bot_peers:\n  mini: {url: 'https://mini.invalid'}\n",
+        own / "bot_relay" / "roster.json": json.dumps({"agents": [
+            {"profile": "default", "handle": "hermes", "connection_id": "cloud", "title": "Cloud Boss"},
+            {"profile": "meo-beo", "handle": "meo-beo", "connection_id": "cloud"},
+        ]}),
+    }
+    for path, text in fixtures.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    host.policy(bots=BOTS_YAML + "  hermes-helper: {role: project, project: helper, repo: acme/helper}\n"
+                                 "  default-crm: {role: project, project: dcrm, repo: acme/dcrm}\n")
+    forms = [
+        "hermes", "default", "@hermes", "@default", "HERMES", "Default", "  hermes  ", " @Hermes ", "@@hermes", "@ default",
+        "sep-crm,hermes", "sep-crm, @Default", "hermes,chanh-van",
+        "dr-maia", "DrMaia", "Dr. Maia", "Front Desk", "@front-desk", "frontdesk", "dr@maia",
+        "mini", "@Mini", "mini/hermes", "mini/default", "@mini/Hermes", "sep-crm,mini",
+        "hermes@cloud", "default@cloud", "@Hermes@Cloud", "default@elsewhere", "cloud-boss", "CloudBoss@cloud",
+    ]
+    reached, unnamed = [], []
+    for platform, profile in (("desktop", "meo-beo"), ("cron", "meo-beo"), ("webhook", "meo-beo")):
+        session = host.sid()
+        host.message("run the watch", profile=profile, session=session, platform=platform, synthetic_turn=platform != "desktop")
+        for form in forms:
+            direct = {"target": form, "message": "are you there?"}
+            for tool, args in (
+                ("message_agent", direct),
+                ("tool_call", {"calls": [{"name": "todo_list", "arguments": {}}, {"name": "message_agent", "arguments": direct}]}),
+            ):
+                verdict = host.tool(tool, args, profile=profile, session=session, label=f"default agent, {platform}")
+                if not blocked(verdict, "message the chief (chanh-van)"):
+                    reached.append(f"{platform} {tool} {form!r}")
+                elif "\n" in verdict["message"]:
+                    unnamed.append(form)
+    for shape in ({"name": "message_agent", "arguments": '{"target": "hermes", "message": "x"}'},
+                  {"calls": '[{"name": "message_agent", "arguments": {"target": "hermes", "message": "x"}}]'}):
+        if not blocked(host.tool("tool_call", shape, label="default agent, tool_call shape"), "message the chief"):
+            reached.append(f"tool_call {sorted(shape)}")
+    for profile in ("chanh-van", "ong-xay"):
+        verdict = host.tool("message_agent", {"target": "hermes", "message": "x"}, profile=profile, label="default agent, other roles")
+        if not blocked(verdict, "default Hermes agent"):
+            reached.append(f"{profile} 'hermes'")
+    host.step("guard: no kit bot can message the default agent, by any form Hermes resolves to it, directly or in a tool_call batch, in chat, cron and webhook runs, and the refusal names the chief",
+              not reached and not unnamed, "; ".join(reached[:12] + unnamed[:4]))
+    refused = []
+    for profile, target in (
+        ("meo-beo", "chanh-van"), ("meo-beo", "ong-xay"), ("meo-beo", "@sep-crm"), ("meo-beo", "hermes-helper"), ("meo-beo", "default-crm"),
+        ("meo-beo", "Hermes-Helper,default-crm"), ("meo-beo", "mini/sep-crm"), ("meo-beo", "meo-beo@cloud"),
+        ("chanh-van", "meo-beo"), ("ong-xay", "chanh-van"),
+    ):
+        verdict = host.tool("message_agent", {"target": target, "message": "status?"}, profile=profile, label="kit bots")
+        if action(verdict) == "block":
+            refused.append(f"{profile} -> {target}")
+    for args in ({"target": "hermes", "cancel": "0" * 32}, {"target": "sep-crm", "cancel": "0" * 32}):
+        if host.tool("message_agent", args, label="cancel own delivery") is not None:
+            refused.append(f"cancel {args['target']}")
+    host.step("guard: every kit role still messages the chief, the bootstrap bot and other bots, a bot whose name contains hermes or default stays reachable, and cancelling an own delivery works",
+              not refused, "; ".join(refused))
+    for path in fixtures:
+        path.unlink()
+    host.policy()
+
+
 def guard_scenario(root: Path, step: Step, record: Record) -> None:
     host = Host(root, step, record)
     host.policy()
@@ -879,6 +948,7 @@ def guard_scenario(root: Path, step: Step, record: Record) -> None:
     policy_unreadable(host)
     custom_rules(host)
     chief_work(host)
+    default_agent(host)
     card_cases(host)
     skill_reminders(host)
     no_pyyaml(host)

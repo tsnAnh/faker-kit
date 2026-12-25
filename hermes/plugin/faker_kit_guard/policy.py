@@ -20,7 +20,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import cards, t3code
+from . import cards, recipients, t3code
 
 GUARD_VERSION = 2
 BOTS_VERSION = 1
@@ -1369,6 +1369,23 @@ def reads_only(command: str, verbs: tuple[str, ...]) -> bool:
     return bool(parts)
 
 
+def default_agent_problem(policy: Policy, bot: Bot, tool_name: str, args: dict) -> str | None:
+    def read_yaml(path: Path) -> object:
+        return _yaml(path, True, policy.home)
+
+    if not any(not str(call.get("cancel") or "").strip() and recipients.names_default_agent(
+            str(call.get("target") or ""), bot.name, policy.bots, policy.home.parent, read_yaml)
+            for call in recipients.message_calls(tool_name, args)):
+        return None
+    chief = next((other.name for other in policy.bots.values() if other.role == "chief"), None)
+    if bot.role == "chief":
+        instead = "you are the chief, so message the project or bootstrap bot that owns the work, or tell the owner"
+    else:
+        instead = f"message the chief ({chief}) instead" if chief else "tell the owner that no chief bot is set up"
+    return (f"message_agent is blocked: the target is the default Hermes agent, which no faker-kit bot may message, "
+            f"so nothing was sent; {instead}; do not retry this target")
+
+
 def decide(policy: Policy, profile: str, tool_name: str, args: dict, now: Callable[[], float] = time.time) -> dict | None:
     why = hard_block(tool_name, args)
     if why:
@@ -1385,6 +1402,9 @@ def decide(policy: Policy, profile: str, tool_name: str, args: dict, now: Callab
     bot = policy.bots.get(profile)
     if bot is None:
         return block(f"profile {profile} is not a faker-kit bot in bots.yaml; every tool call is blocked")
+    default_agent = default_agent_problem(policy, bot, tool_name, args)
+    if default_agent:
+        return block(default_agent)
     if tool_name == t3code.LAUNCH_TOOL:
         problem = t3code.launch_problem(policy.home, bot.name, args, now())
         return block(f"{tool_name} {problem}") if problem else None
