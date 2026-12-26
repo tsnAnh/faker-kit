@@ -56,6 +56,8 @@ SECRET_TEXT = re.compile(
 )
 ATTACHMENT_FILE = re.compile(
     r"(?:\.hermes/faker-kit|\$\{?HERMES_HOME\}?/faker-kit|\$\{?FAKER_KIT_HOME\}?)/attachments/[A-Z]{2,5}-[0-9]{1,9}/[A-Za-z0-9][A-Za-z0-9._-]*\.(?:png|jpe?g|webp|gif|pdf)(?![\w./-])", re.I)
+BRIEF_FILE = re.compile(
+    r"""(?<![^\s'"=;&|<>()`])(?:~|\$\{?(?:HOME|FAKER_KIT_HOME)\}?)?/[^\s'";&|<>()`$*?\[\]{}]*\.md(?![^\s'";&|<>()`])""")
 PATCH_FILE = re.compile(r"^\*\*\* (?:Add|Update|Delete) File: (.+)$", re.M)
 SECRET_SEGMENTS = re.compile(
     r"\A(?:gh auth token\b|gh auth status\b.*(?:\s-t\b|--show-token)|security (?:find-|dump-keychain|export)|git credential\b"
@@ -95,7 +97,7 @@ SHELLS = ("sh", "bash", "zsh", "dash", "fish")
 GH_API_VALUE_OPTIONS = ("-X", "--method", "-H", "--header", "-f", "-F", "--field", "--raw-field", "--input", "-q", "--jq", "-t",
                         "--template", "--hostname", "-p", "--preview", "--cache")
 GH_API_BODY_OPTIONS = ("-f", "-F", "--field", "--raw-field", "--input")
-LINKED_FOLDER = re.compile(r"""\.hermes/faker-kit/(?:checkouts|logs|units|attachments)(?![\w-])[^\s'";&|<>()`]*""", re.I)
+LINKED_FOLDER = re.compile(r"""\.hermes/faker-kit/(?:briefs|checkouts|logs|units|attachments)(?![\w-])[^\s'";&|<>()`]*""", re.I)
 PATH_STOP = frozenset(" \t\r\n'\";&|<>()`")
 PATH_PREFIX_CHARS = 4096
 SHELL_KEYWORDS = frozenset({"then", "do", "else", "elif", "if", "while", "until", "{", "!"})
@@ -1212,14 +1214,30 @@ def without_attachments(text: str) -> str:
     return ATTACHMENT_FILE.sub("", text)
 
 
-def links_to_secret(text: str) -> str | None:
+def resolved_path(token: str) -> str:
+    return os.path.realpath(str(Path(os.path.expandvars(token)).expanduser()))
+
+
+def without_own_briefs(text: str, briefs: Path | None) -> str:
+    if briefs is None:
+        return text
+    folder = Path(os.path.realpath(briefs))
+
+    def keep_unless_own(found: re.Match[str]) -> str:
+        path = Path(resolved_path(found.group(0)))
+        own = path.suffix == ".md" and path.is_relative_to(folder) and not any(part.startswith(".") for part in path.relative_to(folder).parts)
+        return "" if own else found.group(0)
+
+    return BRIEF_FILE.sub(keep_unless_own, text)
+
+
+def links_to_secret(text: str, briefs: Path | None = None) -> str | None:
     for found in LINKED_FOLDER.finditer(text):
         begin = found.start()
         while begin > 0 and found.start() - begin < PATH_PREFIX_CHARS and text[begin - 1] not in PATH_STOP:
             begin -= 1
         token = text[begin:found.end()]
-        expanded = str(Path(os.path.expandvars(token)).expanduser())
-        if SECRET_TEXT.search(without_attachments(os.path.realpath(expanded))):
+        if SECRET_TEXT.search(without_attachments(without_own_briefs(resolved_path(token), briefs))):
             return token
     return None
 
@@ -1341,7 +1359,7 @@ def secret_hit(text: str, grants: tuple[SshGrant, ...]) -> str | None:
     return None if not hits or ssh_grants_cover(text, len(hits), grants) else hits[0]
 
 
-def secret_reference(tool_name: str, args: dict, grants: tuple[SshGrant, ...] = ()) -> str | None:
+def secret_reference(tool_name: str, args: dict, grants: tuple[SshGrant, ...] = (), briefs: Path | None = None) -> str | None:
     if any(fnmatch.fnmatchcase(tool_name, pattern) for pattern in CHAT_TOOLS):
         return None
     for text in scanned_text(tool_name, args):
@@ -1349,10 +1367,11 @@ def secret_reference(tool_name: str, args: dict, grants: tuple[SshGrant, ...] = 
             for words in shell_commands(text):
                 if SECRET_SEGMENTS.match(" ".join(words)):
                     return " ".join(words)[:60]
+        text = without_own_briefs(text, briefs)
         found = secret_hit(text, grants if tool_name == "terminal" else ())
         if found:
             return found
-        escaped = links_to_secret(text)
+        escaped = links_to_secret(text, briefs)
         if escaped:
             return escaped
     return None
@@ -1394,7 +1413,8 @@ def decide(policy: Policy, profile: str, tool_name: str, args: dict, now: Callab
         if rule.matches(tool_name, args):
             return block(f"{tool_name} matches deny rule `{rule.label()}`")
     try:
-        secret = secret_reference(tool_name, args, policy.ssh_allow)
+        briefs = policy.home / "briefs" / profile if profile in policy.bots else None
+        secret = secret_reference(tool_name, args, policy.ssh_allow, briefs)
     except ScanLimit as limit:
         return block(f"{tool_name} is blocked for every bot: {limit.reason}")
     if secret:
