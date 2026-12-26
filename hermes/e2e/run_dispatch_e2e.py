@@ -2060,6 +2060,24 @@ def owner_merge_scenario(run: Run) -> None:
             run.step(f"owner-approved merge from {name} is refused by the kit: no owner typed it, so nothing merges",
                      allowed is None and bed.refused(result, "owner's own"), result[2].strip() or result[1].strip())
 
+        fake_clock, run.clock = run.clock, time.time() + 60
+        for name, command in (("", OWNER_MERGE), (" through a nested shell", "bash -c 'faker-kit merge --pr 1 --owner-approved'")):
+            bed.gates()
+            scheduled = bed.turn(TURN_ORIGINS[2][1], **TURN_ORIGINS[2][2])
+            bed.turn(TURN_ORIGINS[0][1], **TURN_ORIGINS[0][2])
+            allowed = bed.term(command, session=scheduled, label=f"owner-approved merge in a scheduled job the owner wrote during{name}")
+            result = run.kit("merge", "--pr", "1", "--owner-approved", says=None)
+            run.step(f"a scheduled job's owner-approved merge{name} is refused by the kit though the owner wrote while it ran",
+                     allowed is None and bed.refused(result, "scheduled, webhook or delegated turn"), result[2].strip() or result[1].strip())
+
+        bed.gates()
+        bed.turn(TURN_ORIGINS[2][1], **TURN_ORIGINS[2][2])
+        owner = bed.turn(TURN_ORIGINS[0][1], **TURN_ORIGINS[0][2])
+        allowed = bed.term(OWNER_MERGE, session=owner, label="owner-approved merge in the owner's turn beside a scheduled job")
+        result = run.kit("merge", "--pr", "1", "--owner-approved", says=None)
+        run.step("the owner's own turn still merges with a scheduled job running beside it", allowed is None and bed.landed_now(result, 1), result[2].strip() or result[1].strip())
+        run.clock = fake_clock
+
         def failing(change: Callable[[dict], object], needle: str, name: str) -> None:
             bed.gates()
             run.update_gh(change)

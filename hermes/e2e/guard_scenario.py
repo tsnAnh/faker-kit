@@ -785,11 +785,20 @@ def card_cases(host: Host) -> None:
     host.step("guard: a scheduled job's clarify question that names the pull request, part or repository and what it asks passes, alone or batched, in English and Vietnamese",
               all(verdict is None for _, verdict in wake[len(empty):]) and batched_ok is None, "; ".join(f"{text!r} -> {action(v)}" for text, v in wake[len(empty):]))
     host.message("which project?", "chanh-van", turn="t2", platform="telegram", synthetic_turn=False)
-    owner_turn = host.tool("clarify", {"question": chat}, "chanh-van", label="card in the owner's own chat")
+    owner_turn = host.tool("clarify", {"question": chat}, "chanh-van", turn="t2", label="card in the owner's own chat")
     host.message("run the loop", "ong-xay", turn="t1", platform="cron", synthetic_turn=True)
     bootstrap = host.tool("clarify", {"question": empty[0]}, "ong-xay", label="bootstrap bot's wake")
     host.step("guard: the same question in the owner's own chat is not checked, and a bootstrap bot's wake is checked like the chief's",
               owner_turn is None and blocked(bootstrap, "is not self-explanatory"), f"{action(owner_turn)}, {action(bootstrap)}")
+
+    for order, run_first in (("the owner writes after the scheduled run started", True), ("the scheduled run starts after the owner wrote", False)):
+        turns = [("run the loop", "run", {"platform": "cron", "synthetic_turn": True}), ("which project?", "chat", {"platform": "telegram", "synthetic_turn": False})]
+        for text, session, extra in turns if run_first else turns[::-1]:
+            host.message(text, "chanh-van", session=session, turn="t3", **extra)
+        run_card = host.tool("clarify", {"question": empty[0]}, "chanh-van", "run", "t3", f"run's bare card, {order}")
+        chat_card = host.tool("clarify", {"question": empty[0]}, "chanh-van", "chat", "t3", f"owner's bare card, {order}")
+        host.step(f"guard: when {order}, the run's bare question is refused and the owner turn's question passes",
+                  blocked(run_card, "is not self-explanatory") and chat_card is None, f"run {action(run_card)}, owner {action(chat_card)}")
 
 
 SSH_KEY = "~/.ssh/deploy_key"
