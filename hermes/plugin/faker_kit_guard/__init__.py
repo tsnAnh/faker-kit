@@ -42,7 +42,7 @@ RELAYED = re.compile(rf"\A{RELAY_STAMP}")
 BOT_TERSE_RULE = (
     "Any message you send another bot, and any reply to a message from another bot, is in English and terse: a few factual lines (result, evidence link or id, blocker). "
     "No greeting, no owner name or honorific, no Vietnamese, no emoji, no chat tone. "
-    "In a turn another bot's message started, every line is for that bot: progress lines too, and nothing addressed to the owner. Only a `clarify` question for the owner is in the owner's language."
+    "In a turn another bot's message started, every line is for that bot, and nothing addressed to the owner. Only a `clarify` question for the owner is in the owner's language."
 )
 ACK_CONTEXT = (
     "Another faker-kit bot sent this, not the owner. Your final text is the reply to that bot: what you did (session started "
