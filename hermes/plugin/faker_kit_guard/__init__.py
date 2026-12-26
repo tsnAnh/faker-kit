@@ -76,6 +76,9 @@ WAKE_PLATFORMS = frozenset({"cron", "webhook", "subagent"})
 OWNER_SURFACES = frozenset({"desktop", "tui", "cli"})
 OWNER_MESSAGE_DIR = cards.OWNER_MESSAGE_DIR
 OWNER_MESSAGE_KEY = "owner-message-key"
+OWNER_HOLD_DIR = "owner-approval-holds"
+OWNER_HOLD_SECONDS = 60 * 60
+UNFINISHED_STATUSES = ("cancelled", "timeout")
 OWNER_WORDS_CHARS = 300
 ROLE_SKILL = {"project": "dispatch", "chief": "chief", "bootstrap": "bootstrap"}
 SKILL_RELOAD_CONTEXT = (
@@ -141,9 +144,9 @@ class Guard:
     def _bounded(self, fn, *args):  # noqa: ANN001, ANN002, ANN202
         return self._pool.submit(contextvars.copy_context().run, fn, *args).result(timeout=self._timeout)
 
-    def pre_tool_call(self, tool_name="", args=None, turn_id="", **_):  # noqa: ANN001, ANN003, ANN201
+    def pre_tool_call(self, tool_name="", args=None, turn_id="", tool_call_id="", **_):  # noqa: ANN001, ANN003, ANN201
         try:
-            return self._bounded(lambda: self._judge_call(tool_name, args or {}, str(turn_id)))
+            return self._bounded(lambda: self._judge_call(tool_name, args or {}, str(turn_id), str(tool_call_id)))
         except concurrent.futures.TimeoutError:
             return block(f"policy check for {tool_name} timed out; blocked")
         except PolicyError as err:
@@ -152,22 +155,39 @@ class Guard:
             logger.exception("faker-kit guard failed")
             return block(f"policy check for {tool_name} failed ({type(err).__name__}); blocked")
 
-    def _judge_call(self, tool_name: str, args: dict, turn_id: str) -> dict | None:
+    def post_tool_call(self, tool_name: str = "", args: dict | None = None, turn_id: str = "", tool_call_id: str = "", status: str | None = None, **_: object) -> None:
+        args = args or {}
+        if args.get("background") or status in UNFINISHED_STATUSES:
+            return
+        try:
+            if uses_owner_approval(tool_name, args):
+                self._bounded(lambda: self._hold_path(self._load().home, self._profile(), str(turn_id), str(tool_call_id), args).unlink(missing_ok=True))
+        except Exception:
+            logger.exception("faker-kit guard could not lift an owner-approval hold; it expires by itself")
+
+    @staticmethod
+    def _hold_path(home: Path, profile: str, turn_id: str, tool_call_id: str, args: dict) -> Path:
+        call = json.dumps([turn_id, tool_call_id, args], sort_keys=True, default=str)
+        return home / OWNER_HOLD_DIR / profile / hashlib.sha256(call.encode()).hexdigest()
+
+    def _judge_call(self, tool_name: str, args: dict, turn_id: str, tool_call_id: str) -> dict | None:
         policy, profile = self._load(), self._profile()
         with self._lock:
             kind, note = self._turns.get((profile, turn_id), (None, ""))
         verdict = decide(policy, profile, tool_name, args, self._now, kind)
-        if verdict is None and kind not in (None, "owner") and uses_owner_approval(tool_name, args):
-            self._write_note(policy.home, profile, note)
+        if verdict is None and kind is not None and uses_owner_approval(tool_name, args):
+            if kind == "owner":
+                self._write_atomic(policy.home / OWNER_MESSAGE_DIR / f"{profile}.json", note)
+            else:
+                self._write_atomic(self._hold_path(policy.home, profile, turn_id, tool_call_id, args), json.dumps({"kind": kind, "until": self._now() + OWNER_HOLD_SECONDS}))
         return verdict
 
     @staticmethod
-    def _write_note(home: Path, profile: str, note: str) -> None:
-        path = home / OWNER_MESSAGE_DIR / f"{profile}.json"
+    def _write_atomic(path: Path, text: str) -> None:
         temp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}")
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as out:
-            out.write(note)
+            out.write(text)
         temp.replace(path)
 
     @staticmethod
@@ -241,7 +261,7 @@ class Guard:
                     self._turns[(profile, turn)] = (kind, signed)
                     while len(self._turns) > REMEMBERED_CHATS:
                         self._turns.popitem(last=False)
-            self._write_note(policy.home, profile, signed)
+            self._write_atomic(policy.home / OWNER_MESSAGE_DIR / f"{profile}.json", signed)
         except (OSError, ValueError, PolicyError, concurrent.futures.TimeoutError):
             logger.exception("faker-kit guard could not record the turn's origin; no pending merge request can be kept from it")
 
@@ -304,5 +324,6 @@ class Guard:
 def register(ctx) -> None:  # noqa: ANN001
     guard = Guard(load=load_policy, profile=current_profile, skill_digest=kit_skill_digest)
     ctx.register_hook("pre_tool_call", guard.pre_tool_call)
+    ctx.register_hook("post_tool_call", guard.post_tool_call)
     ctx.register_hook("transform_tool_result", guard.transform_tool_result)
     ctx.register_hook("pre_llm_call", guard.check_message)

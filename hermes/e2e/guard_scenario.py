@@ -17,7 +17,7 @@ from pathlib import Path
 HERMES = Path(__file__).resolve().parent.parent
 GUARD_TEMPLATE = HERMES / "templates" / "guard.yaml"
 CORPUS = Path(__file__).resolve().parent / "guard-calls.json"
-HOOKS = ("pre_llm_call", "pre_tool_call", "transform_tool_result")
+HOOKS = ("post_tool_call", "pre_llm_call", "pre_tool_call", "transform_tool_result")
 SHOP = "acme/shop"
 BOTS_YAML = (
     "version: 1\nbots:\n  ong-xay: {role: bootstrap}\n  chanh-van: {role: chief}\n"
@@ -121,11 +121,16 @@ class Host:
     def shown(self, args: dict) -> str:
         return json.dumps(args, sort_keys=True, ensure_ascii=False).replace(str(self.root), "<run>")[:160]
 
-    def tool(self, tool: str, args: dict, profile: str = "meo-beo", session: str = "s0", turn: str = "t1", label: str = "") -> dict | None:
+    def tool(self, tool: str, args: dict, profile: str = "meo-beo", session: str = "s0", turn: str = "t1", label: str = "", finishes: bool = True) -> dict | None:
         verdict = self.call("pre_tool_call", profile, tool_name=tool, args=args, session_id=session, turn_id=self.turn_id(session, turn))
         self.record({"case": label, "profile": profile, "tool": tool, "input": self.shown(args), "verdict": action(verdict)})
         assert verdict is None or isinstance(verdict, dict)
+        if verdict is None and finishes:
+            self.finished(tool, args, profile, session, turn)
         return verdict
+
+    def finished(self, tool: str, args: dict, profile: str = "meo-beo", session: str = "s0", turn: str = "t1") -> None:
+        self.call("post_tool_call", profile, tool_name=tool, args=args, result="{}", status="ok", session_id=session, turn_id=self.turn_id(session, turn))
 
     def terminal(self, command: str, profile: str = "meo-beo", session: str = "s0", turn: str = "t1", label: str = "") -> dict | None:
         return self.tool("terminal", {"command": command}, profile, session, turn, label)

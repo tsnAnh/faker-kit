@@ -1387,9 +1387,9 @@ def default_agent_problem(policy: Policy, bot: Bot, tool_name: str, args: dict) 
 
 
 def uses_owner_approval(tool_name: str, args: dict) -> bool:
-    if tool_name != "terminal":
-        return False
-    return any(any(Path(word).name in (PROGRAM, "faker_kit.py") for word in words)
+    if any("--owner-a" in text for text in strings(args)):
+        return True
+    return tool_name == "terminal" and any(any(Path(word).name in (PROGRAM, "faker_kit.py") for word in words)
                and any(word.startswith("--o") and "--owner-approved".startswith(word.partition("=")[0]) for word in words)
                for words in shell_commands(str(args.get("command", ""))))
 

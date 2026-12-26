@@ -14,6 +14,7 @@ STUCK_NOTICE_SECONDS = 24 * 3600
 OWNER_MESSAGE_FRESH_SECONDS = 30 * 60
 OWNER_MESSAGE_DIR = "owner-messages"
 OWNER_MESSAGE_KEY = "owner-message-key"
+OWNER_HOLD_DIR = "owner-approval-holds"
 WORDS_CHARS = 300
 SOURCE_CHARS = 120
 
@@ -70,7 +71,21 @@ def request_proof(key: bytes, project: str, request: Request) -> str:
     return sign(key, "merge-request", project, request.pr, request.head, request.at, request.source, request.words, request.patch)
 
 
+def refuse_held(home: Path, bot: str, now: float) -> None:
+    for path in (home / OWNER_HOLD_DIR / bot).glob("[!.]*"):
+        try:
+            hold = json.loads(path.read_text())
+            kind, until = str(hold["kind"]), float(hold["until"])
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError, KeyError, TypeError):
+            raise Refused(f"an owner-approval hold ({OWNER_HOLD_DIR}/{bot}/{path.name}) cannot be read, so it cannot be told whose call this is") from None
+        if until > now:
+            raise Refused(f"a turn that is not the owner's own message ({kind[:40]}) is running --owner-approved right now, so this call may be that turn's; the owner asks again after it ends")
+
+
 def read_owner_message(home: Path, bot: str, now: float) -> OwnerMessage:
+    refuse_held(home, bot, now)
     try:
         data = json.loads((home / OWNER_MESSAGE_DIR / f"{bot}.json").read_text())
     except (OSError, ValueError):
