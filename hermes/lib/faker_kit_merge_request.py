@@ -80,6 +80,9 @@ def read_owner_message(home: Path, bot: str, now: float) -> OwnerMessage:
     unsigned = {k: v for k, v in data.items() if k != "sig"}
     if not hmac.compare_digest(str(data.get("sig") or ""), sign(message_key(home), "owner-message", bot, json.dumps(unsigned, sort_keys=True))):
         raise Refused("the record of the owner's message does not carry the guard's signature, so it is not taken as the owner's message")
+    for hold in data.get("held", {}).values():
+        if hold["until"] > now:
+            raise Refused(f"a turn that is not the owner's own message ({str(hold['kind'])[:40]}) is running --owner-approved, and this call may be its own; the owner asks again after it ends")
     if data.get("owner") is not True:
         shape = f" on {str(data.get('surface') or 'no surface')[:20]}, {str(data['shape'])[:80]}" if isinstance(data.get("shape"), str) else ""
         raise Refused(f"this turn is not the owner's own message ({str(data.get('kind') or 'unknown')[:40]}{shape}): a relay from another bot, a scheduled job, "

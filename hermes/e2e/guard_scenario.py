@@ -17,7 +17,7 @@ from pathlib import Path
 HERMES = Path(__file__).resolve().parent.parent
 GUARD_TEMPLATE = HERMES / "templates" / "guard.yaml"
 CORPUS = Path(__file__).resolve().parent / "guard-calls.json"
-HOOKS = ("pre_llm_call", "pre_tool_call", "transform_tool_result")
+HOOKS = ("post_tool_call", "pre_llm_call", "pre_tool_call", "transform_tool_result")
 SHOP = "acme/shop"
 BOTS_YAML = (
     "version: 1\nbots:\n  ong-xay: {role: bootstrap}\n  chanh-van: {role: chief}\n"
@@ -121,11 +121,16 @@ class Host:
     def shown(self, args: dict) -> str:
         return json.dumps(args, sort_keys=True, ensure_ascii=False).replace(str(self.root), "<run>")[:160]
 
-    def tool(self, tool: str, args: dict, profile: str = "meo-beo", session: str = "s0", turn: str = "t1", label: str = "") -> dict | None:
+    def tool(self, tool: str, args: dict, profile: str = "meo-beo", session: str = "s0", turn: str = "t1", label: str = "", finishes: bool = True) -> dict | None:
         verdict = self.call("pre_tool_call", profile, tool_name=tool, args=args, session_id=session, turn_id=self.turn_id(session, turn))
         self.record({"case": label, "profile": profile, "tool": tool, "input": self.shown(args), "verdict": action(verdict)})
         assert verdict is None or isinstance(verdict, dict)
+        if verdict is None and finishes:
+            self.finished(tool, args, profile, session, turn)
         return verdict
+
+    def finished(self, tool: str, args: dict, profile: str = "meo-beo", session: str = "s0", turn: str = "t1") -> None:
+        self.call("post_tool_call", profile, tool_name=tool, args=args, result="{}", status="ok", session_id=session, turn_id=self.turn_id(session, turn))
 
     def terminal(self, command: str, profile: str = "meo-beo", session: str = "s0", turn: str = "t1", label: str = "") -> dict | None:
         return self.tool("terminal", {"command": command}, profile, session, turn, label)
@@ -849,11 +854,20 @@ def card_cases(host: Host) -> None:
     host.step("guard: a scheduled job's clarify question that names the pull request, part or repository and what it asks passes, alone or batched, in English and Vietnamese",
               all(verdict is None for _, verdict in wake[len(empty):]) and batched_ok is None, "; ".join(f"{text!r} -> {action(v)}" for text, v in wake[len(empty):]))
     host.message("which project?", "chanh-van", turn="t2", platform="telegram", synthetic_turn=False)
-    owner_turn = host.tool("clarify", {"question": chat}, "chanh-van", label="card in the owner's own chat")
+    owner_turn = host.tool("clarify", {"question": chat}, "chanh-van", turn="t2", label="card in the owner's own chat")
     host.message("run the loop", "ong-xay", turn="t1", platform="cron", synthetic_turn=True)
     bootstrap = host.tool("clarify", {"question": empty[0]}, "ong-xay", label="bootstrap bot's wake")
     host.step("guard: the same question in the owner's own chat is not checked, and a bootstrap bot's wake is checked like the chief's",
               owner_turn is None and blocked(bootstrap, "is not self-explanatory"), f"{action(owner_turn)}, {action(bootstrap)}")
+
+    for order, run_first in (("the owner writes after the scheduled run started", True), ("the scheduled run starts after the owner wrote", False)):
+        turns = [("run the loop", "run", {"platform": "cron", "synthetic_turn": True}), ("which project?", "chat", {"platform": "telegram", "synthetic_turn": False})]
+        for text, session, extra in turns if run_first else turns[::-1]:
+            host.message(text, "chanh-van", session=session, turn="t3", **extra)
+        run_card = host.tool("clarify", {"question": empty[0]}, "chanh-van", "run", "t3", f"run's bare card, {order}")
+        chat_card = host.tool("clarify", {"question": empty[0]}, "chanh-van", "chat", "t3", f"owner's bare card, {order}")
+        host.step(f"guard: when {order}, the run's bare question is refused and the owner turn's question passes",
+                  blocked(run_card, "is not self-explanatory") and chat_card is None, f"run {action(run_card)}, owner {action(chat_card)}")
 
 
 SSH_KEY = "~/.ssh/deploy_key"
