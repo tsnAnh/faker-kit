@@ -131,7 +131,7 @@ QUIET_RULE = ("Write no text beside a tool call, no acknowledgment, no progress 
               "The one exception is the context of a `clarify` card, written in the same call.")
 NARRATION = re.compile(
     r"\backnowledge(?:ment|s)?\b(?!\()|\bprogress (?:line|message|note|update)s?\b|\bsay in one line what\b|\brestate the plan\b|"
-    r"\btell the owner (?:at once|now|first)\b|\bshow the owner\b[^.\n]*\bgo on\b|\bbefore any handoff and tell\b|\bas the form or the plan\b|"
+    r"\btell the owner (?:at once|now|first)\b|\brestate the user's goal\b|\bshow the owner\b[^.\n]*\bgo on\b|\bbefore any handoff and tell\b|\bas the form or the plan\b|"
     r"\b(?:say|tell)\b(?! the session)[^.\n]*\b(?:before you|first[.\"])|\bbefore (?:each|a|the|every) \w+, (?:say|tell|post|send)\b",
     re.IGNORECASE)
 
@@ -143,7 +143,8 @@ def quiet_turn_steps(run: Run) -> None:
              guide.count(QUIET_RULE) == 1 and QUIET_RULE in turn, turn.strip()[:300])
     globs = ("profiles/**/*.md", "skills/**/*.md", "cron/*.md", "cron/scripts/*.py", "plugin/**/*.py", "lib/*.py", "bin/*.py")
     files = sorted({path for pattern in globs for path in HERMES_DIR.glob(pattern)})
-    found = [f"{path.relative_to(HERMES_DIR)}: {match.group(0)}" for path in files for match in NARRATION.finditer(path.read_text().replace(QUIET_RULE, ""))]
+    files.append(HERMES_DIR.parent / "plugins" / "pstack" / "skills" / "faker-mode" / "SKILL.md")
+    found = [f"{path.relative_to(HERMES_DIR.parent)}: {match.group(0)}" for path in files for match in NARRATION.finditer(path.read_text().replace(QUIET_RULE, ""))]
     run.step("quiet turn: no guide, SOUL, skill, cron prompt or kit message asks a bot for an acknowledgment, start line or progress line before its final reply",
              not found and len(files) > 40, "; ".join(found) or f"{len(files)} files")
 
