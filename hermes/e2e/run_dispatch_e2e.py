@@ -2065,7 +2065,10 @@ def owner_merge_scenario(run: Run) -> None:
         gap_calls = (("", "terminal", {"command": OWNER_MERGE}), (" through a nested shell", "terminal", {"command": "bash -c 'faker-kit merge --pr 1 --owner-approved'"}),
                      (" from code", "execute_code", {"code": CODE_MERGE}),
                      (" with the flag built from a variable", "terminal", {"command": "A=--owner-; faker-kit merge --pr 1 ${A}approved"}),
-                     (" with the flag built by a substitution", "terminal", {"command": "faker-kit merge --pr 1 $(printf %sapproved --owner-)"}))
+                     (" with the flag built by a substitution", "terminal", {"command": "faker-kit merge --pr 1 $(printf %sapproved --owner-)"}),
+                     (" with the flag built in code", "execute_code", {"code": "import subprocess\nsubprocess.run(['faker-' + 'kit', 'merge', '--pr', '1', '--owner-' + 'approved'])"}),
+                     (" through a script written earlier", "terminal", {"command": "./land.sh"}),
+                     (" through a program written earlier", "process_manage", {"command": "python3 land.py"}))
         for name, tool, args in gap_calls:
             bed.gates()
             scheduled = bed.turn(TURN_ORIGINS[2][1], **TURN_ORIGINS[2][2])
@@ -2094,6 +2097,17 @@ def owner_merge_scenario(run: Run) -> None:
         run.step("an owner-approved merge from a turn the guard never recorded is refused by the kit though the owner writes after the guard passed it",
                  allowed is None and bed.refused(result, "a turn the guard did not record"), result[2].strip() or result[1].strip())
         bed.host.finished("terminal", {"command": OWNER_MERGE}, BOT, "unseen", "t-unseen")
+
+        bed.gates()
+        scheduled = bed.turn(TURN_ORIGINS[2][1], **TURN_ORIGINS[2][2])
+        waiting = (("clarify", {"question": "Merge PR #1 of acme/shop into main?"}), ("read_file", {"path": "notes.txt"}))
+        allowed = [bed.host.tool(tool, args, BOT, scheduled, f"t-{scheduled}", f"{tool} still running in a scheduled job", finishes=False) for tool, args in waiting]
+        bed.turn(TURN_ORIGINS[0][1], **TURN_ORIGINS[0][2])
+        result = run.kit("merge", "--pr", "1", "--owner-approved", says=None)
+        run.step("the owner's merge lands while a scheduled job waits on a question or reads a file, which run nothing",
+                 allowed == [None, None] and bed.landed_now(result, 1), result[2].strip() or result[1].strip())
+        for tool, args in waiting:
+            bed.host.finished(tool, args, BOT, scheduled, f"t-{scheduled}")
 
         bed.gates()
         owner = bed.turn(TURN_ORIGINS[0][1], **TURN_ORIGINS[0][2])

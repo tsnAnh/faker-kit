@@ -21,12 +21,12 @@ from .policy import (
     Policy,
     PolicyError,
     block,
+    can_run_commands,
     decide,
     load_policy,
     reader_source,
     relay_sender,
     secret_reference,
-    uses_owner_approval,
     wrap_untrusted,
 )
 
@@ -185,10 +185,11 @@ class Guard:
         with self._lock:
             kind, note = self._turns.get((profile, turn_id), (None, None))
         verdict = decide(policy, profile, tool_name, args, self._now, kind)
-        if verdict is None and uses_owner_approval(tool_name, args):
+        if (verdict or {}).get("action") != "block" and can_run_commands(policy, tool_name):
             if kind != "owner":
                 with self._lock:
                     self._holds.setdefault(profile, {})[self._call_id(turn_id, tool_call_id, args)] = (kind or UNRECORDED_TURN, None)
+                note = None
             self._write_note(policy.home, profile, note)
         return verdict
 
