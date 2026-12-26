@@ -1406,7 +1406,11 @@ def default_agent_problem(policy: Policy, bot: Bot, tool_name: str, args: dict) 
             f"so nothing was sent; {instead}; do not retry this target")
 
 
-def decide(policy: Policy, profile: str, tool_name: str, args: dict, now: Callable[[], float] = time.time) -> dict | None:
+def can_run_commands(policy: Policy, tool_name: str) -> bool:
+    return not any(fnmatch.fnmatchcase(tool_name, pattern) for pattern in (*CHAT_TOOLS, *PATH_ARGS, *policy.read_only_tools))
+
+
+def decide(policy: Policy, profile: str, tool_name: str, args: dict, now: Callable[[], float] = time.time, turn_kind: str | None = None) -> dict | None:
     why = hard_block(tool_name, args)
     if why:
         return block(f"{tool_name} is blocked for every bot: {why}")
@@ -1429,7 +1433,7 @@ def decide(policy: Policy, profile: str, tool_name: str, args: dict, now: Callab
     if tool_name == t3code.LAUNCH_TOOL:
         problem = t3code.launch_problem(policy.home, bot.name, args, now())
         return block(f"{tool_name} {problem}") if problem else None
-    card = cards.card_problem(policy.home, bot.name, tool_name, args)
+    card = cards.card_problem(policy.home, bot.name, tool_name, args, turn_kind)
     if card:
         return block(f"{tool_name} {card}")
     if not policy.ask_owner or bot.role != "bootstrap" or tool_name in policy.read_only_tools:
