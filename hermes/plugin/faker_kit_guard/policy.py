@@ -489,6 +489,19 @@ def approve(message: str, tool_name: str, args: dict, kind: str) -> dict:
     return {"action": "approve", "message": message, "rule_key": f"faker-kit-{kind}:{tool_name}:{call_digest(args)}"}
 
 
+APPROVAL_SHOWN_CHARS = 1500
+
+
+def shown_call(tool_name: str, args: dict) -> str:
+    # Hermes labels a plugin approval with the tool name only, so the message is all the owner sees of the call.
+    text = str(args.get("command", "")) if tool_name == "terminal" else json.dumps(args, sort_keys=True, default=str)
+    text = t3code.SECRET_SHAPES.sub("[hidden]", text)
+    if len(text) <= APPROVAL_SHOWN_CHARS:
+        return text
+    half = APPROVAL_SHOWN_CHARS // 2
+    return f"{text[:half]} [{len(text) - 2 * half} characters not shown] {text[-half:]}"
+
+
 def strings(value: object) -> list[str]:
     if isinstance(value, str):
         return [value]
@@ -1417,7 +1430,7 @@ def decide(policy: Policy, profile: str, tool_name: str, args: dict, now: Callab
     if reads_only(command, BOOTSTRAP_READ_ONLY):
         return None
     return approve(
-        f"The bootstrap bot changes this machine or GitHub. Approve {tool_name} only if you asked for it.",
+        f"The bootstrap bot changes this machine or GitHub. Approve {tool_name} only if you asked for it:\n{shown_call(tool_name, args)}",
         tool_name, args, "bootstrap",
     )
 

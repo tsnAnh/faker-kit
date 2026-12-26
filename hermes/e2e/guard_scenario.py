@@ -466,6 +466,11 @@ def chief_work(host: Host) -> None:
     bootstrap = [host.terminal(c, "ong-xay", label="bootstrap approval") for c in ("faker-kit add-project acme/x", "faker-kit status")]
     chief_bot = [host.terminal(c, "chanh-van", label="chief reads") for c in ("faker-kit status", "faker-kit andon show")]
     host.step("guard: with ask_owner on a bootstrap change needs the owner and reads do not", action(bootstrap[0]) == "approve" and bootstrap[1] is None and chief_bot == [None, None], "")
+    token = "ghp_" + "a" * 24
+    long_command = f"faker-kit add-project acme/x --bot {token} " + "y" * 2000 + " --tail-flag"
+    card = str((host.terminal(long_command, "ong-xay", label="bootstrap approval card") or {}).get("message"))
+    host.step("guard: the bootstrap approval shows the command it asks about, both ends of a long one, with a token hidden",
+              "faker-kit add-project acme/x --bot [hidden]" in card and card.endswith("--tail-flag") and "characters not shown" in card and token not in card, card[:200])
 
 
 def skill_reminders(host: Host) -> None:
