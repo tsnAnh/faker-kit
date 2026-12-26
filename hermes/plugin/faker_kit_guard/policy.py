@@ -66,6 +66,7 @@ MAX_WRAPPERS = 16
 MAX_COMMAND_CHARS = 200_000
 MAX_SHELL_DEPTH = 3
 SCAN_CACHE = 16
+SHELL_EXPANSION = re.compile(r"[$`{*?\[]")
 SHELL_QUOTING = re.compile(r"['\"\\#]")
 PLAIN_WORDS = re.compile(r"[^ \t\r\n]+")
 PLAIN_TOKENS = re.compile(r"[^ \t\r();<>|&\n]+|[();<>|&\n]+")
@@ -1409,9 +1410,13 @@ def default_agent_problem(policy: Policy, bot: Bot, tool_name: str, args: dict) 
 def uses_owner_approval(tool_name: str, args: dict) -> bool:
     if any("--owner-a" in text for text in strings(args)):
         return True
-    return tool_name == "terminal" and any(any(Path(word).name in (PROGRAM, "faker_kit.py") for word in words)
-               and any(word.startswith("--o") and "--owner-approved".startswith(word.partition("=")[0]) for word in words)
-               for words in shell_commands(str(args.get("command", ""))))
+    if tool_name != "terminal":
+        return False
+    command = str(args.get("command", ""))
+    built_at_run_time = SHELL_EXPANSION.search(command) is not None
+    return any(any(Path(word).name in (PROGRAM, "faker_kit.py") for word in words)
+               and (built_at_run_time or any(word.startswith("--o") and "--owner-approved".startswith(word.partition("=")[0]) for word in words))
+               for words in shell_commands(command))
 
 
 def decide(policy: Policy, profile: str, tool_name: str, args: dict, now: Callable[[], float] = time.time, turn_kind: str | None = None) -> dict | None:

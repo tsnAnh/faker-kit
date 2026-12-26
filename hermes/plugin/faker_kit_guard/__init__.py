@@ -79,6 +79,7 @@ OWNER_MESSAGE_DIR = cards.OWNER_MESSAGE_DIR
 OWNER_MESSAGE_KEY = "owner-message-key"
 OWNER_HOLD_SECONDS = 60 * 60
 UNFINISHED_STATUSES = ("cancelled", "timeout")
+UNRECORDED_TURN = "a turn the guard did not record"
 OWNER_WORDS_CHARS = 300
 ROLE_SKILL = {"project": "dispatch", "chief": "chief", "bootstrap": "bootstrap"}
 SKILL_RELOAD_CONTEXT = (
@@ -182,12 +183,12 @@ class Guard:
     def _judge_call(self, tool_name: str, args: dict, turn_id: str, tool_call_id: str) -> dict | None:
         policy, profile = self._load(), self._profile()
         with self._lock:
-            kind, note = self._turns.get((profile, turn_id), (None, {}))
+            kind, note = self._turns.get((profile, turn_id), (None, None))
         verdict = decide(policy, profile, tool_name, args, self._now, kind)
-        if verdict is None and kind is not None and uses_owner_approval(tool_name, args):
+        if verdict is None and uses_owner_approval(tool_name, args):
             if kind != "owner":
                 with self._lock:
-                    self._holds.setdefault(profile, {})[self._call_id(turn_id, tool_call_id, args)] = (kind, None)
+                    self._holds.setdefault(profile, {})[self._call_id(turn_id, tool_call_id, args)] = (kind or UNRECORDED_TURN, None)
             self._write_note(policy.home, profile, note)
         return verdict
 

@@ -2063,7 +2063,9 @@ def owner_merge_scenario(run: Run) -> None:
         fake_clock, run.clock = run.clock, time.time() + 60
 
         gap_calls = (("", "terminal", {"command": OWNER_MERGE}), (" through a nested shell", "terminal", {"command": "bash -c 'faker-kit merge --pr 1 --owner-approved'"}),
-                     (" from code", "execute_code", {"code": CODE_MERGE}))
+                     (" from code", "execute_code", {"code": CODE_MERGE}),
+                     (" with the flag built from a variable", "terminal", {"command": "A=--owner-; faker-kit merge --pr 1 ${A}approved"}),
+                     (" with the flag built by a substitution", "terminal", {"command": "faker-kit merge --pr 1 $(printf %sapproved --owner-)"}))
         for name, tool, args in gap_calls:
             bed.gates()
             scheduled = bed.turn(TURN_ORIGINS[2][1], **TURN_ORIGINS[2][2])
@@ -2084,6 +2086,14 @@ def owner_merge_scenario(run: Run) -> None:
         run.step("a scheduled job's owner-approved merge is refused by the kit though a parallel call deletes the records before the owner writes",
                  allowed is None and bed.refused(result, "scheduled, webhook or delegated turn"), result[2].strip() or result[1].strip())
         bed.host.finished("terminal", {"command": OWNER_MERGE}, BOT, scheduled, f"t-{scheduled}")
+
+        bed.gates()
+        allowed = bed.host.tool("terminal", {"command": OWNER_MERGE}, BOT, "unseen", "t-unseen", "owner-approved merge in a turn the guard never recorded", finishes=False)
+        bed.turn(TURN_ORIGINS[0][1], **TURN_ORIGINS[0][2])
+        result = run.kit("merge", "--pr", "1", "--owner-approved", says=None)
+        run.step("an owner-approved merge from a turn the guard never recorded is refused by the kit though the owner writes after the guard passed it",
+                 allowed is None and bed.refused(result, "a turn the guard did not record"), result[2].strip() or result[1].strip())
+        bed.host.finished("terminal", {"command": OWNER_MERGE}, BOT, "unseen", "t-unseen")
 
         bed.gates()
         owner = bed.turn(TURN_ORIGINS[0][1], **TURN_ORIGINS[0][2])
