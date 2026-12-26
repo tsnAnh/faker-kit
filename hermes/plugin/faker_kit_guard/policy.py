@@ -56,8 +56,6 @@ SECRET_TEXT = re.compile(
 )
 ATTACHMENT_FILE = re.compile(
     r"(?:\.hermes/faker-kit|\$\{?HERMES_HOME\}?/faker-kit|\$\{?FAKER_KIT_HOME\}?)/attachments/[A-Z]{2,5}-[0-9]{1,9}/[A-Za-z0-9][A-Za-z0-9._-]*\.(?:png|jpe?g|webp|gif|pdf)(?![\w./-])", re.I)
-BRIEF_FILE = re.compile(
-    r"""(?<![^\s'"=;&|<>()`])(?:~|\$\{?(?:HOME|FAKER_KIT_HOME)\}?)?/[^\s'"=;&|<>()`$*?\[\]{}]*\.md(?![^\s'";&|<>()`])""")
 PATCH_FILE = re.compile(r"^\*\*\* (?:Add|Update|Delete) File: (.+)$", re.M)
 SECRET_SEGMENTS = re.compile(
     r"\A(?:gh auth token\b|gh auth status\b.*(?:\s-t\b|--show-token)|security (?:find-|dump-keychain|export)|git credential\b"
@@ -1214,30 +1212,33 @@ def without_attachments(text: str) -> str:
     return ATTACHMENT_FILE.sub("", text)
 
 
-def resolved_path(token: str) -> str:
-    return os.path.realpath(str(Path(os.path.expandvars(token)).expanduser()))
+def is_own_brief(path: str, briefs: Path) -> bool:
+    if not path.startswith(("/", "~/")) or "\\" in path or ".." in path.split("/"):
+        return False
+    folder = Path(os.path.realpath(briefs.parent.parent)) / briefs.parent.name / briefs.name
+    real = Path(os.path.realpath(Path(path).expanduser()))
+    return real.suffix == ".md" and real.is_relative_to(folder) and not any(part.startswith(".") for part in real.relative_to(folder).parts)
 
 
-def without_own_briefs(text: str, briefs: Path | None) -> str:
+def without_own_briefs(tool_name: str, text: str, briefs: Path | None) -> str:
     if briefs is None:
         return text
-    folder = Path(os.path.realpath(briefs))
-
-    def keep_unless_own(found: re.Match[str]) -> str:
-        path = Path(resolved_path(found.group(0)))
-        own = path.suffix == ".md" and path.is_relative_to(folder) and not any(part.startswith(".") for part in path.relative_to(folder).parts)
-        return "" if own else found.group(0)
-
-    return BRIEF_FILE.sub(keep_unless_own, text)
+    if tool_name in PATH_ARGS:
+        return "" if is_own_brief(text, briefs) else text
+    if tool_name != "terminal" or not LAUNCH_COMMAND.fullmatch(text):
+        return text
+    words = text.replace("--brief-file=", "--brief-file ").split()
+    return " ".join(word for before, word in zip(["", *words], words, strict=False) if not (before == "--brief-file" and is_own_brief(word, briefs)))
 
 
-def links_to_secret(text: str, briefs: Path | None = None) -> str | None:
+def links_to_secret(text: str) -> str | None:
     for found in LINKED_FOLDER.finditer(text):
         begin = found.start()
         while begin > 0 and found.start() - begin < PATH_PREFIX_CHARS and text[begin - 1] not in PATH_STOP:
             begin -= 1
         token = text[begin:found.end()]
-        if SECRET_TEXT.search(without_attachments(without_own_briefs(resolved_path(token), briefs))):
+        expanded = str(Path(os.path.expandvars(token)).expanduser())
+        if SECRET_TEXT.search(without_attachments(os.path.realpath(expanded))):
             return token
     return None
 
@@ -1367,11 +1368,11 @@ def secret_reference(tool_name: str, args: dict, grants: tuple[SshGrant, ...] = 
             for words in shell_commands(text):
                 if SECRET_SEGMENTS.match(" ".join(words)):
                     return " ".join(words)[:60]
-        text = without_own_briefs(text, briefs)
+        text = without_own_briefs(tool_name, text, briefs)
         found = secret_hit(text, grants if tool_name == "terminal" else ())
         if found:
             return found
-        escaped = links_to_secret(text, briefs)
+        escaped = links_to_secret(text)
         if escaped:
             return escaped
     return None
@@ -1448,6 +1449,7 @@ def call_digest(args: dict) -> str:
 
 FAKER_KIT_LAUNCHER = rf"(?:faker-kit|~/\.hermes/bin/faker-kit|{re.escape(str(Path.home()))}/\.hermes/bin/faker-kit)"
 ADD_PROJECT_CHECK = re.compile(rf"{FAKER_KIT_LAUNCHER} +add-project(?: +[A-Za-z0-9_./=:,+~-]+)* +--check")
+LAUNCH_COMMAND = re.compile(rf"{FAKER_KIT_LAUNCHER} +launch(?: +[A-Za-z0-9_./=:,+~-]+)*")
 
 
 def reader_source(policy: Policy, tool_name: str, args: dict) -> str | None:
