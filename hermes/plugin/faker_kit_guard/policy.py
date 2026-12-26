@@ -57,7 +57,7 @@ SECRET_TEXT = re.compile(
 ATTACHMENT_FILE = re.compile(
     r"(?:\.hermes/faker-kit|\$\{?HERMES_HOME\}?/faker-kit|\$\{?FAKER_KIT_HOME\}?)/attachments/[A-Z]{2,5}-[0-9]{1,9}/[A-Za-z0-9][A-Za-z0-9._-]*\.(?:png|jpe?g|webp|gif|pdf)(?![\w./-])", re.I)
 BRIEF_FILE = re.compile(
-    r"""(?<![^\s'"=;&|<>()`])(?:~|\$\{?(?:HOME|FAKER_KIT_HOME)\}?)?/[^\s'";&|<>()`$*?\[\]{}]*\.md(?![^\s'";&|<>()`])""")
+    r"""(?<![^\s'"=;&|<>()`])(?:~|\$\{?(?:HOME|FAKER_KIT_HOME)\}?)?/[^\s'"=;&|<>()`$*?\[\]{}]*\.md(?![^\s'";&|<>()`])""")
 PATCH_FILE = re.compile(r"^\*\*\* (?:Add|Update|Delete) File: (.+)$", re.M)
 SECRET_SEGMENTS = re.compile(
     r"\A(?:gh auth token\b|gh auth status\b.*(?:\s-t\b|--show-token)|security (?:find-|dump-keychain|export)|git credential\b"
