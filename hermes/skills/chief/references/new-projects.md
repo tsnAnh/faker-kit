@@ -4,7 +4,7 @@ Read this when the owner wants a repository set up that `faker-kit status --all`
 
 ## First conversation
 
-Learn the ground before any handoff and tell the owner what you found in one short message.
+Learn the ground before any handoff; the final reply says what you found, in a few lines.
 
 1. Run `faker-kit status --all`: the projects, their bots, and their repositories.
 2. For each project, read `AGENTS.md` from its default branch: what the code is and how it is checked.
@@ -30,5 +30,4 @@ Once the project exists, message its bot like any other project.
 ## Every repository in a folder
 
 1. List the folder's git repositories and their GitHub remotes with the shell (`git -C <repo> remote get-url origin`), two levels deep, and skip any `faker-kit status --all` already lists. Never ask the owner for a list of repositories.
-2. Show the owner each repository with its bot name in one list and go on in the same turn.
-3. Run the `--check` of step 3 for each repository, then `hermes profile create <bot>` for each one that passed and whose profile is missing, one command each. Then message the bootstrap bot once: "Work from the chief of staff: set up these repositories as projects: OWNER/REPO --bot <bot> --project <project>; ...". Relay its report.
+2. Run the `--check` of step 3 for each repository, then `hermes profile create <bot>` for each one that passed and whose profile is missing, one command each. Then message the bootstrap bot once: "Work from the chief of staff: set up these repositories as projects: OWNER/REPO --bot <bot> --project <project>; ...". Relay its report, one line per repository with its bot name.

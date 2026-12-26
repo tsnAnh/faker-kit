@@ -1,5 +1,5 @@
 {
-  "$comment": "Frontmatter-only edits that a vendored file needs to load or be invoked in Claude Code. Same shape as model-map.json.",
+  "$comment": "Edits that a vendored file needs to load or be invoked in Claude Code, or to keep a kit rule. Same shape as model-map.json.",
   "rules": [
     {
       "id": "claude-faker-agent-plugin-search",
@@ -8,6 +8,15 @@
       ],
       "from": "search `~/.cursor/plugins/` for a file whose path ends in `skills/poteto-mode/SKILL.md`. If more than one file matches, use the copy whose `.cursor-plugin/plugin.json` has the highest `version`.",
       "to": "search `~/.claude/plugins/` for a file whose path ends in `skills/poteto-mode/SKILL.md`. If more than one file matches, use the copy whose `.claude-plugin/plugin.json` has the highest `version`.",
+      "count": 1
+    },
+    {
+      "id": "claude-quiet-first-message",
+      "files": [
+        "harness/pstack/claude-code/skills/poteto-mode/SKILL.md"
+      ],
+      "from": "First message → restate the user's goal and the smallest change that meets it, then proceed.",
+      "to": "First message → settle the user's goal and the smallest change that meets it, then proceed without a message about it.",
       "count": 1
     }
   ]

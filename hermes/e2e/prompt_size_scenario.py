@@ -127,6 +127,28 @@ def notice_steps(run: Run) -> None:
     run.step("prompt size: a short brief prints no notice in --check or in launch", "notice" not in quiet and code_short == 0 and "notice" not in json.loads(out_short), str(quiet.get("notice")))
 
 
+QUIET_RULE = ("Write no text beside a tool call, no acknowledgment, no progress line: the final reply is the turn's only message. "
+              "The one exception is the context of a `clarify` card, written in the same call.")
+NARRATION = re.compile(
+    r"\backnowledge(?:ment|s)?\b(?!\()|\bprogress (?:line|message|note|update)s?\b|\bsay in one line what\b|\brestate the plan\b|"
+    r"\btell the owner (?:at once|now|first)\b|\brestate the user's goal\b|\bshow the owner\b[^.\n]*\bgo on\b|\bbefore any handoff and tell\b|\bas the form or the plan\b|"
+    r"\b(?:say|tell)\b(?! the session)[^.\n]*\b(?:before you|first[.\"])|\bbefore (?:each|a|the|every) \w+, (?:say|tell|post|send)\b",
+    re.IGNORECASE)
+
+
+def quiet_turn_steps(run: Run) -> None:
+    guide = (HERMES_DIR / "profiles" / "OPERATING.md").read_text()
+    turn = guide.split("### A turn", 1)[1].split("###", 1)[0]
+    run.step("quiet turn: the guide every bot carries states once, under A turn, that the final reply is the turn's only message",
+             guide.count(QUIET_RULE) == 1 and QUIET_RULE in turn, turn.strip()[:300])
+    globs = ("profiles/**/*.md", "skills/**/*.md", "cron/*.md", "cron/scripts/*.py", "plugin/**/*.py", "lib/*.py", "bin/*.py")
+    files = sorted({path for pattern in globs for path in HERMES_DIR.glob(pattern)})
+    files.append(HERMES_DIR.parent / "plugins" / "pstack" / "skills" / "faker-mode" / "SKILL.md")
+    found = [f"{path.relative_to(HERMES_DIR.parent)}: {match.group(0)}" for path in files for match in NARRATION.finditer(path.read_text().replace(QUIET_RULE, ""))]
+    run.step("quiet turn: no guide, SOUL, skill, cron prompt or kit message asks a bot for an acknowledgment, start line or progress line before its final reply",
+             not found and len(files) > 40, "; ".join(found) or f"{len(files)} files")
+
+
 def skill_steps(run: Run) -> None:
     core = dispatch_skill.core()
     budget = BUDGET["dispatch_skill"]
@@ -167,6 +189,7 @@ def skill_steps(run: Run) -> None:
 
 
 def prompt_size_scenario(run: Run) -> None:
+    quiet_turn_steps(run)
     skill_steps(run)
     for backend in ("claude", "t3code"):
         backend_steps(run, backend)

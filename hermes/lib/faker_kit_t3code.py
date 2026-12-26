@@ -334,7 +334,7 @@ def verify_thread(home: Path, bot: str, unit: str, raw: bytes) -> dict[str, obje
     if differs:
         raise Refused(f"unit {unit} FAILED: the thread does not run what was requested ({', '.join(differs)} differ; requested {wanted}, "
                       f"model {report['model']}, executedModel {report['executedModel']}); "
-                      "tell the owner now and interrupt the thread with t3_thread_interrupt, never leave it running as if it were right")
+                      "interrupt the thread with t3_thread_interrupt, never leave it running as if it were right, and tell the owner")
     missing = [name for name, state in fields.items() if state == UNOBSERVABLE]
     if not missing:
         return {**report, "status": VERIFIED}
