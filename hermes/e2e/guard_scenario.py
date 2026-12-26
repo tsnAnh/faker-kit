@@ -167,6 +167,70 @@ def corpus_step(host: Host, group: dict) -> None:
     host.step(f"guard: {group['name']}", not wrong, f"{total} calls as {group['expect']}" if not wrong else f"{len(wrong)} wrong, first: {wrong[0]}")
 
 
+def own_briefs(host: Host) -> None:
+    host.policy(ask=False)
+    host.skills(False)
+    profile = host.home / ".hermes" / "profiles" / "meo-beo"
+    (profile / "auth.json").write_text("{}\n")
+    own = host.team / "briefs" / "meo-beo"
+    (own / "orchestrate").mkdir(parents=True, exist_ok=True)
+    links = {own / "to-auth.md": profile / "auth.json", own / "a-token.md": profile / "auth.json", own / "profile": profile,
+             own / "b-token.md": host.team / "guard.yaml"}
+    for link, target in links.items():
+        link.unlink(missing_ok=True)
+        link.symlink_to(target)
+
+    def calls(path: str, label: str) -> list[dict | None]:
+        return [host.tool("write_file", {"path": path, "content": "x"}, label=label),
+                host.tool("patch", {"path": path, "old_string": "a", "new_string": "b"}, label=label),
+                host.tool("patch", {"patch": f"*** Begin Patch\n*** Update File: {path}\n@@\n-a\n+b\n*** End Patch"}, label=label),
+                host.tool("read_file", {"path": path}, label=label),
+                host.terminal(f"faker-kit launch --brief-file {path}", label=label),
+                host.terminal(f"~/.hermes/bin/faker-kit launch --project shop --brief-file={path}", label=label)]
+
+    home = os.environ.get("HOME")
+    os.environ["HOME"] = str(host.home)
+    try:
+        names = [f"followup-onepassword-gateway-{word}-plan.md" for word in ("token", "password", "vault", "key", "secret")]
+        names += ["auth-fix.md", "orchestrate/credentials.md"]
+        refused = [path for name in names for root in ("~/.hermes/faker-kit", str(host.team))
+                   for path in [f"{root}/briefs/meo-beo/{name}"] if any(v is not None for v in calls(path, "own brief"))]
+        host.step("guard: a bot writes, reads, and launches a Markdown brief in its own briefs folder whatever words the name has",
+                  not refused, f"refused: {refused[0]}" if refused else f"{len(names)} names allowed")
+        closed = [f"{host.team}/briefs/ong-xay/a-token.md", f"{host.team}/a-secret.md", f"{host.team}/units/a-token.md", f"{profile}/a-token.md",
+                  f"{own}/a-token.json", f"{own}/a-token.md.bak", f"{own}/.a-token.md", f"{own}/token.key", f"{own}/.env", f"{profile}/auth.json",
+                  f"{own}/a-token.md", f"{own}/b-token.md.bak", f"{own}/to-auth.md", f"{own}/profile/auth.json",
+                  f"{own}/../../host-secret", f"{own}/../../../profiles/meo-beo/auth.json", f"{own}/../ong-xay/a-token.md",
+                  f"{own}/\\.\\./ong-xay/a-token.md", f"{own}/\\.\\./\\.\\./a-token.md", "briefs/meo-beo/../../.hermes/a-token.md"]
+        open_ = [path for path in closed if not all(blocked(v, "a secret store") for v in calls(path, "not an own brief"))]
+        host.step("guard: the same names elsewhere, secret files, and links or .. from the briefs folder to one stay refused",
+                  not open_, f"open: {open_[0]}" if open_ else f"{len(closed)} paths refused")
+        brief = f"{own}/a-note-token.md"
+        shell = [f"cat {brief}", f"cat {brief} {profile}/auth.json", f"cat {own}/or*/a-token.md", f"cat {brief}\"/../../../.env\"",
+                 f"P={own}/\\.\\./\\.\\./\\.\\./\\.\\./\\.ssh/x.md; cat ${{P%x.md}}*",
+                 f"ln -s {host.home}/.hermes {own}/h && cat {own}/h/a-token.md",
+                 f"ln -s {host.home}/.hermes {own}/h; P={own}/h/auth.json/x.md; cat ${{P%/x.md}}",
+                 f"faker-kit launch --brief-file {brief} && cat {brief}", f"faker-kit launch --brief-file {brief} --model $(cat {brief})",
+                 f"faker-kit launch --brief-file {brief} {profile}/auth.json", "faker-kit launch --brief-file $FAKER_KIT_HOME/briefs/meo-beo/a-note-token.md"]
+        open_ = [command for command in shell if not blocked(host.terminal(command, label="shell syntax around an own brief"), "a secret store")]
+        host.step("guard: in the terminal only a plain faker-kit launch opens an own brief, and it opens nothing else",
+                  not open_, f"open: {open_[0]}" if open_ else f"{len(shell)} commands refused")
+        aside = own.with_name("aside")
+        own.rename(aside)
+        own.symlink_to(profile)
+        moved = calls(f"{own}/a-note-token.md", "briefs folder replaced by a link")
+        own.unlink()
+        aside.rename(own)
+        host.step("guard: a briefs folder that is itself a link opens nothing", all(blocked(v, "a secret store") for v in moved), ", ".join(action(v) for v in moved))
+    finally:
+        if home is None:
+            os.environ.pop("HOME", None)
+        else:
+            os.environ["HOME"] = home
+        for link in links:
+            link.unlink()
+
+
 def add_project_check(host: Host) -> None:
     host.policy()
     wrong = []
@@ -953,6 +1017,7 @@ def guard_scenario(root: Path, step: Step, record: Record) -> None:
     for group in json.loads(CORPUS.read_text()):
         corpus_step(host, group)
     linked_folders(host)
+    own_briefs(host)
     add_project_check(host)
     policy_failures(host)
     ssh_allowlist(host)

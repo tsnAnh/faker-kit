@@ -95,7 +95,7 @@ SHELLS = ("sh", "bash", "zsh", "dash", "fish")
 GH_API_VALUE_OPTIONS = ("-X", "--method", "-H", "--header", "-f", "-F", "--field", "--raw-field", "--input", "-q", "--jq", "-t",
                         "--template", "--hostname", "-p", "--preview", "--cache")
 GH_API_BODY_OPTIONS = ("-f", "-F", "--field", "--raw-field", "--input")
-LINKED_FOLDER = re.compile(r"""\.hermes/faker-kit/(?:checkouts|logs|units|attachments)(?![\w-])[^\s'";&|<>()`]*""", re.I)
+LINKED_FOLDER = re.compile(r"""\.hermes/faker-kit/(?:briefs|checkouts|logs|units|attachments)(?![\w-])[^\s'";&|<>()`]*""", re.I)
 PATH_STOP = frozenset(" \t\r\n'\";&|<>()`")
 PATH_PREFIX_CHARS = 4096
 SHELL_KEYWORDS = frozenset({"then", "do", "else", "elif", "if", "while", "until", "{", "!"})
@@ -1212,6 +1212,25 @@ def without_attachments(text: str) -> str:
     return ATTACHMENT_FILE.sub("", text)
 
 
+def is_own_brief(path: str, briefs: Path) -> bool:
+    if not path.startswith(("/", "~/")) or "\\" in path or ".." in path.split("/"):
+        return False
+    folder = Path(os.path.realpath(briefs.parent.parent)) / briefs.parent.name / briefs.name
+    real = Path(os.path.realpath(Path(path).expanduser()))
+    return real.suffix == ".md" and real.is_relative_to(folder) and not any(part.startswith(".") for part in real.relative_to(folder).parts)
+
+
+def without_own_briefs(tool_name: str, text: str, briefs: Path | None) -> str:
+    if briefs is None:
+        return text
+    if tool_name in PATH_ARGS:
+        return "" if is_own_brief(text, briefs) else text
+    if tool_name != "terminal" or not LAUNCH_COMMAND.fullmatch(text):
+        return text
+    words = text.replace("--brief-file=", "--brief-file ").split()
+    return " ".join(word for before, word in zip(["", *words], words, strict=False) if not (before == "--brief-file" and is_own_brief(word, briefs)))
+
+
 def links_to_secret(text: str) -> str | None:
     for found in LINKED_FOLDER.finditer(text):
         begin = found.start()
@@ -1341,7 +1360,7 @@ def secret_hit(text: str, grants: tuple[SshGrant, ...]) -> str | None:
     return None if not hits or ssh_grants_cover(text, len(hits), grants) else hits[0]
 
 
-def secret_reference(tool_name: str, args: dict, grants: tuple[SshGrant, ...] = ()) -> str | None:
+def secret_reference(tool_name: str, args: dict, grants: tuple[SshGrant, ...] = (), briefs: Path | None = None) -> str | None:
     if any(fnmatch.fnmatchcase(tool_name, pattern) for pattern in CHAT_TOOLS):
         return None
     for text in scanned_text(tool_name, args):
@@ -1349,6 +1368,7 @@ def secret_reference(tool_name: str, args: dict, grants: tuple[SshGrant, ...] = 
             for words in shell_commands(text):
                 if SECRET_SEGMENTS.match(" ".join(words)):
                     return " ".join(words)[:60]
+        text = without_own_briefs(tool_name, text, briefs)
         found = secret_hit(text, grants if tool_name == "terminal" else ())
         if found:
             return found
@@ -1402,7 +1422,8 @@ def decide(policy: Policy, profile: str, tool_name: str, args: dict, now: Callab
         if rule.matches(tool_name, args):
             return block(f"{tool_name} matches deny rule `{rule.label()}`")
     try:
-        secret = secret_reference(tool_name, args, policy.ssh_allow)
+        briefs = policy.home / "briefs" / profile if profile in policy.bots else None
+        secret = secret_reference(tool_name, args, policy.ssh_allow, briefs)
     except ScanLimit as limit:
         return block(f"{tool_name} is blocked for every bot: {limit.reason}")
     if secret:
@@ -1436,6 +1457,7 @@ def call_digest(args: dict) -> str:
 
 FAKER_KIT_LAUNCHER = rf"(?:faker-kit|~/\.hermes/bin/faker-kit|{re.escape(str(Path.home()))}/\.hermes/bin/faker-kit)"
 ADD_PROJECT_CHECK = re.compile(rf"{FAKER_KIT_LAUNCHER} +add-project(?: +[A-Za-z0-9_./=:,+~-]+)* +--check")
+LAUNCH_COMMAND = re.compile(rf"{FAKER_KIT_LAUNCHER} +launch(?: +[A-Za-z0-9_./=:,+~-]+)*")
 
 
 def reader_source(policy: Policy, tool_name: str, args: dict) -> str | None:
