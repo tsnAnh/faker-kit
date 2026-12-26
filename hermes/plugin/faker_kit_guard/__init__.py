@@ -3,6 +3,7 @@ from __future__ import annotations
 import collections
 import concurrent.futures
 import contextvars
+import fcntl
 import hashlib
 import hmac
 import json
@@ -76,7 +77,6 @@ WAKE_PLATFORMS = frozenset({"cron", "webhook", "subagent"})
 OWNER_SURFACES = frozenset({"desktop", "tui", "cli"})
 OWNER_MESSAGE_DIR = cards.OWNER_MESSAGE_DIR
 OWNER_MESSAGE_KEY = "owner-message-key"
-OWNER_HOLD_DIR = "owner-approval-holds"
 OWNER_HOLD_SECONDS = 60 * 60
 UNFINISHED_STATUSES = ("cancelled", "timeout")
 OWNER_WORDS_CHARS = 300
@@ -137,7 +137,8 @@ class Guard:
         self._timeout = timeout
         self._skill_digest = skill_digest
         self._skills: collections.OrderedDict[str, str] = collections.OrderedDict()
-        self._turns: collections.OrderedDict[tuple[str, str], tuple[str, str]] = collections.OrderedDict()
+        self._turns: collections.OrderedDict[tuple[str, str], tuple[str, dict]] = collections.OrderedDict()
+        self._holds: dict[str, dict[str, tuple[str, float | None]]] = {}
         self._lock = threading.Lock()
         self._pool = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="faker-kit-guard")
 
@@ -155,40 +156,78 @@ class Guard:
             logger.exception("faker-kit guard failed")
             return block(f"policy check for {tool_name} failed ({type(err).__name__}); blocked")
 
-    def post_tool_call(self, tool_name: str = "", args: dict | None = None, turn_id: str = "", tool_call_id: str = "", status: str | None = None, **_: object) -> None:
+    def post_tool_call(self, args: dict | None = None, turn_id: str = "", tool_call_id: str = "", status: str | None = None, **_: object) -> None:
         args = args or {}
-        if args.get("background") or status in UNFINISHED_STATUSES:
-            return
         try:
-            if uses_owner_approval(tool_name, args):
-                self._bounded(lambda: self._hold_path(self._load().home, self._profile(), str(turn_id), str(tool_call_id), args).unlink(missing_ok=True))
+            profile, call = self._profile(), self._call_id(str(turn_id), str(tool_call_id), args)
+            with self._lock:
+                held = self._holds.get(profile, {}).get(call)
+            if held is None:
+                return
+            unfinished = args.get("background") or status in UNFINISHED_STATUSES
+            with self._lock:
+                if unfinished:
+                    self._holds[profile][call] = (held[0], self._now() + OWNER_HOLD_SECONDS)
+                else:
+                    del self._holds[profile][call]
+            if not unfinished:
+                self._bounded(lambda: self._write_note(self._load().home, profile, None, lifted=call))
         except Exception:
             logger.exception("faker-kit guard could not lift an owner-approval hold; it expires by itself")
 
     @staticmethod
-    def _hold_path(home: Path, profile: str, turn_id: str, tool_call_id: str, args: dict) -> Path:
-        call = json.dumps([turn_id, tool_call_id, args], sort_keys=True, default=str)
-        return home / OWNER_HOLD_DIR / profile / hashlib.sha256(call.encode()).hexdigest()
+    def _call_id(turn_id: str, tool_call_id: str, args: dict) -> str:
+        return hashlib.sha256(json.dumps([turn_id, tool_call_id, args], sort_keys=True, default=str).encode()).hexdigest()
 
     def _judge_call(self, tool_name: str, args: dict, turn_id: str, tool_call_id: str) -> dict | None:
         policy, profile = self._load(), self._profile()
         with self._lock:
-            kind, note = self._turns.get((profile, turn_id), (None, ""))
+            kind, note = self._turns.get((profile, turn_id), (None, {}))
         verdict = decide(policy, profile, tool_name, args, self._now, kind)
         if verdict is None and kind is not None and uses_owner_approval(tool_name, args):
-            if kind == "owner":
-                self._write_atomic(policy.home / OWNER_MESSAGE_DIR / f"{profile}.json", note)
-            else:
-                self._write_atomic(self._hold_path(policy.home, profile, turn_id, tool_call_id, args), json.dumps({"kind": kind, "until": self._now() + OWNER_HOLD_SECONDS}))
+            if kind != "owner":
+                with self._lock:
+                    self._holds.setdefault(profile, {})[self._call_id(turn_id, tool_call_id, args)] = (kind, None)
+            self._write_note(policy.home, profile, note)
         return verdict
 
-    @staticmethod
-    def _write_atomic(path: Path, text: str) -> None:
-        temp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}")
+    def _write_note(self, home: Path, profile: str, note: dict | None, lifted: str = "") -> None:
+        path = home / OWNER_MESSAGE_DIR / f"{profile}.json"
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as out:
-            out.write(text)
-        temp.replace(path)
+        key = self._message_key(home)
+        with os.fdopen(os.open(path.with_name(f".{profile}.lock"), os.O_WRONLY | os.O_CREAT, 0o600), "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            current = self._signed_note(path, key, profile)
+            base = current if note is None else note
+            if base is None:
+                return
+            now = self._now()
+            held = {call: hold for call, hold in (current or {}).get("held", {}).items() if call != lifted and hold["until"] > now}
+            with self._lock:
+                for call, (kind, until) in self._holds.get(profile, {}).items():
+                    if until is None or until > now:
+                        held[call] = {"kind": kind, "until": now + OWNER_HOLD_SECONDS if until is None else until}
+            body = {k: v for k, v in base.items() if k not in ("sig", "held")}
+            if held:
+                body["held"] = held
+            temp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}")
+            with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as out:
+                out.write(json.dumps({**body, "sig": self._note_signature(key, profile, body)}, sort_keys=True))
+            temp.replace(path)
+
+    @staticmethod
+    def _note_signature(key: bytes, profile: str, body: dict) -> str:
+        return hmac.new(key, "\x1f".join(("owner-message", profile, json.dumps(body, sort_keys=True))).encode(), hashlib.sha256).hexdigest()
+
+    def _signed_note(self, path: Path, key: bytes, profile: str) -> dict | None:
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError):
+            return None
+        if not isinstance(data, dict):
+            return None
+        body = {k: v for k, v in data.items() if k != "sig"}
+        return body if hmac.compare_digest(str(data.get("sig") or ""), self._note_signature(key, profile, body)) else None
 
     @staticmethod
     def _without_policy(tool_name: str, args: dict, blocked: dict, err: PolicyError) -> dict | None:
@@ -253,15 +292,12 @@ class Guard:
                     "words": " ".join(text.split())[:OWNER_WORDS_CHARS] if kind == "owner" else ""}
             if kind == "bot author":
                 note["shape"] = author_shape(hook.get("turn_author"))
-            key = self._message_key(policy.home)
-            note["sig"] = hmac.new(key, "\x1f".join(("owner-message", profile, json.dumps(note, sort_keys=True))).encode(), hashlib.sha256).hexdigest()
-            signed = json.dumps(note, sort_keys=True)
             if turn:
                 with self._lock:
-                    self._turns[(profile, turn)] = (kind, signed)
+                    self._turns[(profile, turn)] = (kind, note)
                     while len(self._turns) > REMEMBERED_CHATS:
                         self._turns.popitem(last=False)
-            self._write_atomic(policy.home / OWNER_MESSAGE_DIR / f"{profile}.json", signed)
+            self._write_note(policy.home, profile, note)
         except (OSError, ValueError, PolicyError, concurrent.futures.TimeoutError):
             logger.exception("faker-kit guard could not record the turn's origin; no pending merge request can be kept from it")
 

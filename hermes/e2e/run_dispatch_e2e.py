@@ -2075,6 +2075,17 @@ def owner_merge_scenario(run: Run) -> None:
             bed.host.finished(tool, args, BOT, scheduled, f"t-{scheduled}")
 
         bed.gates()
+        scheduled = bed.turn(TURN_ORIGINS[2][1], **TURN_ORIGINS[2][2])
+        allowed = bed.host.tool("terminal", {"command": OWNER_MERGE}, BOT, scheduled, f"t-{scheduled}", "owner-approved merge in a scheduled job that deletes the records", finishes=False)
+        shutil.rmtree(run.team / "owner-approval-holds", ignore_errors=True)
+        shutil.rmtree(run.team / "owner-messages", ignore_errors=True)
+        bed.turn(TURN_ORIGINS[0][1], **TURN_ORIGINS[0][2])
+        result = run.kit("merge", "--pr", "1", "--owner-approved", says=None)
+        run.step("a scheduled job's owner-approved merge is refused by the kit though a parallel call deletes the records before the owner writes",
+                 allowed is None and bed.refused(result, "scheduled, webhook or delegated turn"), result[2].strip() or result[1].strip())
+        bed.host.finished("terminal", {"command": OWNER_MERGE}, BOT, scheduled, f"t-{scheduled}")
+
+        bed.gates()
         owner = bed.turn(TURN_ORIGINS[0][1], **TURN_ORIGINS[0][2])
         bed.turn(TURN_ORIGINS[2][1], **TURN_ORIGINS[2][2])
         allowed = bed.term(OWNER_MERGE, session=owner, label="owner-approved merge in the owner's turn after a scheduled job started")
