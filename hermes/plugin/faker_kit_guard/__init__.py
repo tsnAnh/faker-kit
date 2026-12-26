@@ -25,6 +25,7 @@ from .policy import (
     reader_source,
     relay_sender,
     secret_reference,
+    uses_owner_approval,
     wrap_untrusted,
 )
 
@@ -133,15 +134,16 @@ class Guard:
         self._timeout = timeout
         self._skill_digest = skill_digest
         self._skills: collections.OrderedDict[str, str] = collections.OrderedDict()
+        self._turns: collections.OrderedDict[tuple[str, str], tuple[str, str]] = collections.OrderedDict()
         self._lock = threading.Lock()
         self._pool = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="faker-kit-guard")
 
     def _bounded(self, fn, *args):  # noqa: ANN001, ANN002, ANN202
         return self._pool.submit(contextvars.copy_context().run, fn, *args).result(timeout=self._timeout)
 
-    def pre_tool_call(self, tool_name="", args=None, **_):  # noqa: ANN001, ANN003, ANN201
+    def pre_tool_call(self, tool_name="", args=None, turn_id="", **_):  # noqa: ANN001, ANN003, ANN201
         try:
-            return self._bounded(lambda: decide(self._load(), self._profile(), tool_name, args or {}, self._now))
+            return self._bounded(lambda: self._judge_call(tool_name, args or {}, str(turn_id)))
         except concurrent.futures.TimeoutError:
             return block(f"policy check for {tool_name} timed out; blocked")
         except PolicyError as err:
@@ -149,6 +151,24 @@ class Guard:
         except Exception as err:
             logger.exception("faker-kit guard failed")
             return block(f"policy check for {tool_name} failed ({type(err).__name__}); blocked")
+
+    def _judge_call(self, tool_name: str, args: dict, turn_id: str) -> dict | None:
+        policy, profile = self._load(), self._profile()
+        with self._lock:
+            kind, note = self._turns.get((profile, turn_id), (None, ""))
+        verdict = decide(policy, profile, tool_name, args, self._now, kind)
+        if verdict is None and kind not in (None, "owner") and uses_owner_approval(tool_name, args):
+            self._write_note(policy.home, profile, note)
+        return verdict
+
+    @staticmethod
+    def _write_note(home: Path, profile: str, note: str) -> None:
+        path = home / OWNER_MESSAGE_DIR / f"{profile}.json"
+        temp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}")
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as out:
+            out.write(note)
+        temp.replace(path)
 
     @staticmethod
     def _without_policy(tool_name: str, args: dict, blocked: dict, err: PolicyError) -> dict | None:
@@ -215,12 +235,13 @@ class Guard:
                 note["shape"] = author_shape(hook.get("turn_author"))
             key = self._message_key(policy.home)
             note["sig"] = hmac.new(key, "\x1f".join(("owner-message", profile, json.dumps(note, sort_keys=True))).encode(), hashlib.sha256).hexdigest()
-            path = policy.home / OWNER_MESSAGE_DIR / f"{profile}.json"
-            temp = path.with_name(f".{path.name}.{os.getpid()}")
-            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as out:
-                out.write(json.dumps(note, sort_keys=True))
-            temp.replace(path)
+            signed = json.dumps(note, sort_keys=True)
+            if turn:
+                with self._lock:
+                    self._turns[(profile, turn)] = (kind, signed)
+                    while len(self._turns) > REMEMBERED_CHATS:
+                        self._turns.popitem(last=False)
+            self._write_note(policy.home, profile, signed)
         except (OSError, ValueError, PolicyError, concurrent.futures.TimeoutError):
             logger.exception("faker-kit guard could not record the turn's origin; no pending merge request can be kept from it")
 

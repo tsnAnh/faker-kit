@@ -43,7 +43,9 @@ def question_problem(text: str) -> str | None:
     return None
 
 
-def scheduled(home: Path, bot: str) -> bool:
+def scheduled(home: Path, bot: str, turn_kind: str | None) -> bool:
+    if turn_kind is not None:
+        return turn_kind == SCHEDULED_TURN
     try:
         note = json.loads((home / OWNER_MESSAGE_DIR / f"{bot}.json").read_text())
     except (OSError, ValueError):
@@ -51,8 +53,8 @@ def scheduled(home: Path, bot: str) -> bool:
     return isinstance(note, dict) and note.get("kind") == SCHEDULED_TURN
 
 
-def card_problem(home: Path, bot: str, tool_name: str, args: dict) -> str | None:
-    if tool_name != CARD_TOOL or not scheduled(home, bot):
+def card_problem(home: Path, bot: str, tool_name: str, args: dict, turn_kind: str | None = None) -> str | None:
+    if tool_name != CARD_TOOL or not scheduled(home, bot, turn_kind):
         return None
     for text in questions(args):
         problem = question_problem(text)
