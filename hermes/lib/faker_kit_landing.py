@@ -13,11 +13,13 @@ SIMPLE_FILES = 15
 OWNER_LINES = 1500
 OWNER_FILES = 50
 VERIFICATION_LIMIT = 2
+LOST_LIMIT = 3
 RUNNING = "running"
 APPROVED = "approved"
 REJECTED = "rejected"
 LOST = "lost"
-VERIFY_STATES = (RUNNING, APPROVED, REJECTED, LOST)
+LIMITED = "limited"
+VERIFY_STATES = (RUNNING, APPROVED, REJECTED, LOST, LIMITED)
 SHA = re.compile(r"\A[0-9a-f]{40}\Z")
 NONCE = re.compile(r"\A[0-9a-f]{16}\Z")
 DIGEST = re.compile(r"\A[0-9a-f]{64}\Z")
@@ -45,9 +47,19 @@ class Verification:
     session: str
     nonce: str
     patch: str
+    missed: tuple[str, ...] = ()
+
+    @property
+    def verdicts(self) -> int:
+        return self.count - (self.state in (RUNNING, LOST, LIMITED))
+
+    @property
+    def lost(self) -> tuple[str, ...]:
+        return (*self.missed, self.session) if self.state in (RUNNING, LOST) else self.missed
 
     def render(self) -> str:
-        return " ".join((self.state, self.head, str(self.count), str(float(self.at)), self.session or "-", self.nonce, self.patch or "-"))
+        parts = (self.state, self.head, str(self.count), str(float(self.at)), self.session or "-", self.nonce, self.patch or "-")
+        return " ".join((*parts, ",".join(session or "-" for session in self.missed)) if self.missed else parts)
 
 
 @dataclass(frozen=True)
@@ -100,17 +112,20 @@ Landing = Land | Verify | Hold
 
 def parse_verification(value: str) -> Verification:
     parts = value.split(" ")
-    if len(parts) != 7:
+    if len(parts) not in (7, 8):
         raise ValueError("the Verify field has the wrong number of parts")
-    state, head, count, at, session, nonce, patch = parts
-    if (state not in VERIFY_STATES or not SHA.match(head) or not count.isdecimal() or not NONCE.match(nonce) or (session != "-" and not SESSION.match(session))
+    state, head, count, at, session, nonce, patch = parts[:7]
+    missed = tuple(parts[7].split(",")) if len(parts) == 8 else ()
+    if (not all(entry == "-" or SESSION.match(entry) for entry in missed) or state not in VERIFY_STATES or not SHA.match(head) or not count.isdecimal()
+            or not NONCE.match(nonce) or (session != "-" and not SESSION.match(session))
             or (patch != "-" and not DIGEST.match(patch))):
         raise ValueError("the Verify field holds a value it never writes")
     try:
         moment = float(at)
     except ValueError:
         raise ValueError("the Verify field holds no time") from None
-    return Verification(state, head, int(count), moment, "" if session == "-" else session, nonce, "" if patch == "-" else patch)
+    return Verification(state, head, int(count), moment, "" if session == "-" else session, nonce, "" if patch == "-" else patch,
+                        tuple("" if entry == "-" else entry for entry in missed))
 
 
 def sensitive_paths(files: tuple[str, ...]) -> list[str]:
@@ -171,6 +186,10 @@ def kit_approved(facts: Facts) -> bool:
     return held is not None and held.state == APPROVED and same_change(facts, held.head, held.patch)
 
 
+def session_links(sessions: tuple[str, ...]) -> str:
+    return ", ".join(f"https://claude.ai/code/{found}" if found.startswith(("session_", "cse_")) else found or "one start that got no session" for found in sessions)
+
+
 def pending_verdict(facts: Facts, why: str) -> Landing:
     held = facts.verification
     if held is not None and same_change(facts, held.head, held.patch):
@@ -181,10 +200,14 @@ def pending_verdict(facts: Facts, why: str) -> Landing:
                 return Hold(f"the verification found problems twice ({VERIFICATION_LIMIT} verifications used) and it is still not approved", True, True,
                         "the owning bot reads the recorded findings, fixes them on the same branch and pushes a new head; the verifications used stay counted")
             return Hold("the verification found problems and the owning session has to fix and push them")
-    used = held.count if held is not None else 0
+    used = held.verdicts if held is not None else 0
     if used >= VERIFICATION_LIMIT:
         return Hold(f"{VERIFICATION_LIMIT} verifications were used and none approved it", True, True,
                     "the owning bot gets an approval on GitHub from someone other than the author, or pushes a fix to the findings; the verifications used stay counted")
+    if held is not None and len(held.lost) >= LOST_LIMIT:
+        return Hold(f"the verification never answered: {len(held.lost)} verification sessions gave no verdict, so nothing was refused and nothing approved ({session_links(held.lost)})", True, False,
+                    "the owning bot opens those session links to find why none answered, then gets an approval on GitHub from someone other than the author, "
+                    "or asks the owner to merge it with --owner-approved; the kit starts no further session for it")
     if not facts.reporting:
         return Hold("it needs a verification session and this machine takes no session reports (no webhook address), so none can run", True, False,
                     "the owning bot runs faker-kit refresh to restore the machine's report address and tells the chief once if that does not; the kit then verifies on its next tick")

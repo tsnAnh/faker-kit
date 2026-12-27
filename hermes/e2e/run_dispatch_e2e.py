@@ -534,7 +534,7 @@ if len(args) == 2 and args[0] == "--cloud":
     import time
     time.sleep(float(os.environ.get("E2E_CLAUDE_SLEEP", "0")))
     if os.path.exists(os.environ.get("E2E_CLAUDE_FAIL", "/nonexistent")):
-        print("Error: could not create the cloud session", flush=True)
+        print(open(os.environ["E2E_CLAUDE_FAIL"]).read().strip() or "Error: could not create the cloud session", flush=True)
         sys.exit(1)
     with open(os.environ["E2E_CLAUDE_LOG"], "a") as out:
         out.write(json.dumps({"argv": args, "cwd": os.getcwd(), **chosen}) + "\n")

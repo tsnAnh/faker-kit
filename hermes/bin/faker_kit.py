@@ -262,7 +262,7 @@ from faker_kit_metrics import Options as MetricsOptions
 from faker_kit_metrics import metrics_summary, parse_moment, run_metrics
 from faker_kit_migrate import chief_parts, migrate_chief, migrate_project, read_units
 from faker_kit_mockup import MOCKUP_HANDOFF, changes_notice, delivered, is_mockup_brief, mockup_problem, with_surface
-from faker_kit_packet import PacketError, answered, owner_decisions_line, packet_of, parse_packet, with_answer
+from faker_kit_packet import PacketError, answered, keeps_off_mac, owner_decisions_line, packet_of, parse_packet, with_answer
 from faker_kit_passes import CLAIMS_SHARE, WATCH_SHARE, Budget, Checkpoint, out_of_time
 from faker_kit_pickup import BACKEND_FIELD, DEFAULT_T3CODE, T3CODE_BACKEND, Slots, abandoned_after_steer, pickup_candidates, read_pickup, running_units, slots, t3code_slots, write_pickup
 from faker_kit_profiles import Profiles
@@ -347,7 +347,7 @@ from faker_kit_text import refresh as refresh_text
 from faker_kit_thread import NEEDS_DECISION, NEEDS_REPORT, THREAD_ID, THREAD_STATES, USAGE, park, record, verdict_for
 from faker_kit_touches import TOUCHES_FIELD, overlap_refusal, parse_touches
 from faker_kit_units import SESSION_URL
-from faker_kit_verify import Verifier, busy_session, comment_link, current_state, read_verification, settled, steer_call, steer_message, verify_unit
+from faker_kit_verify import Verifier, busy_session, comment_link, current_state, read_verification, refused_by_comment, settled, steer_call, steer_message, verify_unit
 from faker_kit_webhook_heal import connect_problem_loop
 from faker_kit_webhook_heal import heal as heal_webhooks
 from faker_kit_webhook_rotate import rotate as rotate_webhook
@@ -404,6 +404,7 @@ EXIT_PARTIAL = 5
 EXIT_HOOKS = 6
 MATCH_MAX_CHARS = 100
 LAND_VERIFICATIONS_PER_PASS = 2
+USAGE_LIMITED = "the Claude usage limit is used up; the kit starts the verification when it returns"
 COMPARE_FILE_LIMIT = 300
 REVIEW_COMMITS_READ = 3
 SHA = re.compile(r"\A[0-9a-f]{40}\Z")
@@ -1675,7 +1676,7 @@ class Kit:
                     writers = [card, *(c for c in kanban.cards(False) if c.id != card.id and self.open_unit(c, bot) and c.header is not None and pr in pull_numbers(c.header))]
                     busy = next((found for c in writers if c.header is not None and (found := busy_session(reports.read(c.slug), c.header.fields.get(NONCE_FIELD, ""), self.now()))), "")
                     held = read_verification(card.header)
-                    seen = settled(held, reports.read(verify_unit(card.slug)), self.now())
+                    seen = settled(held, reports.read(verify_unit(card.slug)), self.now(), lambda since: self.usage_held(bot, since))
                     held = held if seen is not None and seen.state == APPROVED else seen
             except (KanbanError, ValueError) as err:
                 problems.append(f"the unit card of #{pr}: {scrub(str(err))[:80]}")
@@ -2058,7 +2059,12 @@ class Kit:
     def verification_of(self, bot: Bot, gh: Gh, number: int, card: Card) -> tuple[Verification | None, Verification | None]:
         held = read_verification(card.header)
         report = SessionReports(self.home, bot.name, self.now).read(verify_unit(card.slug))
-        return held, current_state(held, report, self.now(), lambda: gh.pages(f"repos/{gh.repo}/issues/{number}/comments"), lambda: self.acting_login(bot))
+        return held, current_state(held, report, self.now(), lambda: gh.pages(f"repos/{gh.repo}/issues/{number}/comments"), lambda: self.acting_login(bot),
+                                   lambda since: self.usage_held(bot, since))
+
+    def usage_held(self, bot: Bot, since: float) -> bool:
+        chiefs = [name for name, found in self.policy().bots.items() if found.role == "chief"]
+        return quota_held([self.profiles.home(name) for name in dict.fromkeys((bot.name, *chiefs))], since)
 
     def verification_hold(self, bot: Bot, gh: Gh, pull: dict, card: Card) -> str | None:
         try:
@@ -2525,6 +2531,8 @@ class Kit:
                 memo["preflight"] = scrub(str(err))
         if memo["preflight"]:
             return memo["preflight"]
+        if self.usage_held(caller, self.now()):
+            return USAGE_LIMITED
         if not read_pickup(self.home).enabled:
             return None
         cards = kanban.cards(False)
@@ -2572,8 +2580,12 @@ class Kit:
                 return
         out["steered"].append({**row, "session": session})
 
-    def mac_can_take(self, caller: Bot, card: Card) -> bool:
+    def mac_can_take(self, caller: Bot, kanban: Kanban, card: Card) -> bool:
         if card.header is None or card.header.fields.get(BACKEND_FIELD) == T3CODE_BACKEND or card.slug.endswith(red.REPLACEMENT_SUFFIX):
+            return False
+        part = card.header.fields.get("Part", "")
+        parent = kanban.find_card(part_key(int(part)), archived=True) if part.isdigit() else None
+        if keeps_off_mac(card.header, parent.header if parent is not None else None):
             return False
         try:
             self.dispatch(caller.name, str(caller.repo), T3CODE_BACKEND)
@@ -2589,12 +2601,13 @@ class Kit:
             if fresh is not None and fresh.header is not None:
                 kanban.edit_body(fresh.id, with_owner_hold(fresh.header, head, reason))
 
-    def land_stopped(self, caller: Bot, kanban: Kanban, pull: dict, card: Card, stop: LandingStop, dry_run: bool, started: int, memo: dict[str, str | None], out: dict) -> int:
+    def land_stopped(self, caller: Bot, kanban: Kanban, gh: Gh, pull: dict, card: Card, stop: LandingStop, dry_run: bool, started: int, memo: dict[str, str | None], out: dict) -> int:
         number, verdict = stop.pr, stop.decision.verdict
         row = {"pr": number, "unit": card.slug, "head": stop.head[:12]}
         if isinstance(verdict, LandingHold):
             branch = str((pull.get("head") or {}).get("ref") or "")
-            to_mac = verdict.unverified and self.mac_can_take(caller, card)
+            to_mac = (verdict.unverified and self.mac_can_take(caller, kanban, card)
+                      and refused_by_comment(gh.pages(f"repos/{gh.repo}/issues/{number}/comments"), self.acting_login(caller)))
             owner = verdict.owner and not to_mac and not verdict.recovery
             out["holds"].append({**row, "reason": verdict.reason, "owner": owner})
             if not dry_run:
@@ -2621,11 +2634,14 @@ class Kit:
         problem = self.verification_refusal(caller, kanban, str(caller.repo), memo)
         if problem:
             out["waiting"].append({**row, "reason": problem})
-            if not problem.startswith("the machine has no free"):
+            if problem != USAGE_LIMITED and not problem.startswith("the machine has no free"):
                 out["lines"].append({"key": f"{number}:{stop.head}:unavailable", "line": (
                     f"faker-kit loop land: #{number} (unit {card.slug}) needs an independent verification and none can start: {problem}; the kit tries again on the next tick")})
             return 0
         result = self.verifier(caller, kanban).begin(card, number, stop.head, stop.decision.patch, stop.decision.held)
+        if result.get("action") == "usage-limit":
+            out["waiting"].append({**row, "reason": USAGE_LIMITED})
+            return 0
         out["verifying"].append({**row, **result})
         return 0 if result.get("action") == "skipped" else 1
 
@@ -2643,7 +2659,7 @@ class Kit:
             out["would_merge"].append(row)
             return 0
         except LandingStop as stop:
-            return self.land_stopped(caller, kanban, pull, card, stop, dry_run, started, memo, out)
+            return self.land_stopped(caller, kanban, gh, pull, card, stop, dry_run, started, memo, out)
         except Refused as err:
             reason = scrub(str(err))[:200]
             out["waiting"].append({**row, "reason": reason})
