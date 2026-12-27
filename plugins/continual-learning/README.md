@@ -24,7 +24,7 @@ It is designed to avoid noisy rewrites by:
 
 On eligible `stop` events, the hook may emit a `followup_message` that asks the agent to run the `continual-learning` skill.
 
-The skill is marked `disable-model-invocation: true`, so it will not be auto-selected during normal model invocation. When it does run, it delegates the full memory update flow to `agents-memory-updater`.
+The kit leaves model invocation on for the skill, because Claude Code would otherwise refuse the run the hook asks for. When it runs, it delegates the full memory update flow to `agents-memory-updater`.
 
 The hook keeps local runtime state in:
 

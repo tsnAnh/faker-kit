@@ -1007,6 +1007,18 @@ Not in upstream. `.claude-plugin/plugin.json` is built from the upstream manifes
 - To: `First message → settle the user's goal and the smallest change that meets it, then proceed without a message about it.`
 - Occurrences: `harness/pstack/claude-code/skills/poteto-mode/SKILL.md:21`
 
+## `claude-continual-learning-hook-can-run-skill` (compat)
+
+- From: `\ndisable-model-invocation: true\n`
+- To: `\n`
+- Occurrences: `continual-learning/skills/continual-learning/SKILL.md:3`
+
+## `claude-continual-learning-readme-invocation` (compat)
+
+- From: `The skill is marked `disable-model-invocation: true`, so it will not be auto-selected during normal model invocation. When it does run, it delegates`
+- To: `The kit leaves model invocation on for the skill, because Claude Code would otherwise refuse the run the hook asks for. When it runs, it delegates`
+- Occurrences: `continual-learning/README.md:27`
+
 ## `rename-poteto-mode-heading` (rename)
 
 - From: `\n# Poteto mode\n`
