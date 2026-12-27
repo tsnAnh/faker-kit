@@ -1676,7 +1676,7 @@ class Kit:
                     writers = [card, *(c for c in kanban.cards(False) if c.id != card.id and self.open_unit(c, bot) and c.header is not None and pr in pull_numbers(c.header))]
                     busy = next((found for c in writers if c.header is not None and (found := busy_session(reports.read(c.slug), c.header.fields.get(NONCE_FIELD, ""), self.now()))), "")
                     held = read_verification(card.header)
-                    seen = settled(held, reports.read(verify_unit(card.slug)), self.now(), lambda since: self.usage_held(bot, since))
+                    seen = settled(held, reports.read(verify_unit(card.slug)), self.now(), lambda launched: self.limit_ends_after(bot, launched))
                     held = held if seen is not None and seen.state == APPROVED else seen
             except (KanbanError, ValueError) as err:
                 problems.append(f"the unit card of #{pr}: {scrub(str(err))[:80]}")
@@ -2060,11 +2060,11 @@ class Kit:
         held = read_verification(card.header)
         report = SessionReports(self.home, bot.name, self.now).read(verify_unit(card.slug))
         return held, current_state(held, report, self.now(), lambda: gh.pages(f"repos/{gh.repo}/issues/{number}/comments"), lambda: self.acting_login(bot),
-                                   lambda since: self.usage_held(bot, since))
+                                   lambda launched: self.limit_ends_after(bot, launched))
 
-    def usage_held(self, bot: Bot, since: float) -> bool:
+    def limit_ends_after(self, bot: Bot, moment: float) -> bool:
         chiefs = [name for name, found in self.policy().bots.items() if found.role == "chief"]
-        return quota_held([self.profiles.home(name) for name in dict.fromkeys((bot.name, *chiefs))], since)
+        return quota_held([self.profiles.home(name) for name in dict.fromkeys((bot.name, *chiefs))], moment)
 
     def verification_hold(self, bot: Bot, gh: Gh, pull: dict, card: Card) -> str | None:
         try:
@@ -2531,7 +2531,7 @@ class Kit:
                 memo["preflight"] = scrub(str(err))
         if memo["preflight"]:
             return memo["preflight"]
-        if self.usage_held(caller, self.now()):
+        if self.limit_ends_after(caller, self.now()):
             return USAGE_LIMITED
         if not read_pickup(self.home).enabled:
             return None

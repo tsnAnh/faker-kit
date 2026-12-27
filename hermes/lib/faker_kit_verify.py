@@ -106,14 +106,14 @@ def with_verification(header: Header, held: Verification | None) -> Header:
     return header.with_fields({FIELD: held.render() if held is not None else None})
 
 
-def settled(held: Verification | None, report: Report | None, now: float, limited: Callable[[float], bool]) -> Verification | None:
+def settled(held: Verification | None, report: Report | None, now: float, limit_ends_after: Callable[[float], bool]) -> Verification | None:
     if held is None or held.state != RUNNING:
         return held
     ours = report is not None and report.nonce == held.nonce and report.head == held.head
     effective = report.effective if report is not None and ours else None
 
     def unanswered() -> Verification:
-        return replace(held, state=LIMITED if effective is None and limited(held.at) else LOST)
+        return replace(held, state=LIMITED if effective is None and limit_ends_after(held.at) else LOST)
 
     if not ours:
         return unanswered()
@@ -129,8 +129,8 @@ def settled(held: Verification | None, report: Report | None, now: float, limite
 
 
 def current_state(held: Verification | None, report: Report | None, now: float, comments: Callable[[], list[dict]], machine: Callable[[], str],
-                  limited: Callable[[float], bool]) -> Verification | None:
-    seen = settled(held, report, now, limited)
+                  limit_ends_after: Callable[[float], bool]) -> Verification | None:
+    seen = settled(held, report, now, limit_ends_after)
     if seen is not None and seen != held and seen.state == APPROVED:
         return confirmed(seen, comments(), machine())
     return seen

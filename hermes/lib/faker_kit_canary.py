@@ -274,7 +274,7 @@ def turn_failed(jobs_file: Path, since: float) -> bool:
     return last is not None and ran is not None and ran > since and not last.finished
 
 
-def quota_held(profiles: list[Path], now: float) -> bool:
+def quota_held(profiles: list[Path], moment: float) -> bool:
     for home in profiles:
         try:
             data = json.loads((home / "cron" / "jobs.json").read_text())
@@ -283,7 +283,7 @@ def quota_held(profiles: list[Path], now: float) -> bool:
         jobs = data.get("jobs") if isinstance(data, dict) else data
         for job in jobs if isinstance(jobs, list) else []:
             until = stamp_of(job.get("quota_hold_until")) if isinstance(job, dict) else None
-            if until is not None and until > now:
+            if until is not None and until > moment:
                 return True
     return False
 
