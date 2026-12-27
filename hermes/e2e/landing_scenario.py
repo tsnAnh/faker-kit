@@ -695,6 +695,14 @@ def lost_verification_cases(run: Run, pr: Callable[..., str], project: Callable[
     run.step("landing: once the limit returns the verification starts again with nothing spent", len(starts()) == count + 1 and verify_of("usage-limit")[:3] == ["running", head_of(76), "1"]
              and len(verify_of("usage-limit")) == 7, json.dumps(back)[:500])
 
+    assert report(76, "working")[0] == 0
+    assert report(76, "idle")[0] == 0
+    hold_until(run.clock + 60 * MINUTE)
+    run.clock += 16 * MINUTE
+    died = land()
+    run.step("landing: a session that reported and then went silent is lost and counts toward the lost bound, even while the usage limit is used up",
+             verify_of("usage-limit")[:3] == ["lost", head_of(76), "1"] and died["verifying"] == [], json.dumps(died)[:500] + field("usage-limit", "Verify"))
+
     close_all()
     jobs.unlink()
     flag = run.root / "claude-limit"
