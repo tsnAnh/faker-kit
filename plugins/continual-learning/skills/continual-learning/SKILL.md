@@ -1,7 +1,6 @@
 ---
 name: continual-learning
 description: Orchestrate continual learning by delegating transcript mining and AGENTS.md updates to `agents-memory-updater`.
-disable-model-invocation: true
 ---
 
 # Continual Learning
