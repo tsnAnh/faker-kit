@@ -11,7 +11,19 @@ from faker_kit_gh import TOKEN_SHAPES, Refused, scrub
 from faker_kit_guard.t3code import SECRET_SHAPES
 from faker_kit_incidents import fence, redact
 from faker_kit_kanban import Card, Header, Kanban, KanbanError
-from faker_kit_landing import APPROVED, LOST, REJECTED, RUNNING, SIMPLE_FILES, SIMPLE_LINES, VERIFICATION_LIMIT, Verification, parse_verification
+from faker_kit_landing import (
+    APPROVED,
+    LIMITED,
+    LOST,
+    LOST_LIMIT,
+    REJECTED,
+    RUNNING,
+    SIMPLE_FILES,
+    SIMPLE_LINES,
+    VERIFICATION_LIMIT,
+    Verification,
+    parse_verification,
+)
 from faker_kit_packet import packet_of
 from faker_kit_prompt import STATUS_COMMAND
 from faker_kit_reports import (
@@ -44,6 +56,7 @@ TITLE_CHARS = 200
 GOAL_CHARS = 1200
 ACCEPTANCE_CHARS = 1800
 WORKING_SECONDS = 2 * 3600
+USAGE_LIMIT_TEXT = re.compile(r"usage limit reached|hit your (?:\w+ )?limit", re.IGNORECASE)
 COMMENT_FIRST_LINE = re.compile(r"\AVerification: (approved|changes needed)[ \t]*(?:\r?\n|\Z)")
 PROMPT = (
     "You are the independent verifier of one pull request. Judge it and change nothing.\n\n"
@@ -93,25 +106,31 @@ def with_verification(header: Header, held: Verification | None) -> Header:
     return header.with_fields({FIELD: held.render() if held is not None else None})
 
 
-def settled(held: Verification | None, report: Report | None, now: float) -> Verification | None:
+def settled(held: Verification | None, report: Report | None, now: float, limit_ends_after: Callable[[float], bool]) -> Verification | None:
     if held is None or held.state != RUNNING:
         return held
-    if report is None or report.nonce != held.nonce or report.head != held.head:
-        return replace(held, state=LOST)
-    effective = report.effective
+    ours = report is not None and report.nonce == held.nonce and report.head == held.head
+    effective = report.effective if report is not None and ours else None
+
+    def unanswered() -> Verification:
+        return replace(held, state=LIMITED if effective is None and limit_ends_after(held.at) else LOST)
+
+    if not ours:
+        return unanswered()
     if effective is not None and effective[0] == DONE:
         return replace(held, state=APPROVED)
     if effective is not None and effective[0] in (FAILED, BLOCKED):
         return replace(held, state=REJECTED)
     if now - held.at >= VERIFY_TOTAL_SECONDS or (effective is None and now - held.at >= NEVER_STARTED_SECONDS):
-        return replace(held, state=LOST)
+        return unanswered()
     if effective is not None and effective[0] == IDLE and now - effective[2] >= IDLE_SECONDS:
-        return replace(held, state=LOST)
+        return unanswered()
     return held
 
 
-def current_state(held: Verification | None, report: Report | None, now: float, comments: Callable[[], list[dict]], machine: Callable[[], str]) -> Verification | None:
-    seen = settled(held, report, now)
+def current_state(held: Verification | None, report: Report | None, now: float, comments: Callable[[], list[dict]], machine: Callable[[], str],
+                  limit_ends_after: Callable[[float], bool]) -> Verification | None:
+    seen = settled(held, report, now, limit_ends_after)
     if seen is not None and seen != held and seen.state == APPROVED:
         return confirmed(seen, comments(), machine())
     return seen
@@ -141,6 +160,11 @@ def prompt_of(repo: str, pr: int, head: str, card: Card) -> str:
 
 def footer_of(url: str, unit: str, token: str, nonce: str, key: str) -> str:
     return FOOTER.format(command=STATUS_COMMAND.format(url=url, unit=unit, token=token, nonce=nonce, key=key))
+
+
+def refused_by_comment(comments: list[dict], machine: str) -> bool:
+    return any((found := COMMENT_FIRST_LINE.match(str(c.get("body") or ""))) is not None and found.group(1) == "changes needed"
+               and str((c.get("user") or {}).get("login") or "").lower() == machine.lower() for c in comments)
 
 
 def confirmed(held: Verification, comments: list[dict], machine: str) -> Verification:
@@ -192,11 +216,14 @@ class Verifier:
             raise Refused("this machine takes no session reports, so no verification can run")
         unit = verify_unit(card.slug)
         nonce = new_nonce()
-        used = (held.count if held is not None else 0) + 1
+        used = (held.verdicts if held is not None else 0) + 1
+        missed = held.lost if held is not None else ()
         if used > VERIFICATION_LIMIT:
             raise Refused(f"{VERIFICATION_LIMIT} verifications were used already")
+        if len(missed) >= LOST_LIMIT:
+            raise Refused(f"{LOST_LIMIT} verification sessions never answered already")
         started = self.now()
-        launched = Verification(RUNNING, head, used, started, "", nonce, patch)
+        launched = Verification(RUNNING, head, used, started, "", nonce, patch, missed)
         if not self.write(card, launched, held):
             return {"action": "skipped", "reason": "the verification state of the card changed while it was read"}
         earlier = self.reports.launch(unit, nonce, pr, head)
@@ -204,6 +231,10 @@ class Verifier:
         try:
             session = self.start(self.repo, prompt, self.workdir(hashlib.sha256(prompt.encode()).hexdigest()[:8]), MODEL, EFFORT)
         except (Refused, OSError) as err:
+            if USAGE_LIMIT_TEXT.search(str(err)):
+                self.reports.restore(unit, earlier)
+                self.write(card, held, launched)
+                return {"action": "usage-limit", "reason": scrub(str(err))[:160]}
             self.write(card, replace(launched, state=LOST), launched)
             return {"action": "start-failed", "count": used, "reason": scrub(str(err))[:160]}
         except BaseException:

@@ -42,7 +42,7 @@ FORMS = {
     "reproduction": f'"reproduction": "<how to see the bug, one line, at most {MAX_LINE} characters>"',
     "expected_behaviour": f'"expected_behaviour": "<what should happen instead, one line, at most {MAX_LINE} characters>"',
     "decisions": f'"decisions": [{{"id": "d1", "text": "<what the owner decided>", "source": {SOURCE_FORM}, "date": "YYYY-MM-DD"}}], at most {MAX_DECISIONS}; a change needs at least one',
-    "decisions.id": '"id": "<lowercase letters, digits, - or _, at most 40, unique, e.g. d1>"',
+    "decisions.id": '"id": "<lowercase letters, digits, - or _, at most 40, unique, e.g. d1; not-on-his-mac when the owner keeps this work off his Mac>"',
     "decisions.text": f'"text": "<what the owner decided, one line, at most {MAX_LINE} characters>"',
     "decisions.question": f'"question": "<the question the owner answered, one line, at most {MAX_LINE} characters>" (optional)',
     "decisions.date": '"date": "YYYY-MM-DD"',
@@ -64,6 +64,9 @@ EXAMPLE = {
                                                                            "source": {"surface": "desktop", "message_id": "m42", "who": "owner"}, "date": "2027-01-01"}],
     "assumptions": [], "open_questions": [], "platforms": "web", "users": "admins", "failure_behaviour": "an error toast and no file",
 }
+
+
+OFF_MAC = re.compile(r"\bnot-on-(?:his-|her-|their-|the-|my-)?mac\b", re.IGNORECASE)
 
 
 class PacketError(ValueError):
@@ -312,6 +315,16 @@ def parse_stored(text: str) -> dict | None:
     except ValueError:
         return None
     return raw if isinstance(raw, dict) else None
+
+
+def keeps_off_mac(*headers: Header | None) -> bool:
+    for header in headers:
+        if header is None:
+            continue
+        packet = packet_of(header)
+        if any(OFF_MAC.search(str(d.get("id"))) for d in (packet or {}).get("decisions", ())) or OFF_MAC.search(header.fields.get("Decisions", "")):
+            return True
+    return False
 
 
 def packet_of(header: Header) -> dict | None:

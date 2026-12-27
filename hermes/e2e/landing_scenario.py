@@ -46,8 +46,8 @@ def landing_scenario(run: Run, machine_yaml: str, check_run: Callable[..., dict]
     ledger(run)
     token = session_secret(HOOK_KEY)
 
-    def project(*argv: str, stdin: bytes | None = None) -> tuple[int, str, str]:
-        return run.kit(*argv, bot=BOT, tool=cron, stdin=stdin)
+    def project(*argv: str, stdin: bytes | None = None, env: dict[str, str] | None = None) -> tuple[int, str, str]:
+        return run.kit(*argv, bot=BOT, tool=cron, stdin=stdin, env=env)
 
     def key(unit: str) -> str:
         return f"faker-kit:{PROJECT}:{unit}"
@@ -279,28 +279,37 @@ def landing_scenario(run: Run, machine_yaml: str, check_run: Callable[..., dict]
     and field("idle-one", "Verify") == held_field
              and not any("#11" in line["line"] for line in dry_retry["lines"]) and any(row["pr"] == 11 and row.get("would") for row in dry_retry["verifying"]), json.dumps(dry_retry)[:400])
     idle_lost = land()
-    run.step("landing: idle for 15 minutes with no verdict loses the verification, and the retry that starts is the second one",
-             len(starts()) == count + 1 and verify_of("idle-one")[:3] == ["running", head_of(11), "2"] and verify_of("idle-one")[5] != held_field.split(" ")[5], json.dumps(idle_lost)[:400])
+    run.step("landing: idle for 15 minutes with no verdict loses a verification that had reported, and the retry that starts takes no verdict",
+             len(starts()) == count + 1 and verify_of("idle-one")[:3] == ["running", head_of(11), "1"] and verify_of("idle-one")[5] != held_field.split(" ")[5], json.dumps(idle_lost)[:400])
     run.clock = t0 + 21 * MINUTE
     silent = land()
     retried = sorted(row["pr"] for row in silent["verifying"] if row.get("action") == "started")
-    run.step("landing: no report 20 minutes after a launch loses it and one retry starts, counting as the second", 8 in retried and verify_of("rename-out")[2] == "2"
+    run.step("landing: no report 20 minutes after a launch loses it and one retry starts, and a lost session is not a verdict", 8 in retried and verify_of("rename-out")[2] == "1"
     and verify_of("rename-out")[0] == "running",
              json.dumps(silent)[:500])
     count = len(starts())
     run.clock = t0 + 50 * MINUTE
+    third_try = land()
+    run.step("landing: two verifications lost before a first report, or one of them after it, use neither verdict: a third session starts and no line calls the pull request refused",
+             len(starts()) == count + 2 and sorted(row["pr"] for row in third_try["verifying"]) == [8, 11] and verify_of("rename-out")[:3] == ["running", head_of(8), "1"]
+             and verify_of("idle-one")[:3] == ["running", head_of(11), "1"] and not [line for line in third_try["lines"] if line["key"].startswith(("8:", "11:"))],
+             json.dumps(third_try)[:700])
+    count = len(starts())
+    run.clock = t0 + 75 * MINUTE
     spent = land()
-    owner_keys = sorted(line["key"] for line in spent["lines"] if line["key"].endswith(":recovery"))
+    spent_lines = {line["key"]: line["line"] for line in spent["lines"] if line["key"].startswith(("8:", "11:"))}
     asked = [line["key"] for line in spent["lines"] if line["key"].endswith(":owner")]
-    run.step("landing: a lost retry is not retried again: two used and none approved holds the pull request and wakes the owning bot with one recovery line each, "
-             "asks no owner, and starts no third session",
-             len(starts()) == count and spent["verifying"] == [] and owner_keys == sorted([f"8:{head_of(8)}:recovery", f"11:{head_of(11)}:recovery"])
-             and asked == [] and merged() == [1, 2, 3, 4, 5, 6],
+    run.step("landing: after three lost sessions no more start, and the hold and one recovery line each say the check never answered, link the sessions and name the next step, "
+             "asking no owner and no Mac",
+             len(starts()) == count and spent["verifying"] == [] and sorted(spent_lines) == sorted([f"8:{head_of(8)}:recovery", f"11:{head_of(11)}:recovery"]) and asked == []
+             and all("never answered" in line and "https://claude.ai/code/session_01E2Eabc" in line and "approval on GitHub" in line and "did not approve" not in line
+                     and "found problems" not in line and "Mac" not in line.replace("--owner-approved", "") for line in spent_lines.values())
+             and all("never answered" in row["reason"] for row in spent["holds"] if row["pr"] in (8, 11)) and merged() == [1, 2, 3, 4, 5, 6],
              json.dumps(spent)[:700])
     refusals = [project("merge", "--pr", str(number)) for number in (8, 11)]
-    run.step("landing: the bot's own merge of a pull request with its verifications used up refuses and keeps the owner's own merge",
-             all(code != 0 and "cannot merge by itself" in err and "--owner-approved" in err for code, _, err in refusals) and merged() == [1, 2, 3, 4, 5, 6],
-             " | ".join(err.strip()[:200] for _, _, err in refusals))
+    run.step("landing: the bot's own merge of a pull request whose verification never answered says so, approves nothing and keeps the owner's own merge",
+             all(code != 0 and "never answered" in err and "session_01E2Eabc" in err and "--owner-approved" in err for code, _, err in refusals) and merged() == [1, 2, 3, 4, 5, 6],
+             " | ".join(err.strip()[:300] for _, _, err in refusals))
 
     pr(12, "moved-other", additions=500)
     pr(13, "moved-same", additions=500)
@@ -432,7 +441,7 @@ def landing_scenario(run: Run, machine_yaml: str, check_run: Callable[..., dict]
              and shown.endswith("the verification of this head said changes needed") and verify_of("lying-done")[0] == "running", json.dumps([shown, seen["would_mark"]])[:500])
     unbacked = land()
     run.step("landing: a done report approves nothing without this machine's own approved comment: with a stranger's the verification is lost, with changes needed it is rejected",
-             not {58, 59} & set(merged()) and verify_of("lying-done")[0] == "rejected" and any(row["pr"] == 58 and row.get("count") == 2 for row in unbacked["verifying"]),
+             not {58, 59} & set(merged()) and verify_of("lying-done")[0] == "rejected" and any(row["pr"] == 58 and row.get("count") == 1 for row in unbacked["verifying"]),
              json.dumps([verify_of("silent-done"), verify_of("lying-done")]))
 
     pr(27, "cord-simple")
@@ -551,6 +560,7 @@ def landing_scenario(run: Run, machine_yaml: str, check_run: Callable[..., dict]
     run.step("landing: no webhook secret, token or key of any verification reached the GitHub or Hermes call logs or a card, and the nonce reached only cards, never GitHub",
              found is not None and not [s[:8] for s in secrets if s in logs + cards] and found[1] not in run.gh_log.read_text() and found[1] in cards, "")
     pr(60, "needs-mac", additions=500, extra={"Verify": f"rejected {head_of(60)} 2 {run.clock - 60} - {'a' * 16} -"})
+    comment(60)
     no_mac = land()
     held_first = field("needs-mac", "Owner-hold")
     guard = run.team / "guard.yaml"
@@ -589,3 +599,115 @@ def landing_scenario(run: Run, machine_yaml: str, check_run: Callable[..., dict]
     run.step("landing: neither the pass nor the bot's own merge lands a simple pull request whose checks never started for billing",
              88 not in merged() and any(row["pr"] == 88 and "CI billing blocked" in row["reason"] for row in [*blocked["failed"], *blocked["waiting"], *blocked["holds"]])
              and direct[0] != 0 and "CI billing blocked" in direct[2], json.dumps(blocked)[:600] + direct[2][:300])
+
+    lost_verification_cases(run, pr, project, land, comment, report, verify_of, starts, merged, field)
+
+
+def lost_verification_cases(run: Run, pr: Callable[..., str], project: Callable[..., tuple[int, str, str]], land: Callable[..., dict], comment: Callable[..., str],
+                            report: Callable[..., tuple[int, str, str]], verify_of: Callable[[str], list[str]], starts: Callable[[], list[dict]], merged: Callable[[], list[int]],
+                            field: Callable[[str, str], str]) -> None:
+    def close_all() -> None:
+        run.update_gh(lambda gh: [p.update(state="closed") for p in gh["pulls"] if p["state"] == "open"])
+
+    def lose(*numbers: int) -> dict:
+        run.clock += 21 * MINUTE
+        out = land()
+        assert {row["pr"] for row in out["verifying"] if row.get("action") == "started"} >= set(numbers), out
+        return out
+
+    def lines_of(out: dict, number: int) -> dict[str, str]:
+        return {line["key"].rsplit(":", 1)[1]: line["line"] for line in out["lines"] if line["key"].startswith(f"{number}:")}
+
+    close_all()
+    pr(70, "lost-then-refused", additions=500)
+    pr(71, "lost-then-approved", additions=500)
+    assert len(land()["verifying"]) == 2
+    lose(70, 71)
+    comment(70)
+    comment(71, "Verification: approved")
+    assert report(70, "failed", note="one finding")[0] == 0
+    assert report(71, "done", note="fine")[0] == 0
+    answered = land()
+    run.step("landing: one lost verification then a real refusal counts one verdict, so the owning session is steered and no line says twice",
+             verify_of("lost-then-refused")[:3] == ["rejected", head_of(70), "1"] and any(row["pr"] == 70 for row in answered["steered"]) and "mac" not in lines_of(answered, 70)
+             and "recovery" not in lines_of(answered, 70) and 70 not in merged(), json.dumps(answered)[:600])
+    run.step("landing: one lost verification then an approval merges on that approval", 71 in merged() and verify_of("lost-then-approved")[0] == "approved", json.dumps(answered)[:400])
+
+    close_all()
+    run.update_gh(lambda gh: gh["files"].__setitem__(".agents/dispatch.json", json.dumps({"t3code": {"project": "project-shop"}})))
+    off_mac = {"Decisions": "not-on-his-mac: the owner keeps this work off his Mac"}
+    pr(72, "refused-twice", additions=500)
+    pr(73, "refused-twice-off-mac", additions=500, extra=off_mac)
+    assert len(land()["verifying"]) == 2
+    for number in (72, 73):
+        comment(number)
+        assert report(number, "failed", note="one finding")[0] == 0
+    land()
+    for number in (72, 73):
+        pr(number, "refused-twice" if number == 72 else "refused-twice-off-mac", version=1, additions=500,
+           files=[{"filename": "src/part0.py", "status": "modified", "patch": OTHER_PATCH, "changes": 2}])
+    assert len(land()["verifying"]) == 2
+    for number in (72, 73):
+        comment(number)
+        assert report(number, "failed", version=1, note="still wrong")[0] == 0
+    refused = land()
+    run.step("landing: two real changes needed comments hand the unit to the owner's Mac, and never a unit whose recorded decision keeps work off it",
+             "mac" in lines_of(refused, 72) and "mac" not in lines_of(refused, 73) and "recovery" in lines_of(refused, 73), json.dumps(refused)[:900])
+
+    close_all()
+    pr(74, "failed-without-comment", additions=500)
+    assert len(land()["verifying"]) == 1
+    assert report(74, "failed", note="one finding")[0] == 0
+    land()
+    pr(74, "failed-without-comment", version=1, additions=500, files=[{"filename": "src/part0.py", "status": "modified", "patch": OTHER_PATCH, "changes": 2}])
+    assert len(land()["verifying"]) == 1
+    assert report(74, "failed", version=1, note="still wrong")[0] == 0
+    silent = land()
+    run.step("landing: with no changes needed comment on the pull request nothing is handed to the owner's Mac", "mac" not in lines_of(silent, 74) and "recovery" in lines_of(silent, 74),
+             json.dumps(silent)[:600])
+
+    close_all()
+    stored = f"lost {head_of(75)} 2 {run.clock} - {'a' * 16} -"
+    pr(75, "stored-before", additions=500, extra={"Verify": stored})
+    again = land()
+    run.step("landing: a value stored before lost sessions were kept still reads, and its lost session takes no verdict", any(row["pr"] == 75 and row.get("action") == "started"
+             for row in again["verifying"]) and verify_of("stored-before")[:3] == ["running", head_of(75), "2"], json.dumps(again)[:500] + field("stored-before", "Verify"))
+
+    close_all()
+    jobs = run.hermes / "profiles" / BOT / "cron" / "jobs.json"
+    jobs.parent.mkdir(parents=True, exist_ok=True)
+
+    def hold_until(seconds: float) -> None:
+        until = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(seconds))
+        jobs.write_text(json.dumps({"jobs": [{"name": "faker-kit-loop", "quota_hold_until": until}]}))
+
+    pr(76, "usage-limit", additions=500)
+    assert len(land()["verifying"]) == 1
+    hold_until(run.clock + 60 * MINUTE)
+    run.clock += 21 * MINUTE
+    count = len(starts())
+    held = land()
+    run.step("landing: a session that never started while the usage limit was used up spends no retry, and none starts until the limit returns",
+             len(starts()) == count and held["verifying"] == [] and held["lines"] == [] and any(row["pr"] == 76 and "usage limit" in row["reason"] for row in held["waiting"])
+             and verify_of("usage-limit")[0] == "limited" and len(verify_of("usage-limit")) == 7, json.dumps(held)[:600])
+    run.clock += 61 * MINUTE
+    back = land()
+    run.step("landing: once the limit returns the verification starts again with nothing spent", len(starts()) == count + 1 and verify_of("usage-limit")[:3] == ["running", head_of(76), "1"]
+             and len(verify_of("usage-limit")) == 7, json.dumps(back)[:500])
+
+    assert report(76, "working")[0] == 0
+    assert report(76, "idle")[0] == 0
+    hold_until(run.clock + 60 * MINUTE)
+    run.clock += 16 * MINUTE
+    died = land()
+    run.step("landing: a session that reported and then went silent is lost and counts toward the lost bound, even while the usage limit is used up",
+             verify_of("usage-limit")[:3] == ["lost", head_of(76), "1"] and died["verifying"] == [], json.dumps(died)[:500] + field("usage-limit", "Verify"))
+
+    close_all()
+    jobs.unlink()
+    flag = run.root / "claude-limit"
+    flag.write_text("You've hit your weekly limit \u00b7 resets 6pm")
+    pr(77, "limit-at-launch", additions=500)
+    out = json_of(project("loop", "land", env={"E2E_CLAUDE_FAIL": str(flag)}))
+    run.step("landing: a launch the usage limit refuses records nothing and says it waits", field("limit-at-launch", "Verify") == "" and out["verifying"] == [] and out["lines"] == []
+             and any(row["pr"] == 77 and "usage limit" in row["reason"] for row in out["waiting"]), json.dumps(out)[:600])
