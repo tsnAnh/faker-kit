@@ -344,6 +344,21 @@ def deliveries_scenario(run: Run) -> None:
         json.dumps([hidden, bed.writes()]),
     )
 
+    before = len(bed.repo_state(aa)["redeliveries"])
+    burst = [bed.row(5000 - i, f"b-{i:03d}", "check_run", 530, 300 + i, "created") for i in range(132)]
+    stale = [bed.row(4000 - i, f"stale-{i:03d}", "check_run", 530, DAY + 600 + i, "created") for i in range(250)]
+    bed.deliveries(aa, PR_HOOK, [*burst, *stale])
+    pages = []
+    for _ in range(6):
+        bed.report()
+        pages.append(sum("status=failure" in call[-1] for call in bed.since()))
+    burst_sent = [r["guid"] for r in bed.repo_state(aa)["redeliveries"]][before:]
+    run.step(
+        "a burst of more than a hundred failures is redelivered to the last one, each once and oldest first, and the pages of failures are read no further back than a day",
+        burst_sent == sorted((row["guid"] for row in burst), reverse=True) and set(pages) == {2} and bed.posts() == [],
+        json.dumps([len(burst_sent), len(set(burst_sent)), pages]),
+    )
+
     for ident, status in ((6, 401), (7, 404)):
         bed.deliveries(aa, PR_HOOK, [bed.row(ident, f"g-refused-{status}", pr, status, 60, "synchronize")])
         signed = bed.report()

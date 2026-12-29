@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 from faker_kit_cron_list import last_run
 from faker_kit_env import parse_env_file
-from faker_kit_gh import Refused, Runner, scrub, stamp_of
+from faker_kit_gh import PAGE_LIMIT, Refused, Runner, included_response, next_page_query, scrub, stamp_of
 from faker_kit_github_events import EVERY_EVENT, PR_EVENTS
 from faker_kit_guard.policy import Bot, Policy, PolicyError
 from faker_kit_host import Tool, clean
@@ -489,7 +489,20 @@ class WebhookHeal:
         newest = attempts_of(listing(self.kit.run(["api", path])))
         if len(newest) < PAGE or min(a.at for a in newest) <= floor:
             return newest
-        return list({a.id: a for a in [*attempts_of(listing(self.kit.run(["api", f"{path}&status=failure"]))), *newest]}.values())
+        return list({a.id: a for a in [*self.failures(path, floor), *newest]}.values())
+
+    def failures(self, path: str, floor: float) -> list[Attempt]:
+        found: list[Attempt] = []
+        endpoint, _, query = f"{path}&status=failure".partition("?")
+        for _page in range(PAGE_LIMIT):
+            _, headers, body = included_response(self.kit.run(["api", "--include", f"{endpoint}?{query}"]))
+            page = attempts_of(listing(body))
+            found += page
+            following = next_page_query(headers.get("link"))
+            if following is None or not page or min(a.at for a in page) <= floor:
+                return found
+            query = following
+        raise Refused(f"more than {PAGE_LIMIT * PAGE} failed deliveries in a day")
 
     def signature_refused(self, kind: str, events: list[Event], since: float) -> bool:
         newest = max((e for e in events if e.last.at >= since and wanted_event(kind, e)), key=lambda e: (e.last.at, e.last.id), default=None)

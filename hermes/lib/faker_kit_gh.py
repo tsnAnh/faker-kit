@@ -195,6 +195,12 @@ def has_next_page(link: str | None) -> bool:
     return bool(link) and any(re.search(r'rel="?next"?', part) for part in str(link).split(","))
 
 
+def next_page_query(link: str | None) -> str | None:
+    following = next((part for part in str(link or "").split(",") if has_next_page(part)), "")
+    target = re.search(r"<([^>]*)>", following)
+    return urllib.parse.urlsplit(target.group(1)).query if target else None
+
+
 class EtagCache:
     def __init__(self, home: Path, bot: str) -> None:
         if not NAME.match(bot):
