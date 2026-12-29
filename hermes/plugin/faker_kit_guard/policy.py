@@ -63,6 +63,9 @@ SECRET_SEGMENTS = re.compile(
     r"|printenv\b|env\Z|export\Z|export -p\b|set\Z|declare -[a-z]*[px]|compgen -[ve]\b)"
 )
 SEPARATORS = set(";&|()\n")
+REDIRECT = re.compile(r"&>>?|<<<|<>|<&|>>|>&|>\||[<>](?!\()")
+DESCRIPTOR = r"(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})"
+DESCRIPTOR_CHARS = 64
 MAX_WRAPPERS = 16
 MAX_COMMAND_CHARS = 200_000
 MAX_SHELL_DEPTH = 3
@@ -613,13 +616,13 @@ def arithmetic_closer(text: str, i: int, nested: bool, segment: list[str]) -> st
     return "]" if target and not target.group(1) else ""
 
 
-def scan_shell(text: str) -> tuple[list[str], str]:
-    segments, clean = scan_shell_cached(text or "")
+def scan_shell(text: str, bare: bool = False) -> tuple[list[str], str]:
+    segments, clean = scan_shell_cached(text or "", bare)
     return list(segments), clean
 
 
 @functools.lru_cache(maxsize=SCAN_CACHE)
-def scan_shell_cached(text: str) -> tuple[tuple[str, ...], str]:
+def scan_shell_cached(text: str, bare: bool) -> tuple[tuple[str, ...], str]:
     segments: list[str] = []
     current: list[str] = []
     clean: list[str] = []
@@ -629,10 +632,60 @@ def scan_shell_cached(text: str) -> tuple[tuple[str, ...], str]:
     word_parens: list[bool] = []
     frames: list[tuple[int, str]] = []
     next_boundary = True
+    target: tuple[int, str, int, str] | None = None
+    started, substituted = False, False
+    Saved = tuple[tuple[int, str, int, str] | None, bool, bool, list[str]]
+    outer: list[Saved] = []
+    outer_ticks: list[Saved] = []
 
     def put(chunk: str) -> None:
-        current.append(chunk)
+        nonlocal started, target
+        if bare and len(chunk) > 2 and chunk.startswith("<<"):
+            drop_redirect(chunk)
+            target = None
+            return
         clean.append(chunk)
+        if target is None or (not started and not chunk.strip(" \t")):
+            current.append(chunk)
+        else:
+            started = True
+
+    def enter(saved: list[Saved]) -> None:
+        nonlocal current, target, started, substituted
+        saved.append((target, target is not None, substituted or target is not None, current if target else []))
+        if target:
+            current = []
+        target, started, substituted = None, False, False
+
+    def leave(saved: list[Saved]) -> None:
+        nonlocal current, target, started, substituted
+        if saved:
+            target, started, substituted, kept = saved.pop()
+            if target:
+                current = kept
+
+    def drop_redirect(operator: str) -> None:
+        nonlocal target, started, substituted
+        at = len(current)
+        while at and len(current) - at <= DESCRIPTOR_CHARS and current[at - 1] not in (" ", "\t"):
+            at -= 1
+        word = "" if operator.startswith("&") else "".join(current[at:])
+        descriptor = word if re.fullmatch(DESCRIPTOR, word) else ""
+        if descriptor:
+            del current[at:]
+        current.append(" ")
+        target, started, substituted = (len(closers), operator, len(clean) - len(descriptor), descriptor), False, False
+        clean.append(operator)
+
+    def end_redirect() -> None:
+        nonlocal target
+        if target:
+            _, operator, mark, descriptor = target
+            if operator not in ("<", "<<<") or descriptor not in ("", "0") or "".join(clean[mark:]).endswith(("/dev/stdin", "/dev/fd/0")):
+                clean[mark:] = [" "]
+            elif substituted:
+                clean[mark:] = [" <<< ''"]
+        target = None
 
     def cut(chunk: str) -> None:
         segments.append("".join(current))
@@ -642,11 +695,16 @@ def scan_shell_cached(text: str) -> tuple[tuple[str, ...], str]:
     while i < size:
         char = text[i]
         boundary, next_boundary, was_quoted = next_boundary, False, bool(quote)
+        inner = closers[-1] if closers else ""
         if not quote:
             if closers and char == closers[-1]:
                 closers.pop()
+            elif bare and ((char == "(" and inner in ("}", "]")) or (char == "[" and (inner == "}" or text.startswith("$[", i - 1)))):
+                pass
             elif opener := arithmetic_closer(text, i, bool(closers), current):
                 closers.append(opener)
+        if target and started and not quote and len(closers) <= target[0] and char in " \t\n;|&<>)":
+            end_redirect()
         if quote == "'":
             quote = "" if char == "'" else quote
         elif quote in ('"', "$'"):
@@ -664,6 +722,7 @@ def scan_shell_cached(text: str) -> tuple[tuple[str, ...], str]:
                     closers.append(opener)
                 frames.append((len(word_parens), ")"))
                 word_parens.append(True)
+                enter(outer)
                 quote, next_boundary = "", True
                 clean.append('"')
                 cut("$(")
@@ -671,6 +730,7 @@ def scan_shell_cached(text: str) -> tuple[tuple[str, ...], str]:
                 continue
             elif quote == '"' and char == "`":
                 frames.append((len(word_parens), "`"))
+                enter(outer_ticks)
                 quote = ""
                 clean.append('"')
                 cut("$(")
@@ -691,6 +751,20 @@ def scan_shell_cached(text: str) -> tuple[tuple[str, ...], str]:
             end = size if end < 0 else end
             put(text[i:end])
             i = end
+            continue
+        elif target and inner in ("}", "]") and len(closers) > target[0] and char in "();|&\n":
+            put(char)
+            i += 1
+            continue
+        elif bare and (found := REDIRECT.match(text, i)) and (found.group() == "<<<" or not text.startswith("<<", i)):
+            drop_redirect(found.group())
+            i = found.end()
+            next_boundary = True
+            continue
+        elif bare and closers and text.startswith("<<", i) and (shifted := HEREDOC_OPERATOR.match(text, i + 2)):
+            drop_redirect(text[i:shifted.end()])
+            target = None
+            i = shifted.end()
             continue
         elif text.startswith("<<<", i):
             put("<<<")
@@ -713,6 +787,7 @@ def scan_shell_cached(text: str) -> tuple[tuple[str, ...], str]:
             next_boundary = True
             continue
         elif text.startswith("$(", i):
+            enter(outer)
             cut("$(")
             word_parens.append(True)
             i += 2
@@ -720,13 +795,21 @@ def scan_shell_cached(text: str) -> tuple[tuple[str, ...], str]:
             continue
         elif char == "(":
             word_parens.append(bool(word_parens and word_parens[-1] and i and text[i - 1] == "("))
+            enter(outer)
             cut(char)
             i += 1
             next_boundary = True
             continue
         elif char == "`":
             reopens = bool(frames) and frames[-1] == (len(word_parens), "`")
-            cut(")" if reopens or ticks else "$(")
+            closing = reopens or ticks
+            if closing:
+                end_redirect()
+                cut(")")
+                leave(outer_ticks)
+            else:
+                enter(outer_ticks)
+                cut("$(")
             if reopens:
                 quote = '"'
                 clean.append(quote)
@@ -739,6 +822,8 @@ def scan_shell_cached(text: str) -> tuple[tuple[str, ...], str]:
             closes_word = bool(word_parens.pop()) if char == ")" and word_parens else False
             next_boundary = char != ")" or not closes_word
             cut(char)
+            if char == ")":
+                leave(outer)
             i += 1
             if char == ")" and frames and frames[-1] == (len(word_parens), ")"):
                 quote = '"'
@@ -769,6 +854,7 @@ def scan_shell_cached(text: str) -> tuple[tuple[str, ...], str]:
         put(char)
         next_boundary = not was_quoted and char in " \t<>("
         i += 1
+    end_redirect()
     segments.append("".join(current))
     return tuple(segments), "".join(clean)
 
@@ -798,7 +884,11 @@ def shell_words(segment: str, keep_path: bool = False) -> list[str]:
 
 def shell_commands(text: str, depth: int = 0, keep_path: bool = False) -> list[list[str]]:
     out: list[list[str]] = []
-    for raw in scan_shell(text)[0]:
+    segments = scan_shell(text)[0]
+    if "<" in text or ">" in text:
+        seen = set(segments)
+        segments += [bare for bare in scan_shell(text, bare=True)[0] if bare not in seen]
+    for raw in segments:
         words = shell_words(raw.strip(), keep_path)
         if not words:
             continue
@@ -923,10 +1013,29 @@ def shell_inputs(command: str) -> list[tuple[str, str]]:
     for token in [*tokens, ";"]:
         if token and set(token) <= SEPARATORS:
             found += piped_shell(segment, piped)
+            moved = redirections_last(segment)
+            if moved != segment:
+                found += piped_shell(moved, piped)
             piped, segment = token.strip("\n") in ("|", "|&"), []
         else:
             segment.append(token)
     return found
+
+
+def redirections_last(tokens: list[str]) -> list[str]:
+    words: list[str] = []
+    moved: list[str] = []
+    i = 0
+    while i < len(tokens):
+        at = i + 1 if re.fullmatch(DESCRIPTOR, tokens[i]) and i + 1 < len(tokens) and REDIRECT.match(tokens[i + 1]) else i
+        operator = REDIRECT.match(tokens[at])
+        if operator and (operator.group() == tokens[at] or tokens[at] == "<<"):
+            moved += tokens[i:at + 2]
+            i = at + 2
+        else:
+            words.append(tokens[i])
+            i += 1
+    return words + moved
 
 
 def piped_shell(segment: list[str], piped: bool) -> list[tuple[str, str]]:
@@ -949,7 +1058,10 @@ def piped_shell(segment: list[str], piped: bool) -> list[tuple[str, str]]:
     args, found, from_file, substituted, i = [words[0]], [], False, False, 1
     while i < len(words):
         word, after = words[i], words[i + 1] if i + 1 < len(words) else ""
-        if word.isdigit() and after[:1] in "<>" and after:
+        if " " in word or "\t" in word:
+            args.append(word)
+            i += 1
+        elif word.isdigit() and after[:1] in "<>" and after:
             i += 1
         elif word == "<<<":
             found.append(("script", after))
@@ -1247,7 +1359,12 @@ def scanned_problem(command: str, depth: int) -> str | None:
         why = command_problem([Path(words[0]).name, *words[1:]])
         if why:
             return why
-    for kind, value in shell_inputs(clean):
+    inputs = shell_inputs(clean)
+    if "<" in command or ">" in command:
+        bare = scan_shell(command, bare=True)[1]
+        if bare != clean:
+            inputs += shell_inputs(bare)
+    for kind, value in inputs:
         if kind == "block":
             return value
         if kind == "script":
