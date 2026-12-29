@@ -5430,6 +5430,8 @@ SCENARIOS: dict[str, Callable[[Ctx], None]] = {
     "hot-load": scenario_hot_load,
     "hot-load-upgrade": scenario_hot_load_upgrade,
     "webhook-heal": scenario_webhook_heal,
+    "apple-gate": lambda c: importlib.import_module("apple_gate_scenario").apple_gate_scenario(c.run()),
+    "apple-gate-install": lambda c: importlib.import_module("apple_gate_scenario").apple_gate_install_scenario(c.run(), c.root / "apple-gate-install"),
     "canary": lambda c: importlib.import_module("canary_scenario").canary_scenario(c.run(), MACHINE_YAML),
     "canary-prune": lambda c: importlib.import_module("canary_scenario").prune_scenario(c.run(), MACHINE_YAML),
     "canary-gate": lambda c: importlib.import_module("canary_scenario").gate_scenario(c.run()),
