@@ -144,6 +144,23 @@ def card_merge_scenario(run: Run, bed_type: Callable[[Run], OwnerBed]) -> None:
         ))
         run.step("card merge 5: bulk merges, a turn without card_answer, relays, bots, wakes, notices and a forged record are refused", not wrong, "; ".join(wrong) or "ten refused")
 
+        def altered(**hook: object) -> Callable[[], tuple[int, str, str]]:
+            return lambda: merge(answer("Merge #1", **hook), "--pr", "1")
+
+        shape = card_turn(next(numbers), "Merge #1")[1]["card_answer"]
+        wrong = refuses((
+            ("a typed turn that carries card_answer", "owner's own", altered(synthetic_turn=False)),
+            ("a turn that does not say whether it is synthetic", "owner's own", altered(synthetic_turn=None)),
+            ("a delegated child", "owner's own", altered(platform="subagent")),
+            ("a webhook turn", "owner's own", altered(platform="webhook")),
+            ("a turn with no chat surface", "owner's own", altered(platform="")),
+            ("a card_answer that is text", "owner's own", altered(card_answer="Merge #1")),
+            ("a card_answer with no question id", "owner's own", altered(card_answer={**shape, "question_id": ""})),
+            ("a card_answer with no question", "owner's own", altered(card_answer={**shape, "question": None})),
+            ("a card_answer whose choice is not text", "owner's own", altered(card_answer={**shape, "choices": [True]})),
+        ))
+        run.step("guard: card merge 7: a card_answer on a turn the gateway does not deliver a card answer in, or in any other shape, is refused", not wrong, "; ".join(wrong) or "nine refused")
+
         bed.gates()
         wake = bed.turn("check the board", profile=BOT_NAME, platform="cron", turn_author=None, synthetic_turn=True)
         running = {"profile": BOT_NAME, "session": wake, "turn": f"t-{wake}"}

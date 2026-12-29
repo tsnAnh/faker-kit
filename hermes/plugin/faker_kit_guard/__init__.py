@@ -350,6 +350,8 @@ class Guard:
                 card = None
             elif card is not None:
                 kind = cards.SCHEDULED_TURN
+                if hook.get("synthetic_turn") is not True:
+                    card = None
             note = {"owner": kind == "owner", "kind": kind, "surface": platform, "message_id": turn, "at": self._now(),
                     "words": " ".join(text.split())[:OWNER_WORDS_CHARS] if kind == "owner" else "", "gateway": os.getpid(), "gateway_since": time.time()}
             if card is not None:
