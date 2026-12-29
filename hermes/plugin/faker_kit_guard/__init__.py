@@ -230,6 +230,7 @@ class Guard:
         profile = self._profile()
         with self._lock:
             note = self._turns.get((profile, call["turn"]), (None, None))[1]
+            # "at" is compared with process start times, so it is wall-clock time; "until" expires by the guard's clock like every other record.
             self._spawns.setdefault(profile, {})[str(pid)] = {"at": time.time(), "until": self._now() + OWNER_HOLD_SECONDS, "note": note}
         self._write_note(call["home"], profile, None)
 
