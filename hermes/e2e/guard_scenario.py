@@ -17,7 +17,7 @@ from pathlib import Path
 HERMES = Path(__file__).resolve().parent.parent
 GUARD_TEMPLATE = HERMES / "templates" / "guard.yaml"
 CORPUS = Path(__file__).resolve().parent / "guard-calls.json"
-HOOKS = ("post_tool_call", "pre_llm_call", "pre_tool_call", "transform_tool_result")
+HOOKS = ("on_session_end", "post_tool_call", "pre_llm_call", "pre_tool_call", "transform_tool_result")
 SHOP = "acme/shop"
 BOTS_YAML = (
     "version: 1\nbots:\n  ong-xay: {role: bootstrap}\n  chanh-van: {role: chief}\n"

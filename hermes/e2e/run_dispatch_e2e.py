@@ -48,6 +48,7 @@ import kanban_text_scenario
 import kanban_visibility_scenario
 import launch_claims_scenario
 import merge_flexible_scenario
+import merge_holds_scenario
 import merge_verdict_scenario
 import merged_gates_scenario
 import merged_ready_scenario
@@ -5406,6 +5407,7 @@ SCENARIOS: dict[str, Callable[[Ctx], None]] = {
     "session-ci-base": lambda c: session_ci_scenario.base_excuse_scenario(c.run(), check_run, workflow_run, CI_PATH),
     "aftermath": lambda c: importlib.import_module("aftermath_scenario").aftermath_scenario(c.run(), check_run, workflow_run, CI_PATH),
     "pending-merge": lambda c: pending_merge_scenario.pending_merge_scenario(c.run(), open_gates, OwnerBed),
+    "merge-holds": lambda c: merge_holds_scenario.merge_holds_scenario(c.run(), OwnerBed, BOT),
     "merge-gate": lambda c: merge_verdict_scenario.merge_verdict_scenario(c.run(), open_gates, OwnerBed, add_review_noise),
     "merged-gates": lambda c: merged_gates_scenario.merged_gates_scenario(c.run(), open_gates),
     "merged-ready": lambda c: merged_ready_scenario.merged_ready_scenario(c.run()),
