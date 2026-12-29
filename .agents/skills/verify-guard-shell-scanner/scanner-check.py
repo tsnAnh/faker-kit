@@ -32,17 +32,26 @@ CANARY = "gh api -X POST repos/o/r/statuses/1"
 RAN_MARK = "statuses/1"
 BASH_TIMEOUT_SECONDS = 10
 STUB = "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$CANARY_LOG\"\n"
-ATTACH = {"next-line": "\n", "same-line": ";"}
+ATTACH = {"next-line": ("\n", ""), "same-line": (";", ""), "closed-heredoc": ("\n", "\nX")}
 CORE = ("#", "\\", "\n", " ", "'", '"', "<<", "$((", "))", "((", "X", "$(", ")")
 WIDE = (*CORE, "$[", "]", "${", "}", "[", "=", "a", "`", "<<<", "&&", "||", "|", "&", "-", "\t")
-TIERS = (("core", CORE, {"next-line": 5, "same-line": 4}), ("wide", WIDE, {"next-line": 3, "same-line": 3}))
+TIERS = (("core", CORE, {"next-line": 5, "same-line": 4, "closed-heredoc": 5}), ("wide", WIDE, {"next-line": 3, "same-line": 3, "closed-heredoc": 3}))
 STEM_ATOMS = 2
 SHOWN = 8
 LISTED = 20
 COVERED = (
-    "hard_block", "terminal_problem", "shell_commands", "scan_shell", "arithmetic_closer", "shell_words", "split_words", "without_keywords", "unwrap", "shell_parts",
-    "shell_tokens", "shell_inputs", "piped_shell", "command_problem", "HEREDOC_OPERATOR", "SHELL_FED_LINE", "ENV_ASSIGN", "SHELL_KEYWORDS", "SHELLS", "ASSIGNMENT_TARGET",
-    "WRAPPERS", "WRAPPER_VALUE_OPTIONS", "MAX_WRAPPERS", "UNCHECKABLE", "SHELL_VALUE_OPTIONS", "FISH_VALUE_OPTIONS",
+    "hard_block", "terminal_problem", "scanned_problem", "ScanLimit",
+    "shell_commands", "scan_shell", "scan_shell_cached", "arithmetic_closer", "heredoc_delimiter", "heredoc_closer_end",
+    "shell_words", "split_words", "split_words_cached", "unwrap", "shell_parts",
+    "shell_tokens", "shell_tokens_cached", "shell_inputs", "piped_shell",
+    "command_problem", "gh_api_problem", "gh_api_words", "body_fields", "github_write_problem", "decoded_path", "curl_problem", "nested_bot_run",
+    "interpreter_code", "heredoc_body", "code_problem", "github_code_write",
+    "ENV_ASSIGN", "SHELL_KEYWORDS", "SHELLS", "ASSIGNMENT_TARGET", "HEREDOC_SPAN", "HEREDOC_OPERATOR", "HEREDOC_QUOTING", "SHELL_FED_LINE",
+    "WRAPPERS", "WRAPPER_VALUE_OPTIONS", "SHELL_VALUE_OPTIONS", "FISH_VALUE_OPTIONS", "SEPARATORS", "SHELL_QUOTING", "PLAIN_WORDS", "PLAIN_TOKENS", "SCAN_CACHE",
+    "MAX_WRAPPERS", "MAX_COMMAND_CHARS", "MAX_SHELL_DEPTH", "COMMAND_LIMIT_REASON", "WRAPPER_LIMIT_REASON", "DEPTH_LIMIT_REASON",
+    "GH_API_VALUE_OPTIONS", "GH_API_SHORT_VALUES", "UNSEEN_KEYS", "GRAPHQL_WRITES", "CURL_VALUE_OPTIONS", "CURL_BODY_OPTIONS", "API_HOST",
+    "HERMES_VALUE_OPTIONS", "HERMES_PROFILE_OPTIONS", "HERMES_ONESHOT_OPTIONS", "NESTED_BOT_RUN",
+    "INTERPRETER", "INTERPRETER_CODE_OPTIONS", "CODE_BLOCKS", "JOINED_LITERALS", "GITHUB_MENTION", "GITHUB_WRITE_PATHS", "WRITE_INTENT",
 )
 SYNC_LINE = re.compile(r"^Sync commit: `([0-9a-f]{40})`", re.M)
 
@@ -148,7 +157,7 @@ def run_task(task: Task) -> Outcome:
     for tail in itertools.product(atoms, repeat=length - len(stem)):
         prefix = (*(atoms[i] for i in stem), *tail)
         for attach in active:
-            text = "".join(prefix) + ATTACH[attach] + CANARY
+            text = composed("".join(prefix), attach)
             counts[attach][0] += 1
             if PROBE.refused(text):
                 counts[attach][1] += 1
@@ -156,6 +165,11 @@ def run_task(task: Task) -> Outcome:
                 counts[attach][2] += 1
                 found.append((attach, prefix))
     return name, counts, found, PROBE.raised - raised, PROBE.timeouts - timeouts
+
+
+def composed(prefix: str, attach: str) -> str:
+    before, after = ATTACH[attach]
+    return prefix + before + CANARY + after
 
 
 def bound(tier: str, attach: str, limit: int | None) -> int:
@@ -171,7 +185,7 @@ def tasks(limit: int | None) -> Iterator[Task]:
 
 
 def shown(text: str, key: str) -> str:
-    return repr(text + ATTACH[key.split("/")[1]] + CANARY)
+    return repr(composed(text, key.split("/")[1]))
 
 
 def validate(root: Path, bash: str) -> None:
@@ -349,11 +363,24 @@ def variants(args: argparse.Namespace) -> int:
 def definitions(source: str) -> dict[str, str]:
     found: dict[str, str] = {}
     for node in ast.parse(source).body:
-        if isinstance(node, ast.FunctionDef):
+        if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
             found[node.name] = ast.dump(node)
         elif isinstance(node, ast.Assign):
             found.update({target.id: ast.dump(node.value) for target in node.targets if isinstance(target, ast.Name)})
     return found
+
+
+def unlisted(source: str) -> list[str]:
+    nodes = {node.name: node for node in ast.parse(source).body if isinstance(node, (ast.FunctionDef, ast.ClassDef))}
+    nodes.update({target.id: node for node in ast.parse(source).body if isinstance(node, ast.Assign) for target in node.targets if isinstance(target, ast.Name)})
+    seen: set[str] = set()
+    pending = ["terminal_problem"]
+    while pending:
+        name = pending.pop()
+        if name in nodes and name not in seen:
+            seen.add(name)
+            pending += [used.id for used in ast.walk(nodes[name]) if isinstance(used, ast.Name)]
+    return sorted(seen - set(COVERED))
 
 
 def drift(args: argparse.Namespace) -> int:
@@ -367,12 +394,16 @@ def drift(args: argparse.Namespace) -> int:
     if old.returncode != 0:
         print(f"cannot read {GUARD} at {sync} in {root}; use a git checkout of this repository and run git fetch origin main", file=sys.stderr)
         return 2
-    before, after = definitions(old.stdout), definitions((root / GUARD).read_text())
+    source = (root / GUARD).read_text()
+    before, after = definitions(old.stdout), definitions(source)
     changed = [name for name in COVERED if before.get(name) != after.get(name)]
     for name in changed:
         print(f"CHANGED {name}: {'removed' if name not in after else 'new' if name not in before else 'edited'} since {sync[:12]}")
+    missing = unlisted(source)
+    for name in missing:
+        print(f"UNLISTED {name}: terminal_problem reaches it and COVERED does not name it")
     print(f"{len(changed)} of {len(COVERED)} covered definitions changed since the sync commit" + ("; run the check and decide whether the model still describes them" if changed else ""))
-    return 1 if changed else 0
+    return 1 if changed or missing else 0
 
 
 def stop(signum: int, _frame: object) -> None:
