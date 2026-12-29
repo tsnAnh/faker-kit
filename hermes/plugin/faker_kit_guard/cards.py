@@ -34,6 +34,36 @@ def questions(args: dict) -> list[str]:
     return found
 
 
+def _bare(choice: str) -> str:
+    return re.sub(r"\s*\(recommended\)\Z", "", choice.strip(), flags=re.I)
+
+
+# Pal's clarify result. Any other outcome is a timeout, a queued card or a saved decision, none of them a live pick.
+def live_answer(result: object) -> tuple[dict | None, str] | None:
+    try:
+        data = json.loads(result) if isinstance(result, str) else result
+    except ValueError:
+        return None
+    if not isinstance(data, dict) or data.get("outcome") != "submitted":
+        return None
+    responses = data.get("responses")
+    if isinstance(responses, list) and len(responses) > 1:
+        return None, "the card asked more than one question"
+    response = responses[0] if isinstance(responses, list) and responses else None
+    if not isinstance(response, dict):
+        return None, f"the guard could not read the pick (result keys: {', '.join(sorted(map(str, data)))[:120]})"
+    if response.get("status") != "answered":
+        return None, "the owner did not answer the card's question"
+    question, choices, pick = response.get("question"), response.get("choices_offered"), response.get("user_response")
+    given = pick if isinstance(pick, list) else [pick]
+    picked = [text for text in given if isinstance(text, str)]
+    if not (isinstance(question, str) and isinstance(choices, list) and picked == given and picked and all(isinstance(text, str) for text in choices)):
+        return None, f"the guard could not read the pick (response keys: {', '.join(sorted(map(str, response)))[:120]})"
+    if not {_bare(text) for text in picked} <= {_bare(text) for text in choices}:
+        return None, "the owner's answer is none of the card's choices"
+    return {"question": question, "choices": picked}, ""
+
+
 def question_problem(text: str) -> str | None:
     if not REFERENCE.search(text):
         return "it names no pull request, part, unit or repository"

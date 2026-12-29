@@ -216,8 +216,12 @@ def read_owner_message(home: Path, bot: str, now: float, target: CardTarget | No
         refuse_running((hold for hold in data.get("held", {}).values() if card is None or hold.get("card") != data.get("message_id")), now)
     if data.get("owner") is not True and card is None:
         shape = f" on {str(data.get('surface') or 'no surface')[:20]}, {str(data['shape'])[:80]}" if isinstance(data.get("shape"), str) else ""
+        advice = ""
+        if target is not None:
+            seen = str(data["unread"])[:200] if isinstance(data.get("unread"), str) else "the guard saw no answer of the owner's to a card in this turn"
+            advice = f"; {seen}, so the owner types the merge of #{target.pr} of {target.project} in this chat"
         raise Refused(f"this turn is not the owner's own message ({str(data.get('kind') or 'unknown')[:40]}{shape}): a relay from another bot, a scheduled job, "
-                      "a webhook wake or a notice never creates a pending merge request")
+                      f"a webhook wake or a notice never creates a pending merge request{advice}")
     refuse_outsider(data.get("gateway"), data.get("gateway_since"))
     surface, message_id, words, at = data.get("surface"), data.get("message_id"), data.get("words"), data.get("at")
     if not (isinstance(surface, str) and surface and isinstance(message_id, str) and message_id and isinstance(words, str) and isinstance(at, (int, float))):
