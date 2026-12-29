@@ -103,13 +103,16 @@ class Host:
         return f"s{next(self.ids)}"
 
     def call(self, hook: str, profile: str = "meo-beo", **kwargs: object) -> object:
+        return self.within(profile, lambda: self.hooks[hook](**kwargs))
+
+    def within(self, profile: str, act: Callable[[], object]) -> object:
         saved = {key: os.environ.get(key) for key in ("HERMES_HOME", "FAKER_KIT_HOME")}
         os.environ["HERMES_HOME"] = str(self.home / ".hermes" / "profiles" / profile)
         os.environ["FAKER_KIT_HOME"] = str(self.team)
         previous = Path.cwd()
         os.chdir(self.root)
         try:
-            return self.hooks[hook](**kwargs)
+            return act()
         finally:
             os.chdir(previous)
             for key, value in saved.items():

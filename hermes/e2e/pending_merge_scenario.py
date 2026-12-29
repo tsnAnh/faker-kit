@@ -297,7 +297,7 @@ def pending_merge_scenario(run: Run, open_gates: Callable[[Run, int, str], None]
                  direct[0] == 0 and merged_prs()[-1] == 74 and field("no-request", "Merge-request") is None and field("no-request", "Merged-by") is None, direct[2].strip()[:200])
 
         open_pr(81, "card-kept")
-        answer, card = card_merge_scenario.card_turn(81, "Merge #81", question="Merge #81?")
+        answer, card = card_merge_scenario.card_turn(bed, "Merge #81", question="Merge #81?")
         says(answer, **card)
         kept = ask(81)
         twice = ask(81)

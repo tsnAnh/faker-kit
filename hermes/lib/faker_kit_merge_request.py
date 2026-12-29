@@ -167,6 +167,9 @@ def read_owner_message(home: Path, bot: str, now: float, target: CardTarget | No
     unsigned = {k: v for k, v in data.items() if k != "sig"}
     if not hmac.compare_digest(str(data.get("sig") or ""), sign(message_key(home), "owner-message", bot, json.dumps(unsigned, sort_keys=True))):
         raise Refused("the record of the owner's message does not carry the guard's signature, so it is not taken as the owner's message")
+    if target is not None and data.get("unwitnessed"):
+        raise Refused("the guard did not see the owner answer this card inside the gateway (a changed or forged record, or the same answer delivered twice), "
+                      "so it merges nothing; the owner types the merge")
     card = data.get("card") if target is not None and isinstance(data.get("card"), dict) else None
     # The card turn's own commands, this merge among them, are held like any non-owner turn's.
     refuse_running((hold for hold in data.get("held", {}).values() if card is None or hold.get("card") != data.get("message_id")), now)

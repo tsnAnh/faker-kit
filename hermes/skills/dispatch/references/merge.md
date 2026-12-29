@@ -13,7 +13,7 @@ The core of the rule is in `SKILL.md` under Merging: the first command, the owne
 
 ## The owner's answer on a card
 
-A queued card's answer counts when Pal passes it to the guard as `card_answer` (an older Pal does not, so the owner types the merge). The message text never counts. It covers one `faker-kit merge --pr <n> --owner-approved` (the chief adds `--project <project>`), once, with no override, and only when all of these hold:
+A queued card's answer counts when Pal passes it to the guard as `card_answer` (an older Pal does not, so the owner types the merge) and the guard saw that question asked and answered inside the gateway (a changed or forged record, or the same answer delivered twice, merges nothing). The message text never counts. It covers one `faker-kit merge --pr <n> --owner-approved` (the chief adds `--project <project>`), once, with no override, and only when all of these hold:
 
 - The owner picked exactly one choice, and it plainly says to merge: `Merge #<n>`, `Merge it`, `Merge luôn`. A bare yes, `Merge all`, a later or conditional merge, or the owner merging on GitHub does not.
 - The card names `#<n>` and no other pull request, and no other project or repository. A card for the chief also names the project.

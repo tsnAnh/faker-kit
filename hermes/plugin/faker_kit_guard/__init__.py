@@ -15,7 +15,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from . import cards, holds, t3code
+from . import cards, holds, t3code, witness
 from .policy import (
     RELAY_STAMP,
     Policy,
@@ -352,10 +352,15 @@ class Guard:
                 kind = cards.SCHEDULED_TURN
                 if hook.get("synthetic_turn") is not True:
                     card = None
+            unwitnessed = card is not None and not witness.take(policy.home, self._message_key(policy.home), card)
+            if unwitnessed:
+                card = None
             note = {"owner": kind == "owner", "kind": kind, "surface": platform, "message_id": turn, "at": self._now(),
                     "words": " ".join(text.split())[:OWNER_WORDS_CHARS] if kind == "owner" else "", "gateway": os.getpid(), "gateway_since": time.time()}
             if card is not None:
                 note["card"] = card
+            if unwitnessed:
+                note["unwitnessed"] = True
             if kind == "bot author":
                 note["shape"] = author_shape(hook.get("turn_author"))
             if turn:
@@ -426,6 +431,7 @@ class Guard:
 
 def register(ctx) -> None:  # noqa: ANN001
     guard = Guard(load=load_policy, profile=current_profile, skill_digest=kit_skill_digest)
+    witness.watch(lambda: load_policy().home, Guard._message_key)
     ctx.register_hook("pre_tool_call", guard.pre_tool_call)
     ctx.register_hook("post_tool_call", guard.post_tool_call)
     ctx.register_hook("transform_tool_result", guard.transform_tool_result)

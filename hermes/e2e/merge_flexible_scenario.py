@@ -133,7 +133,7 @@ def merge_flexible_scenario(run: Run, bed_type: Callable[[Run], OwnerBed], check
                      any(row.get("pr") == 1 and row.get("status") == "merged" for row in outcome.get("results", [])) and bed.landed == len(run.merged()) - 1,
                      result[1].strip()[-300:] or result[2].strip())
             bed.landed = len(run.merged())
-        delivered, card = card_merge_scenario.card_turn(1, "Merge #1", question="Merge #1 of shop?")
+        delivered, card = card_merge_scenario.card_turn(bed, "Merge #1", question="Merge #1 of shop?", profile=CHIEF)
         bed.gates()
         bed.turn(delivered, profile=CHIEF, **card)
         run.clock = time.time()
@@ -372,7 +372,7 @@ def install_owner_scenario(run: Run, bed_type: Callable[[Run], OwnerBed], machin
                  result[0] == 0 and "max_in_flight_total: 77" in guard.read_text(), (result[2] or result[1]).strip()[:200])
         guard.write_bytes(before)
 
-        delivered, card = card_merge_scenario.card_turn(2, "Merge #1", question="Merge #1 of shop?")
+        delivered, card = card_merge_scenario.card_turn(bed, "Merge #1", question="Merge #1 of shop?", profile=CHIEF)
         result = install(CHIEF, delivered, "--owner-approved", **card)
         run.step("install --config --owner-approved is refused in the turn that delivers a queued card's answer (synthetic turn with card_answer), and writes nothing",
                  result[0] == 1 and "owner's own" in result[2] and guard.read_bytes() == before, (result[2] or result[1]).strip()[:200])
