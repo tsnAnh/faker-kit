@@ -149,6 +149,9 @@ class Guard:
         self._skills: collections.OrderedDict[str, str] = collections.OrderedDict()
         self._turns: collections.OrderedDict[tuple[str, str], tuple[str, dict]] = collections.OrderedDict()
         self._holds: dict[str, dict[str, dict]] = {}
+        self._spawns: dict[str, dict[str, dict]] = {}
+        self._attributes = False
+        self._terminal_call: contextvars.ContextVar[dict | None] = contextvars.ContextVar("faker_kit_terminal_call", default=None)
         self._lock = threading.Lock()
         self._pool = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="faker-kit-guard")
 
@@ -200,8 +203,39 @@ class Guard:
             return None
         return pid if type(pid) is int and pid > 1 else None
 
+    def attribute_calls(self, register_middleware: Callable[[str, Callable[..., object]], object]) -> None:
+        register_middleware("tool_execution", self.tool_execution)
+        self._attributes = True
+
+    # Hooks run on their own thread; only middleware shares the context the command is spawned in. A call code made has no tool_call_id.
+    def tool_execution(self, next_call: Callable[[], object], tool_name: str = "", turn_id: str = "", tool_call_id: str = "", **_: object) -> object:
+        call = None
+        if tool_name == "terminal" and tool_call_id:
+            try:
+                call = {"turn": str(turn_id), "home": self._bounded(self._load).home, "open": True}
+            except Exception:
+                logger.exception("faker-kit guard could not tie a command to its turn; it cannot merge")
+        token = self._terminal_call.set(call)
+        try:
+            return next_call()
+        finally:
+            if call is not None:
+                call["open"] = False
+            self._terminal_call.reset(token)
+
+    def _record_spawn(self, pid: int) -> None:
+        call = self._terminal_call.get()
+        if call is None or not call["open"]:
+            return
+        profile = self._profile()
+        with self._lock:
+            note = self._turns.get((profile, call["turn"]), (None, None))[1]
+            self._spawns.setdefault(profile, {})[str(pid)] = {"at": time.time(), "until": self._now() + OWNER_HOLD_SECONDS, "note": note}
+        self._write_note(call["home"], profile, None)
+
     def spawned(self, pid: int) -> None:
         try:
+            self._record_spawn(pid)
             with self._lock:
                 open_holds = [(profile, held) for profile, calls in self._holds.items() for held in calls.values() if not (held["over"] or held["posted"])]
                 for _, held in open_holds:
@@ -211,15 +245,17 @@ class Guard:
         except Exception:
             logger.exception("faker-kit guard could not record a spawned command; the hold of its turn stays as it was")
 
-    def on_session_end(self, session_id: object = "", **_: object) -> None:
+    def on_session_end(self, session_id: object = "", **hook: object) -> None:
         try:
-            self._end_calls(self._profile(), str(session_id or ""))
+            self._end_calls(self._profile(), str(session_id or ""), str(hook.get("turn_id") or ""))
         except Exception:
             logger.exception("faker-kit guard could not close the holds of an ended turn; they expire by themselves")
 
-    def _end_calls(self, profile: str, session: str, turn: str | None = None) -> None:
+    # A moved turn keeps its turn id but not its session, so only the id says which calls ended.
+    def _end_calls(self, profile: str, session: str, turn: str) -> None:
         with self._lock:
-            ended = [held for held in self._holds.get(profile, {}).values() if session and held["session"] == session and held["turn"] != turn and not held["over"]]
+            ended = [held for held in self._holds.get(profile, {}).values()
+                     if not held["over"] and (held["turn"] == turn if turn else session and held["session"] == session)]
             for held in ended:
                 held.update(over=True, until=held["until"] or self._now() + OWNER_HOLD_SECONDS)
         for home in {held["home"] for held in ended}:
@@ -246,14 +282,15 @@ class Guard:
             self._write_note(policy.home, profile, note)
         return verdict
 
-    def _write_note(self, home: Path, profile: str, note: dict | None, lifted: str = "") -> None:
+    def _write_note(self, home: Path, profile: str, note: dict | None, lifted: str = "", starts: bool = False) -> None:
         path = home / OWNER_MESSAGE_DIR / f"{profile}.json"
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         key = self._message_key(home)
         with os.fdopen(os.open(path.with_name(f".{profile}.lock"), os.O_WRONLY | os.O_CREAT, 0o600), "w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             current = self._signed_note(path, key, profile)
-            base = current if note is None else note
+            newer = self._attributes and not starts and note is not None and current is not None and current.get("at", 0) > note["at"]
+            base = current if note is None or newer else note
             if base is None:
                 return
             now = self._now()
@@ -264,9 +301,15 @@ class Guard:
                     if until is None or until > now:
                         kept = {key: value for key, value in hold.items() if key not in ("home", "session", "turn")}
                         held[call] = {**kept, "procs": list(kept["procs"]), "until": now + OWNER_HOLD_SECONDS if until is None else until}
-            body = {k: v for k, v in base.items() if k not in ("sig", "held")}
+            body = {k: v for k, v in base.items() if k not in ("sig", "held", "calls", "attributed")}
             if held:
                 body["held"] = held
+            if self._attributes:
+                with self._lock:
+                    calls = {**(current or {}).get("calls", {}), **self._spawns.get(profile, {})}
+                    calls = {pid: call for pid, call in calls.items() if call["until"] > now}
+                    self._spawns[profile] = dict(calls)
+                body.update(attributed=True, calls=calls)
             temp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}")
             with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as out:
                 out.write(json.dumps({**body, "sig": self._note_signature(key, profile, body)}, sort_keys=True))
@@ -368,8 +411,7 @@ class Guard:
                     self._turns[(profile, turn)] = (kind, note)
                     while len(self._turns) > REMEMBERED_CHATS:
                         self._turns.popitem(last=False)
-                self._end_calls(profile, str(hook.get("session_id") or ""), turn)
-            self._write_note(policy.home, profile, note)
+            self._write_note(policy.home, profile, note, starts=True)
         except (OSError, ValueError, PolicyError, concurrent.futures.TimeoutError):
             logger.exception("faker-kit guard could not record the turn's origin; no pending merge request can be kept from it")
 
@@ -432,6 +474,8 @@ class Guard:
 def register(ctx) -> None:  # noqa: ANN001
     guard = Guard(load=load_policy, profile=current_profile, skill_digest=kit_skill_digest)
     witness.watch(lambda: load_policy().home, Guard._message_key)
+    if hasattr(ctx, "register_middleware"):
+        guard.attribute_calls(ctx.register_middleware)
     ctx.register_hook("pre_tool_call", guard.pre_tool_call)
     ctx.register_hook("post_tool_call", guard.post_tool_call)
     ctx.register_hook("transform_tool_result", guard.transform_tool_result)

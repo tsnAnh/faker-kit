@@ -5,6 +5,7 @@ import hmac
 import json
 import os
 import re
+import time
 import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -21,6 +22,8 @@ OWNER_MESSAGE_FRESH_SECONDS = 30 * 60
 OWNER_MESSAGE_DIR = "owner-messages"
 OWNER_MESSAGE_KEY = "owner-message-key"
 WORDS_CHARS = 300
+RECORD_WAIT_STEPS = 20
+RECORD_WAIT_SECONDS = 0.1
 SOURCE_CHARS = 120
 USED_CARD_DIR = "used-cards"
 PR_NUMBERS = re.compile(r"(?:#|/pull/|\b(?:prs?|pull requests?)\b\s*#?)\s*\d+(?:(?:\s*(?:,|&|\+|/|\band\b|\bor\b|\bto\b|\bvà\b|\bhoặc\b|\bhay\b)\s*|[-\u2013])#?\d+)*")
@@ -157,7 +160,7 @@ def refuse_outsider(gateway: object, since: object) -> None:
         raise Refused("this call does not come from the gateway that carried the owner's message, so it cannot be told from a command another turn left running; the owner asks again")
 
 
-def read_owner_message(home: Path, bot: str, now: float, target: CardTarget | None = None) -> OwnerMessage:
+def read_record(home: Path, bot: str) -> dict:
     try:
         data = json.loads((home / OWNER_MESSAGE_DIR / f"{bot}.json").read_text())
     except (OSError, ValueError):
@@ -167,12 +170,50 @@ def read_owner_message(home: Path, bot: str, now: float, target: CardTarget | No
     unsigned = {k: v for k, v in data.items() if k != "sig"}
     if not hmac.compare_digest(str(data.get("sig") or ""), sign(message_key(home), "owner-message", bot, json.dumps(unsigned, sort_keys=True))):
         raise Refused("the record of the owner's message does not carry the guard's signature, so it is not taken as the owner's message")
+    return data
+
+
+def recorded_ancestor(calls: dict, table: dict[int, holds.Process]) -> dict | None:
+    pid, seen = os.getpid(), set()
+    while pid in table and pid not in seen:
+        call = calls.get(str(pid))
+        if call is not None and holds.alive(table, pid, call["at"]):
+            return call
+        seen.add(pid)
+        pid = table[pid].parent
+    return None
+
+
+def calling_turn(home: Path, bot: str) -> dict:
+    call = None
+    for _ in range(RECORD_WAIT_STEPS):
+        table = holds.process_table()
+        call = recorded_ancestor(read_record(home, bot).get("calls", {}), table) if table else None
+        if call is not None:
+            break
+        # The guard records a command's process just after starting it, so the command can get here first.
+        time.sleep(RECORD_WAIT_SECONDS)
+    if call is None:
+        raise Refused("the guard cannot tell which turn this command belongs to (it was not started by a turn's own terminal call: code run by execute_code, "
+                      "a pty, or a process left running), so nothing merges; the owner asks again and the bot runs faker-kit merge as its own terminal command")
+    if not isinstance(call.get("note"), dict):
+        raise Refused("the guard did not record the message that started this command's turn, so it cannot tell whether the owner asked; the owner asks again")
+    return call["note"]
+
+
+def read_owner_message(home: Path, bot: str, now: float, target: CardTarget | None = None) -> OwnerMessage:
+    data = read_record(home, bot)
+    attributed = bool(data.get("attributed"))
+    if attributed:
+        refuse_outsider(data.get("gateway"), data.get("gateway_since"))
+        data = calling_turn(home, bot)
     if target is not None and data.get("unwitnessed"):
         raise Refused("the guard did not see the owner answer this card inside the gateway (a changed or forged record, or the same answer delivered twice), "
                       "so it merges nothing; the owner types the merge")
     card = data.get("card") if target is not None and isinstance(data.get("card"), dict) else None
     # A card turn is not the owner's, so its own commands, this merge among them, are held; those holds must not refuse its own card.
-    refuse_running((hold for hold in data.get("held", {}).values() if card is None or hold.get("card") != data.get("message_id")), now)
+    if not attributed:
+        refuse_running((hold for hold in data.get("held", {}).values() if card is None or hold.get("card") != data.get("message_id")), now)
     if data.get("owner") is not True and card is None:
         shape = f" on {str(data.get('surface') or 'no surface')[:20]}, {str(data['shape'])[:80]}" if isinstance(data.get("shape"), str) else ""
         raise Refused(f"this turn is not the owner's own message ({str(data.get('kind') or 'unknown')[:40]}{shape}): a relay from another bot, a scheduled job, "
