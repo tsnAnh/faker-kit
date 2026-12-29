@@ -39,6 +39,8 @@ if tool == "xcodebuild" and "-version" not in args:
     log("end")
 elif args[:4] == ["simctl", "list", "devices", "booted"]:
     time.sleep(60 if (state / "silent").exists() else 0)
+    if (state / "broken").exists():
+        sys.exit("CoreSimulatorService connection became invalid")
     print(json.dumps({{"devices": {{"iOS": [{{"udid": udid, "name": name, "state": "Booted", "lastBootedAt": at}} for udid, (name, at) in devices.items()]}}}}))
 elif args[:2] == ["simctl", "boot"]:
     devices[args[2]] = ["device " + args[2], time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())]
@@ -164,12 +166,18 @@ def apple_gate_scenario(run: Run) -> None:
     mac = Mac(run)
     build_steps(run, mac)
     simulator_steps(run, mac)
-    (mac.state / "silent").touch()
     boots = len(mac.rows("boot"))
+    (mac.state / "broken").touch()
+    code, _, err = mac.call("xcrun", "simctl", "boot", PHONE)
+    run.step("no simulator opens while the list of open ones fails, and the refusal repeats what the list said",
+             code == BUSY and len(mac.rows("boot")) == boots and "connection became invalid" in err, err.strip())
+    (mac.state / "broken").unlink()
+    (mac.state / "silent").touch()
     code, _, err = mac.call("xcrun", "simctl", "boot", PHONE)
     run.step("no simulator opens while the Mac is too busy to say which ones are open", code == BUSY and len(mac.rows("boot")) == boots and "did not answer" in err, err.strip())
     code, _, err = mac.call("xcodebuild", "build", gated=mac.gate(run.root / "no-such-folder"))
-    run.step("a gate that cannot do its check runs the command anyway and says so", code == 0 and "running the command without it" in err, err.strip())
+    run.step("a gate that cannot open its lock file runs the command anyway and names the file and the reason",
+             code == 0 and "running the command without it" in err and str(run.root / "no-such-folder") in err, err.strip())
 
 
 def apple_gate_install_scenario(run: Run, work: Path) -> None:

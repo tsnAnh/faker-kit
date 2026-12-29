@@ -26,14 +26,16 @@ LOCK_FILE = "apple.lock"
 HELD = {"FAKER_KIT_APPLE_GATE": "held"}
 WAIT_ENV = "FAKER_KIT_APPLE_WAIT"
 FORWARDED = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
-SILENT_SIMULATORS = ("This Mac is too busy to say which simulators are open: `xcrun simctl list devices booted` did not answer in time. "
-                     "Run this command again in a few minutes; if it still gets no answer, tell the owner.")
 LIGHT_FLAGS = frozenset({
     "-version", "-list", "-help", "-usage", "-license", "-showsdks", "-showBuildSettings", "-showBuildSettingsForIndex",
     "-showdestinations", "-showTestPlans", "-showComponent", "-checkFirstLaunchStatus", "-runFirstLaunch", "-find",
     "-find-executable", "-find-library", "-resolvePackageDependencies", "-create-xcframework", "-downloadPlatform",
     "-downloadAllPlatforms", "-importPlatform",
 })
+
+
+class Unlisted(Exception):
+    pass
 
 
 @dataclass(frozen=True)
@@ -80,10 +82,17 @@ def booted_at(text: str | None) -> float | None:
 
 
 def open_devices(real: str, simctl: list[str], seconds: float) -> list[Device]:
-    done = subprocess.run([real, *simctl, "list", "devices", "booted", "-j"], capture_output=True, text=True,
-                          timeout=seconds, check=True)
-    return [Device(row["udid"], row["name"], booted_at(row.get("lastBootedAt") or row.get("lastUsedAt")))
-            for rows in json.loads(done.stdout)["devices"].values() for row in rows if row.get("state") == "Booted"]
+    try:
+        done = subprocess.run([real, *simctl, "list", "devices", "booted", "-j"], capture_output=True, text=True,
+                              timeout=seconds, check=True)
+        return [Device(row["udid"], row["name"], booted_at(row.get("lastBootedAt") or row.get("lastUsedAt")))
+                for rows in json.loads(done.stdout)["devices"].values() for row in rows if row.get("state") == "Booted"]
+    except subprocess.TimeoutExpired:
+        raise Unlisted(f"did not answer in {seconds:.0f}s") from None
+    except subprocess.CalledProcessError as failure:
+        raise Unlisted(f"failed with {' '.join(failure.stderr.split())[-300:] or failure.returncode}") from None
+    except (ValueError, KeyError, TypeError, AttributeError) as failure:
+        raise Unlisted(f"gave an answer this check cannot read ({failure!r})") from None
 
 
 def minutes(since: float | None, now: float) -> int | None:
@@ -139,10 +148,9 @@ class Gate:
             fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return False
-        self.lock.seek(0)
-        self.lock.truncate()
-        json.dump({"since": self.now(), "folder": str(Path.cwd()), "pid": os.getpid()}, self.lock)
-        self.lock.flush()
+        with contextlib.suppress(OSError):
+            os.ftruncate(self.lock.fileno(), 0)
+            os.write(self.lock.fileno(), json.dumps({"since": self.now(), "folder": str(Path.cwd()), "pid": os.getpid()}).encode())
         return True
 
     def busy_build(self) -> str:
@@ -172,8 +180,9 @@ class Gate:
             if devices := open_devices(real, wanted.simctl, list_seconds):
                 return busy_simulator(devices[0], self.now())
             return run(self.command)
-        except subprocess.TimeoutExpired:
-            return SILENT_SIMULATORS
+        except Unlisted as why:
+            return (f"This Mac cannot say which simulators are open: `xcrun simctl list devices booted` {why}. "
+                    "Run this command again in a few minutes; if it still says this, tell the owner.")
         finally:
             fcntl.flock(self.lock, fcntl.LOCK_UN)
 
@@ -190,16 +199,19 @@ def main(kit_home: str, *command: str, now: Callable[[], float] = time.time) -> 
     wanted = requested_boot(argv[1:])
     if wanted is None and not is_build(Path(argv[0]).name, argv[1:]):
         return run(argv)
+    path = Path(kit_home) / LOCK_FILE
     try:
-        with (Path(kit_home) / LOCK_FILE).open("a+", encoding="utf-8") as lock:
-            gate = Gate(lock, argv, now)
-            if wanted is None:
-                return wait_for(gate.build, patience(BUILD_WAIT_SECONDS))
-            seconds = patience(SIMULATOR_WAIT_SECONDS)
-            return wait_for(partial(gate.boot, wanted, min(max(seconds, LIST_SECONDS[0]), LIST_SECONDS[1])), seconds)
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as failure:
-        print(f"faker-kit: the one-at-a-time check failed ({type(failure).__name__}); running the command without it", file=sys.stderr, flush=True)
+        lock = path.open("a+", encoding="utf-8")
+    except OSError as failure:
+        print(f"faker-kit: cannot open {path} ({failure.strerror}), so nothing checks what else runs on this Mac; running the command without it",
+              file=sys.stderr, flush=True)
         return run(argv)
+    with lock:
+        gate = Gate(lock, argv, now)
+        if wanted is None:
+            return wait_for(gate.build, patience(BUILD_WAIT_SECONDS))
+        seconds = patience(SIMULATOR_WAIT_SECONDS)
+        return wait_for(partial(gate.boot, wanted, min(max(seconds, LIST_SECONDS[0]), LIST_SECONDS[1])), seconds)
 
 
 if __name__ == "__main__":
