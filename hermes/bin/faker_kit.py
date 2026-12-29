@@ -1416,12 +1416,18 @@ class Kit:
         message = self.owner_message(caller, None if pr is None else self.card_target(caller, bots[0], pr)) if owner_approved else None
         if pr is not None:
             claim = card_claim(self.home, message.card) if message and message.card else None
+            used = False
             try:
-                return self.merge_named(bots[0], pr, approved, seconds, caller if owner_approved else None, override_in(message.words, pr, message.source) if message else None)
-            except Refused as err:
-                if claim is not None and not (isinstance(err, Hold) and err.kept):
-                    claim.unlink(missing_ok=True)
+                landed = self.merge_named(bots[0], pr, approved, seconds, caller if owner_approved else None, override_in(message.words, pr, message.source) if message else None)
+                used = True
+            except Hold as hold:
+                used = hold.kept
                 raise
+            else:
+                return landed
+            finally:
+                if claim is not None and not used:
+                    claim.unlink(missing_ok=True)
         if match is not None:
             return self.merge_matching(bots[0], match, seconds, caller)
         return self.merge_open(bots, seconds, all_projects, caller)

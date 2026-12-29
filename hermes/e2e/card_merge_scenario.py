@@ -77,6 +77,20 @@ def card_merge_scenario(run: Run, bed_type: Callable[[Run], OwnerBed]) -> None:
         wrong += refuses((("a second merge in the same card turn", "already covered", lambda: merge(session, "--pr", "1")),))
         run.step("card merge 3: one card answer covers one merge", not wrong, "; ".join(wrong) or "both refused")
 
+        bed.gates()
+        lock = run.team / "merge" / f"{BOT_NAME}.lock"
+        lock.unlink()
+        lock.mkdir()
+        session = answer("Merge #1")
+        try:
+            crashed = shown(merge(session, "--pr", "1"))
+        except OSError as err:
+            crashed = type(err).__name__
+        lock.rmdir()
+        result = merge(session, "--pr", "1")
+        run.step("card merge 3b: a merge that dies before landing on something other than a refusal leaves the card answer unused",
+                 "IsADirectoryError" in crashed and bed.landed_now(result, 1), f"{crashed[-160:]} | {shown(result)}")
+
         def one(*choices: str, question: str = "", bot: str = BOT_NAME, words: tuple[str, ...] = ("--pr", "1")) -> Callable[[], tuple[int, str, str]]:
             return lambda: merge(answer(*choices, question=question, bot=bot), *words, bot=bot)
 
