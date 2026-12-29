@@ -15,7 +15,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from . import cards, t3code
+from . import cards, holds, t3code
 from .policy import (
     RELAY_STAMP,
     Policy,
@@ -139,16 +139,16 @@ class Guard:
         self._skill_digest = skill_digest
         self._skills: collections.OrderedDict[str, str] = collections.OrderedDict()
         self._turns: collections.OrderedDict[tuple[str, str], tuple[str, dict]] = collections.OrderedDict()
-        self._holds: dict[str, dict[str, tuple[str, float | None]]] = {}
+        self._holds: dict[str, dict[str, dict]] = {}
         self._lock = threading.Lock()
         self._pool = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="faker-kit-guard")
 
     def _bounded(self, fn, *args):  # noqa: ANN001, ANN002, ANN202
         return self._pool.submit(contextvars.copy_context().run, fn, *args).result(timeout=self._timeout)
 
-    def pre_tool_call(self, tool_name="", args=None, turn_id="", tool_call_id="", **_):  # noqa: ANN001, ANN003, ANN201
+    def pre_tool_call(self, tool_name="", args=None, turn_id="", tool_call_id="", session_id="", **_):  # noqa: ANN001, ANN003, ANN201
         try:
-            return self._bounded(lambda: self._judge_call(tool_name, args or {}, str(turn_id), str(tool_call_id)))
+            return self._bounded(lambda: self._judge_call(tool_name, args or {}, str(turn_id), str(tool_call_id), str(session_id or "")))
         except concurrent.futures.TimeoutError:
             return block(f"policy check for {tool_name} timed out; blocked")
         except PolicyError as err:
@@ -157,30 +157,70 @@ class Guard:
             logger.exception("faker-kit guard failed")
             return block(f"policy check for {tool_name} failed ({type(err).__name__}); blocked")
 
-    def post_tool_call(self, args: dict | None = None, turn_id: str = "", tool_call_id: str = "", status: str | None = None, **_: object) -> None:
+    def post_tool_call(self, args: dict | None = None, turn_id: str = "", tool_call_id: str = "", status: str | None = None, **hook: object) -> None:
         args = args or {}
         try:
             profile, call = self._profile(), self._call_id(str(turn_id), str(tool_call_id), args)
+            background = bool(args.get("background"))
+            unfinished = background or status in UNFINISHED_STATUSES
             with self._lock:
                 held = self._holds.get(profile, {}).get(call)
-            if held is None:
-                return
-            unfinished = args.get("background") or status in UNFINISHED_STATUSES
-            with self._lock:
+                if held is None:
+                    return
                 if unfinished:
-                    self._holds[profile][call] = (held[0], self._now() + OWNER_HOLD_SECONDS)
+                    held.update(posted=True, background=background, until=self._now() + OWNER_HOLD_SECONDS)
+                    if background:
+                        pid = self._background_pid(hook.get("tool_name"), hook.get("result"))
+                        if pid is None:
+                            held["unknown"] = True
+                        else:
+                            held["procs"].append([pid, time.time()])
                 else:
                     del self._holds[profile][call]
-            if not unfinished:
-                self._bounded(lambda: self._write_note(self._load().home, profile, None, lifted=call))
+            self._bounded(lambda: self._write_note(self._load().home, profile, None, lifted="" if unfinished else call))
         except Exception:
             logger.exception("faker-kit guard could not lift an owner-approval hold; it expires by itself")
+
+    @staticmethod
+    def _background_pid(tool_name: object, result: object) -> int | None:
+        if tool_name != "terminal":
+            return None
+        try:
+            pid = json.loads(str(result)).get("pid")
+        except (ValueError, AttributeError):
+            return None
+        return pid if type(pid) is int and pid > 1 else None
+
+    def spawned(self, pid: int) -> None:
+        try:
+            with self._lock:
+                open_holds = [(profile, held) for profile, calls in self._holds.items() for held in calls.values() if not (held["over"] or held.get("background"))]
+                for _, held in open_holds:
+                    held["procs"].append([pid, time.time()])
+            for profile, home in {(profile, held["home"]) for profile, held in open_holds}:
+                self._write_note(home, profile, None)
+        except Exception:
+            logger.exception("faker-kit guard could not record a spawned command; the hold of its turn stays as it was")
+
+    def on_session_end(self, session_id: object = "", **_: object) -> None:
+        try:
+            self._end_calls(self._profile(), str(session_id or ""))
+        except Exception:
+            logger.exception("faker-kit guard could not close the holds of an ended turn; they expire by themselves")
+
+    def _end_calls(self, profile: str, session: str, turn: str | None = None) -> None:
+        with self._lock:
+            ended = [held for held in self._holds.get(profile, {}).values() if session and held["session"] == session and held["turn"] != turn and not held["over"]]
+            for held in ended:
+                held.update(over=True, until=held["until"] or self._now() + OWNER_HOLD_SECONDS)
+        for home in {held["home"] for held in ended}:
+            self._write_note(home, profile, None)
 
     @staticmethod
     def _call_id(turn_id: str, tool_call_id: str, args: dict) -> str:
         return hashlib.sha256(json.dumps([turn_id, tool_call_id, args], sort_keys=True, default=str).encode()).hexdigest()
 
-    def _judge_call(self, tool_name: str, args: dict, turn_id: str, tool_call_id: str) -> dict | None:
+    def _judge_call(self, tool_name: str, args: dict, turn_id: str, tool_call_id: str, session: str = "") -> dict | None:
         policy, profile = self._load(), self._profile()
         with self._lock:
             kind, note = self._turns.get((profile, turn_id), (None, None))
@@ -188,7 +228,10 @@ class Guard:
         if (verdict or {}).get("action") != "block" and can_run_commands(policy, tool_name):
             if kind != "owner":
                 with self._lock:
-                    self._holds.setdefault(profile, {})[self._call_id(turn_id, tool_call_id, args)] = (kind or UNRECORDED_TURN, None)
+                    local = tool_name in holds.LOCAL_COMMAND_TOOLS
+                    self._holds.setdefault(profile, {})[self._call_id(turn_id, tool_call_id, args)] = {
+                        "kind": kind or UNRECORDED_TURN, "until": None, "gateway": os.getpid(), "since": time.time(), "procs": [], "local": local,
+                        "unknown": local and not holds.local_backend(), "posted": False, "over": False, "home": policy.home, "session": session, "turn": turn_id}
                 note = None
             self._write_note(policy.home, profile, note)
         return verdict
@@ -206,9 +249,11 @@ class Guard:
             now = self._now()
             held = {call: hold for call, hold in (current or {}).get("held", {}).items() if call != lifted and hold["until"] > now}
             with self._lock:
-                for call, (kind, until) in self._holds.get(profile, {}).items():
+                for call, hold in self._holds.get(profile, {}).items():
+                    until = hold["until"]
                     if until is None or until > now:
-                        held[call] = {"kind": kind, "until": now + OWNER_HOLD_SECONDS if until is None else until}
+                        kept = {key: value for key, value in hold.items() if key not in ("home", "session", "turn", "background")}
+                        held[call] = {**kept, "procs": list(kept["procs"]), "until": now + OWNER_HOLD_SECONDS if until is None else until}
             body = {k: v for k, v in base.items() if k not in ("sig", "held")}
             if held:
                 body["held"] = held
@@ -264,7 +309,7 @@ class Guard:
 
     def check_message(self, user_message="", session_id="", **hook):  # noqa: ANN001, ANN003, ANN201
         out = self._message_verdict(str(user_message or ""), hook.get("turn_author"))
-        self._note_turn(str(user_message or ""), hook)
+        self._note_turn(str(user_message or ""), {**hook, "session_id": session_id})
         reload = self._skill_reload(session_id)
         if reload is None:
             return out
@@ -299,6 +344,7 @@ class Guard:
                     self._turns[(profile, turn)] = (kind, note)
                     while len(self._turns) > REMEMBERED_CHATS:
                         self._turns.popitem(last=False)
+                self._end_calls(profile, str(hook.get("session_id") or ""), turn)
             self._write_note(policy.home, profile, note)
         except (OSError, ValueError, PolicyError, concurrent.futures.TimeoutError):
             logger.exception("faker-kit guard could not record the turn's origin; no pending merge request can be kept from it")
@@ -365,3 +411,5 @@ def register(ctx) -> None:  # noqa: ANN001
     ctx.register_hook("post_tool_call", guard.post_tool_call)
     ctx.register_hook("transform_tool_result", guard.transform_tool_result)
     ctx.register_hook("pre_llm_call", guard.check_message)
+    ctx.register_hook("on_session_end", guard.on_session_end)
+    holds.watch_spawns(guard)

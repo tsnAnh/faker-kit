@@ -3,10 +3,13 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 
 from faker_kit_gh import Refused, scrub
+from faker_kit_guard import holds
 from faker_kit_kanban import Header
 
 REQUEST_EXPIRY_SECONDS = 7 * 24 * 3600
@@ -70,6 +73,21 @@ def request_proof(key: bytes, project: str, request: Request) -> str:
     return sign(key, "merge-request", project, request.pr, request.head, request.at, request.source, request.words, request.patch)
 
 
+def refuse_running(recorded: Iterable[dict], now: float) -> None:
+    live = [hold for hold in recorded if hold["until"] > now]
+    table = holds.process_table() if live else None
+    found = [(holds.state(hold, table), hold) for hold in live]
+    refusing = [(state, hold) for state, hold in found if state is not holds.State.ENDED]
+    if not refusing:
+        return
+    state, hold = max(refusing, key=lambda row: (row[0] is holds.State.RUNNING, row[1]["until"]))
+    turn = f"a turn that is not the owner's own message ({str(hold['kind'])[:60]})"
+    if state is holds.State.RUNNING:
+        raise Refused(f"{turn} is running --owner-approved, and this call may be its own; the owner asks again after it ends")
+    until = datetime.fromtimestamp(hold["until"], tz=timezone.utc).strftime("%H:%M UTC on %Y-%m-%d")
+    raise Refused(f"{turn} may still be running --owner-approved: the guard cannot tell whether its command ended, so the owner asks again after {until}")
+
+
 def read_owner_message(home: Path, bot: str, now: float) -> OwnerMessage:
     try:
         data = json.loads((home / OWNER_MESSAGE_DIR / f"{bot}.json").read_text())
@@ -80,9 +98,7 @@ def read_owner_message(home: Path, bot: str, now: float) -> OwnerMessage:
     unsigned = {k: v for k, v in data.items() if k != "sig"}
     if not hmac.compare_digest(str(data.get("sig") or ""), sign(message_key(home), "owner-message", bot, json.dumps(unsigned, sort_keys=True))):
         raise Refused("the record of the owner's message does not carry the guard's signature, so it is not taken as the owner's message")
-    for hold in data.get("held", {}).values():
-        if hold["until"] > now:
-            raise Refused(f"a turn that is not the owner's own message ({str(hold['kind'])[:60]}) is running --owner-approved, and this call may be its own; the owner asks again after it ends")
+    refuse_running(data.get("held", {}).values(), now)
     if data.get("owner") is not True:
         shape = f" on {str(data.get('surface') or 'no surface')[:20]}, {str(data['shape'])[:80]}" if isinstance(data.get("shape"), str) else ""
         raise Refused(f"this turn is not the owner's own message ({str(data.get('kind') or 'unknown')[:40]}{shape}): a relay from another bot, a scheduled job, "

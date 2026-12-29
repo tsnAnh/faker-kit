@@ -1,0 +1,83 @@
+from __future__ import annotations
+
+import os
+import subprocess
+import time
+import weakref
+from enum import Enum
+
+LOCAL_COMMAND_TOOLS = ("terminal", "execute_code")
+START_SLACK_SECONDS = 2.0
+
+
+class State(Enum):
+    RUNNING = "running"
+    UNKNOWN = "unknown"
+    ENDED = "ended"
+
+
+Process = tuple[int, str, float]
+
+
+def local_backend() -> bool:
+    return os.environ.get("TERMINAL_ENV", "") in ("", "local")
+
+
+def process_table() -> dict[int, Process] | None:
+    try:
+        out = subprocess.run(["ps", "-axo", "pid=,pgid=,stat=,etime="], capture_output=True, text=True, timeout=10, check=True).stdout
+        now = time.time()
+        table = {}
+        for line in out.splitlines():
+            pid, group, stat, elapsed = line.split()
+            days, _, clock = elapsed.rpartition("-")
+            seconds = int(days or 0) * 86400
+            for place, part in enumerate(reversed(clock.split(":"))):
+                seconds += int(part) * 60**place
+            table[int(pid)] = (int(group), stat, now - seconds)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    return table or None
+
+
+def alive(table: dict[int, Process], pid: int, recorded: float) -> bool:
+    row = table.get(pid)
+    if row is not None:
+        if row[2] > recorded + START_SLACK_SECONDS:
+            return False
+        if not row[1].startswith("Z"):
+            return True
+    return any(group == pid and not stat.startswith("Z") for group, stat, _ in table.values())
+
+
+def state(hold: dict, table: dict[int, Process] | None) -> State:
+    gateway, since, procs = hold.get("gateway"), hold.get("since"), hold.get("procs", [])
+    if table is None or gateway is None or since is None:
+        return State.UNKNOWN
+    if any(alive(table, pid, at) for pid, at in procs):
+        return State.RUNNING
+    if hold.get("unknown"):
+        return State.UNKNOWN
+    if not alive(table, gateway, since):
+        return State.ENDED
+    if not (hold.get("posted") or hold.get("over")):
+        return State.RUNNING
+    if not hold.get("local") or (hold.get("posted") and not procs):
+        return State.UNKNOWN
+    return State.ENDED
+
+
+def watch_spawns(observer: object) -> None:
+    observers = getattr(subprocess.Popen.__init__, "faker_kit_observers", None)
+    if observers is None:
+        original = subprocess.Popen.__init__
+        observers = weakref.WeakSet()
+
+        def spawning(self, *args, **kwargs) -> None:  # noqa: ANN001, ANN002, ANN003
+            original(self, *args, **kwargs)
+            for watcher in list(observers):
+                watcher.spawned(self.pid)
+
+        spawning.faker_kit_observers = observers  # type: ignore[attr-defined]
+        subprocess.Popen.__init__ = spawning  # type: ignore[method-assign]
+    observers.add(observer)
