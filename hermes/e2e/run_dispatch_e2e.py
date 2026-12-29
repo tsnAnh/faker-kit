@@ -146,10 +146,10 @@ def read_fails(name):
         fail("gh: Internal Server Error (HTTP 500)")
 
 
-def answer(body):
+def answer(body, link=None):
     text = json.dumps(body)
     if "--include" in args:
-        print('HTTP/2.0 200 OK\r\nContent-Type: application/json\r\nEtag: "e2e"\r\n\r\n' + text)
+        print('HTTP/2.0 200 OK\r\nContent-Type: application/json\r\nEtag: "e2e"\r\n' + (f"Link: {link}\r\n" if link else "") + "\r\n" + text)
     else:
         print(text)
 
@@ -332,7 +332,9 @@ if args[0] == "api":
         query = urllib.parse.parse_qs(split.query)
         rows = state.get("deliveries", {}).get(route.split("/")[-2], [])
         failed = [row for row in rows if not 200 <= row["status_code"] < 400] if query.get("status") == ["failure"] else rows
-        answer(failed[:int(query.get("per_page", ["30"])[0])])
+        start, size = int(query.get("after", ["v1_0"])[0].removeprefix("v1_")), int(query.get("per_page", ["30"])[0])
+        rest = urllib.parse.urlencode({**{k: v[0] for k, v in query.items()}, "after": f"v1_{start + size}"})
+        answer(failed[start:start + size], f'<https://api.github.com/{route}?{rest}>; rel="next"' if len(failed) > start + size else None)
     elif route.startswith(prefix + "/hooks/") and route.endswith("/attempts") and method == "POST":
         hook_key, delivery_id = route.split("/")[-4], int(route.split("/")[-2])
         listed = state.setdefault("deliveries", {}).setdefault(hook_key, [])
