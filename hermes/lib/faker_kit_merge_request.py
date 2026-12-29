@@ -3,9 +3,10 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import os
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from faker_kit_gh import Refused, scrub
@@ -84,8 +85,16 @@ def refuse_running(recorded: Iterable[dict], now: float) -> None:
     turn = f"a turn that is not the owner's own message ({str(hold['kind'])[:60]})"
     if state is holds.State.RUNNING:
         raise Refused(f"{turn} is running --owner-approved, and this call may be its own; the owner asks again after it ends")
-    until = datetime.fromtimestamp(hold["until"], tz=timezone.utc).strftime("%H:%M UTC on %Y-%m-%d")
+    until = datetime.fromtimestamp(hold["until"], tz=UTC).strftime("%H:%M UTC on %Y-%m-%d")
     raise Refused(f"{turn} may still be running --owner-approved: the guard cannot tell whether its command ended, so the owner asks again after {until}")
+
+
+def refuse_outsider(gateway: object, since: object) -> None:
+    if gateway is None:
+        return
+    table = holds.process_table()
+    if table is None or not isinstance(gateway, int) or not isinstance(since, float) or not holds.descends(table, os.getpid(), gateway, since):
+        raise Refused("this call does not come from the gateway that carried the owner's message, so it cannot be told from a command another turn left running; the owner asks again")
 
 
 def read_owner_message(home: Path, bot: str, now: float) -> OwnerMessage:
@@ -103,6 +112,7 @@ def read_owner_message(home: Path, bot: str, now: float) -> OwnerMessage:
         shape = f" on {str(data.get('surface') or 'no surface')[:20]}, {str(data['shape'])[:80]}" if isinstance(data.get("shape"), str) else ""
         raise Refused(f"this turn is not the owner's own message ({str(data.get('kind') or 'unknown')[:40]}{shape}): a relay from another bot, a scheduled job, "
                       "a webhook wake or a notice never creates a pending merge request")
+    refuse_outsider(data.get("gateway"), data.get("gateway_since"))
     surface, message_id, words, at = data.get("surface"), data.get("message_id"), data.get("words"), data.get("at")
     if not (isinstance(surface, str) and surface and isinstance(message_id, str) and message_id and isinstance(words, str) and isinstance(at, (int, float))):
         raise Refused("the record of the owner's message is incomplete (no chat surface or message id), so no pending merge request is kept")

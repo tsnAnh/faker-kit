@@ -18,8 +18,31 @@ if TYPE_CHECKING:
     from run_dispatch_e2e import OwnerBed, Run
 
 MERGE = "faker-kit merge --pr 1 --owner-approved"
+KIT_MERGE = [sys.executable, str(guard_scenario.HERMES / "bin" / "faker_kit.py"), "merge", "--pr", "1", "--owner-approved"]
 REFUSED_RUNNING = "is running --owner-approved"
+NOT_THE_GATEWAY = "does not come from the gateway that carried"
 REFUSED_UNKNOWN = "the guard cannot tell whether its command ended, so the owner asks again after "
+
+
+def ask(env: dict[str, str]) -> list[object]:
+    done = subprocess.run(KIT_MERGE, env=env, capture_output=True, text=True, timeout=60)
+    return [done.returncode, done.stdout, done.stderr]
+
+
+def launch(order: str) -> None:
+    subprocess.Popen([sys.executable, __file__, "--detached", order, str(os.getpid())], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def detached(order: str, parent: int) -> None:
+    wanted = json.loads(Path(order).read_text())
+    go = Path(wanted["go"])
+    for _ in range(3000):
+        if os.getppid() != parent and go.exists():
+            out = Path(wanted["out"])
+            out.with_suffix(".part").write_text(json.dumps(ask(wanted["env"])))
+            out.with_suffix(".part").replace(out)
+            return
+        time.sleep(0.02)
 
 
 def gateway(root: Path) -> None:
@@ -32,6 +55,12 @@ def gateway(root: Path) -> None:
         if order["do"] == "spawn":
             child = subprocess.Popen(["sleep", "600"], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
             children[child.pid] = child
+            reply = child.pid
+        elif order["do"] == "ask":
+            reply = ask(order["env"])
+        elif order["do"] == "detach":
+            child = subprocess.Popen([sys.executable, __file__, "--launch", order["order"]], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+            child.wait()
             reply = child.pid
         elif order["do"] == "reap":
             children[order["pid"]].kill()
@@ -122,11 +151,15 @@ def merge_holds_scenario(run: Run, owner_bed: Callable[[Run], OwnerBed], bot: st
             receipt.unlink(missing_ok=True)
             bed.gates()
 
+        def bot_env() -> dict[str, str]:
+            run.clock = time.time()
+            return {**run.env(), "HERMES_HOME": str(run.profile)}
+
         def owner_merges(box: Gateway, session: str = "") -> tuple[int, str, str]:
             ids = box.turn("merge #1", session=session)
             box.pre(ids, {"command": MERGE}, call="owner")
-            run.clock = time.time()
-            done = run.kit("merge", "--pr", "1", "--owner-approved", bot=bot, says=None)
+            code, out, err = box.order("ask", env=bot_env())
+            done = (code, out, err)
             box.post(ids, {"command": MERGE}, call="owner")
             return done
 
@@ -182,6 +215,27 @@ def merge_holds_scenario(run: Run, owner_bed: Callable[[Run], OwnerBed], bot: st
         box.reap(command)
         step("merge holds: a background command refuses the merge while it runs and not after it ends",
              [during, lands("after it ends", owner_merges(box))])
+
+        fresh_record()
+        box = start()
+        wake = box.wake()
+        background = {"command": "setsid make watch", "background": True}
+        box.pre(wake, background)
+        order, go, out = (run.root / f"detached.{name}" for name in ("order", "go", "json"))
+        order.write_text(json.dumps({"go": str(go), "out": str(out), "env": bot_env()}))
+        launched = box.order("detach", order=str(order))
+        box.post(wake, background, result=json.dumps({"pid": launched}))
+        box.end(wake)
+        ids = box.turn("merge #1")
+        go.touch()
+        for _ in range(3000):
+            if out.exists():
+                break
+            time.sleep(0.02)
+        code, stdout, err = json.loads(out.read_text())
+        escaped = refused("the process it left behind asks for the merge", (code, stdout, err), NOT_THE_GATEWAY)
+        step("merge holds: a process that a background command detached cannot make the owner's merge, and the owner's own call can",
+             [escaped, lands("the owner's own call", owner_merges(box))])
 
         fresh_record()
         box = start()
@@ -255,4 +309,9 @@ def merge_holds_scenario(run: Run, owner_bed: Callable[[Run], OwnerBed], bot: st
 
 
 if __name__ == "__main__":
-    gateway(Path(sys.argv[1]))
+    if sys.argv[1] == "--launch":
+        launch(sys.argv[2])
+    elif sys.argv[1] == "--detached":
+        detached(sys.argv[2], int(sys.argv[3]))
+    else:
+        gateway(Path(sys.argv[1]))

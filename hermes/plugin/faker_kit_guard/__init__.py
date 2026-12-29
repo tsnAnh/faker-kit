@@ -168,7 +168,7 @@ class Guard:
                 if held is None:
                     return
                 if unfinished:
-                    held.update(posted=True, background=background, until=self._now() + OWNER_HOLD_SECONDS)
+                    held.update(posted=True, until=self._now() + OWNER_HOLD_SECONDS)
                     if background:
                         pid = self._background_pid(hook.get("tool_name"), hook.get("result"))
                         if pid is None:
@@ -194,7 +194,7 @@ class Guard:
     def spawned(self, pid: int) -> None:
         try:
             with self._lock:
-                open_holds = [(profile, held) for profile, calls in self._holds.items() for held in calls.values() if not (held["over"] or held.get("background"))]
+                open_holds = [(profile, held) for profile, calls in self._holds.items() for held in calls.values() if not (held["over"] or held["posted"])]
                 for _, held in open_holds:
                     held["procs"].append([pid, time.time()])
             for profile, home in {(profile, held["home"]) for profile, held in open_holds}:
@@ -252,7 +252,7 @@ class Guard:
                 for call, hold in self._holds.get(profile, {}).items():
                     until = hold["until"]
                     if until is None or until > now:
-                        kept = {key: value for key, value in hold.items() if key not in ("home", "session", "turn", "background")}
+                        kept = {key: value for key, value in hold.items() if key not in ("home", "session", "turn")}
                         held[call] = {**kept, "procs": list(kept["procs"]), "until": now + OWNER_HOLD_SECONDS if until is None else until}
             body = {k: v for k, v in base.items() if k not in ("sig", "held")}
             if held:
@@ -336,7 +336,7 @@ class Guard:
             else:
                 kind = "owner"
             note = {"owner": kind == "owner", "kind": kind, "surface": platform, "message_id": turn, "at": self._now(),
-                    "words": " ".join(text.split())[:OWNER_WORDS_CHARS] if kind == "owner" else ""}
+                    "words": " ".join(text.split())[:OWNER_WORDS_CHARS] if kind == "owner" else "", "gateway": os.getpid(), "gateway_since": time.time()}
             if kind == "bot author":
                 note["shape"] = author_shape(hook.get("turn_author"))
             if turn:
