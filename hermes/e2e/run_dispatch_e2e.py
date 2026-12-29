@@ -48,6 +48,7 @@ import kanban_scenario
 import kanban_text_scenario
 import kanban_visibility_scenario
 import launch_claims_scenario
+import live_card_scenario
 import merge_flexible_scenario
 import merge_holds_scenario
 import merge_verdict_scenario
@@ -5411,6 +5412,7 @@ SCENARIOS: dict[str, Callable[[Ctx], None]] = {
     "pending-merge": lambda c: pending_merge_scenario.pending_merge_scenario(c.run(), open_gates, OwnerBed),
     "card-merge": lambda c: card_merge_scenario.card_merge_scenario(c.run(), OwnerBed),
     "merge-holds": lambda c: merge_holds_scenario.merge_holds_scenario(c.run(), OwnerBed, BOT),
+    "live-card": lambda c: live_card_scenario.live_card_scenario(c.run(), OwnerBed, BOT),
     "moved-turns": lambda c: moved_turns_scenario.moved_turns_scenario(c.run(), OwnerBed, BOT),
     "merge-gate": lambda c: merge_verdict_scenario.merge_verdict_scenario(c.run(), open_gates, OwnerBed, add_review_noise),
     "merged-gates": lambda c: merged_gates_scenario.merged_gates_scenario(c.run(), open_gates),
