@@ -9,8 +9,6 @@ SCHEDULED_TURN = "scheduled, webhook or delegated turn"
 OWNER_MESSAGE_DIR = "owner-messages"
 QUESTION_KEYS = ("question", "text", "prompt")
 BATCH_KEYS = ("questions", "items")
-RESULT_BATCH_KEYS = ("questions", "answers", "responses")
-PICK_KEYS = ("user_response", "answer", "response")
 MAX_QUESTIONS = 20
 REFERENCE = re.compile(
     r"#\d+|\b(?:pr|pull request|part|phần|unit)\b\W{0,3}\d+|/pull/\d+|\bunit\b\W{0,3}[a-z0-9][a-z0-9-]{2,}"
@@ -36,27 +34,32 @@ def questions(args: dict) -> list[str]:
     return found
 
 
-def _only(batch: object) -> dict | None:
-    return batch[0] if isinstance(batch, list) and len(batch) == 1 and isinstance(batch[0], dict) else None
+def _bare(choice: str) -> str:
+    return re.sub(r"\s*\(recommended\)\Z", "", choice.strip(), flags=re.I)
 
 
-def live_answer(args: dict, result: object) -> tuple[dict | None, str] | None:
+# Pal's clarify result. Any other outcome is a timeout, a queued card or a saved decision, none of them a live pick.
+def live_answer(result: object) -> tuple[dict | None, str] | None:
     try:
         data = json.loads(result) if isinstance(result, str) else result
     except ValueError:
         return None
-    if not isinstance(data, dict) or data.get("status") != "answered" or data.get("outcome") != "submitted":
+    if not isinstance(data, dict) or data.get("outcome") != "submitted":
         return None
-    asked = _only(args.get("questions")) if "questions" in args else args
-    if asked is None:
+    responses = data.get("responses")
+    if isinstance(responses, list) and len(responses) > 1:
         return None, "the card asked more than one question"
-    question, choices = next((asked[key] for key in QUESTION_KEYS if isinstance(asked.get(key), str)), None), asked.get("choices")
-    record = next((only for key in RESULT_BATCH_KEYS if (only := _only(data.get(key))) is not None), data)
-    picks = [record[key] for key in PICK_KEYS if key in record]
-    picked = [] if len(picks) != 1 else picks[0] if isinstance(picks[0], list) else [picks[0]]
-    if not (question and isinstance(choices, list)) or not picked or not all(isinstance(pick, str) for pick in picked):
-        return None, f"the guard could not read the pick (result keys: {', '.join(sorted(map(str, record)))[:120]})"
-    if not all(pick in choices for pick in picked):
+    response = responses[0] if isinstance(responses, list) and responses else None
+    if not isinstance(response, dict):
+        return None, f"the guard could not read the pick (result keys: {', '.join(sorted(map(str, data)))[:120]})"
+    if response.get("status") != "answered":
+        return None, "the owner did not answer the card's question"
+    question, choices, pick = response.get("question"), response.get("choices_offered"), response.get("user_response")
+    given = pick if isinstance(pick, list) else [pick]
+    picked = [text for text in given if isinstance(text, str)]
+    if not (isinstance(question, str) and isinstance(choices, list) and picked == given and picked and all(isinstance(text, str) for text in choices)):
+        return None, f"the guard could not read the pick (response keys: {', '.join(sorted(map(str, response)))[:120]})"
+    if not {_bare(text) for text in picked} <= {_bare(text) for text in choices}:
         return None, "the owner's answer is none of the card's choices"
     return {"question": question, "choices": picked}, ""
 
