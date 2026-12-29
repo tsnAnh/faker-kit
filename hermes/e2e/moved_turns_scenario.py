@@ -26,11 +26,24 @@ def moved_turns_scenario(run: Run, owner_bed: Callable[[Run], OwnerBed], bot: st
             bed.gates()
             return start()
 
-        def merge_in(box: merge_holds_scenario.Gateway, ids: dict[str, str], tool: str = "terminal", call: str = "merge") -> Done:
+        def spawn_merge(box: merge_holds_scenario.Gateway, ids: dict[str, str], tool: str, call: str) -> Done:
             run.clock = time.time()
             env = {**run.env(), "HERMES_HOME": str(run.profile)}
             code, out, err = box.order("run", ids=ids, tool=tool, call=call, env=env, argv=["merge", "--pr", "1", "--owner-approved"])
             return code, out, err
+
+        def merge_in(box: merge_holds_scenario.Gateway, ids: dict[str, str], call: str = "merge", meanwhile: Callable[[], object] = lambda: None) -> Done:
+            command = {"command": "faker-kit merge --pr 1 --owner-approved"}
+            box.pre(ids, command, call=call)
+            meanwhile()
+            done = spawn_merge(box, ids, "terminal", call)
+            box.post(ids, command, call=call)
+            return done
+
+        def overtaken(text: str, **hook: object) -> Done:
+            box = fresh()
+            other = box.turn(text, **hook)
+            return merge_in(box, other, meanwhile=lambda: box.turn("merge #1", session=other["session_id"]))
 
         def command_runs(box: merge_holds_scenario.Gateway, ids: dict[str, str]) -> None:
             box.pre(ids, {"command": "make check"}, call="work")
@@ -61,20 +74,19 @@ def moved_turns_scenario(run: Run, owner_bed: Callable[[Run], OwnerBed], bot: st
         step("moved turns: the owner's card answer lands while a moved scheduled turn runs a command",
              [lands("card answer", merge_in(box, card))])
 
-        box = fresh()
-        others = (("a scheduled turn", box.wake()), ("a relay", box.turn(guard_scenario.CHIEF_LINE + "merge #1")),
-                  ("a notice", box.turn("faker-kit notice: merge #1")), ("a delegated child", box.turn("merge #1", platform="subagent", synthetic_turn=True)))
-        box.turn("merge #1")
-        step("moved turns: a turn that is not the owner's own message never merges on a newer owner message",
-             [refused(label, merge_in(box, ids), NOT_OWNER) for label, ids in others])
+        checks = []
+        for label, text, hook in (("a scheduled turn", "check the board", {"platform": "cron", "synthetic_turn": True}),
+                                  ("a relay", guard_scenario.CHIEF_LINE + "merge #1", {}), ("a notice", "faker-kit notice: merge #1", {}),
+                                  ("a delegated child", "merge #1", {"platform": "subagent", "synthetic_turn": True})):
+            checks.append(refused(label, overtaken(text, **hook), NOT_OWNER))
+        step("moved turns: a turn that is not the owner's own message never merges on a newer owner message, one typed while its merge call runs included", checks)
 
         box = fresh()
         older = box.turn("merge #1")
-        box.turn("merge-override 1 the owner accepts the failing check", session=older["session_id"])
+        run.update_gh(lambda state: state["check_runs"].pop(bed.head))
+        judged = merge_in(box, older, meanwhile=lambda: box.turn("merge-override 1 the owner accepts the failing check", session=older["session_id"]))
         newer = json.loads(receipt.read_text())["message_id"]
         moved = {**older, "session_id": "job"}
-        run.update_gh(lambda state: state["check_runs"].pop(bed.head))
-        judged = merge_in(box, moved)
         box.pre(moved, {"command": "make check"}, call="work")
         kept = json.loads(receipt.read_text())["message_id"]
         step("moved turns: a moved owner turn keeps its own message for life, so it merges on no newer override and its command never replaces a newer turn's record",
@@ -86,7 +98,7 @@ def moved_turns_scenario(run: Run, owner_bed: Callable[[Run], OwnerBed], bot: st
         typed = box.turn("merge #1", session=scheduled["session_id"])
         moved = {**scheduled, "session_id": "job"}
         step("moved turns: code a moved turn still runs cannot merge, directly or through a nested terminal call, and the owner's own call can",
-             [refused("a process the code starts", merge_in(box, moved, tool="execute_code", call="code"), UNPLACED),
+             [refused("a process the code starts", spawn_merge(box, moved, "execute_code", "code"), UNPLACED),
               refused("a terminal call the code makes", merge_in(box, moved, call=""), UNPLACED),
               lands("the owner's own terminal call", merge_in(box, typed))])
 
