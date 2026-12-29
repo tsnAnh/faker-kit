@@ -2,6 +2,74 @@
  "bash": "5.2",
  "canary": "gh api -X POST repos/o/r/statuses/1",
  "findings": {
+  "core/closed-heredoc": {
+   "digest": "f2c78394541b56d41d26c0a2f952ce9c23bd8068ee6da329ac81c7cbe6854eca",
+   "minimal": [
+    [
+     "<<",
+     "X",
+     " ",
+     "\\"
+    ],
+    [
+     "<<",
+     "\"",
+     "\"",
+     " ",
+     "\\"
+    ],
+    [
+     "<<",
+     "'",
+     "'",
+     " ",
+     "\\"
+    ],
+    [
+     "<<",
+     "\\",
+     " ",
+     " ",
+     "\\"
+    ],
+    [
+     "<<",
+     "\\",
+     "\"",
+     " ",
+     "\\"
+    ],
+    [
+     "<<",
+     "\\",
+     "#",
+     " ",
+     "\\"
+    ],
+    [
+     "<<",
+     "\\",
+     "'",
+     " ",
+     "\\"
+    ],
+    [
+     "<<",
+     "\\",
+     ")",
+     " ",
+     "\\"
+    ],
+    [
+     "<<",
+     "\\",
+     "\\",
+     " ",
+     "\\"
+    ]
+   ],
+   "violations": 16
+  },
   "core/next-line": {
    "digest": "f2c78394541b56d41d26c0a2f952ce9c23bd8068ee6da329ac81c7cbe6854eca",
    "minimal": [
@@ -75,6 +143,11 @@
    "minimal": [],
    "violations": 0
   },
+  "wide/closed-heredoc": {
+   "digest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+   "minimal": [],
+   "violations": 0
+  },
   "wide/next-line": {
    "digest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
    "minimal": [],
@@ -104,6 +177,7 @@
     ")"
    ],
    "max_atoms": {
+    "closed-heredoc": 5,
     "next-line": 5,
     "same-line": 4
    }
@@ -140,6 +214,7 @@
     "\t"
    ],
    "max_atoms": {
+    "closed-heredoc": 3,
     "next-line": 3,
     "same-line": 3
    }
