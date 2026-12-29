@@ -18,6 +18,7 @@ import types
 import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from itertools import pairwise
 from pathlib import Path
 
 from . import cards, recipients, t3code
@@ -1140,6 +1141,71 @@ def command_problem(words: list[str]) -> str | None:
     return None
 
 
+QUEUE_DIR = "clarify_queue"
+QUEUE_MENTION = re.compile(
+    r"(?:/|\bruntime\W+)clarify_queue(?![\w-]|\.py\b)|(?<![\w.-])clarify_queue/|\bclarify_queue\._|\bimport\b[^\n;]*\bclarify_queue\b", re.I)
+QUEUE_WORDS = tuple(re.compile(rf"(?<![\w-]){word}(?![\w-]|\.py\b)", re.I) for word in (QUEUE_DIR, "runtime"))
+QUEUE_HARMLESS_REDIRECT = re.compile(r"(?:&|\d)?>{1,2}\|?\s*(?:&\d|/dev/null(?![\w./-])|[\"']?(?:~|/)[\w./-]*[\"']?)")
+QUEUE_READERS = frozenset((
+    "cat", "ls", "head", "tail", "grep", "egrep", "fgrep", "rg", "jq", "stat", "wc", "du", "file", "diff", "cmp", "md5sum", "sha256sum", "shasum",
+    "readlink", "realpath", "test", "[", "pwd", "echo", "printf", "true", "sort", "uniq", "find", "sed", "}",
+))
+QUEUE_WRITE_FLAGS = {"sort": re.compile(r"\A(?:-[a-zA-Z]*o|--output)"), "find": re.compile(r"\A-(?:delete|exec|ok|fprint|fls)"),
+                     "rg": re.compile(r"\A--pre"), "diff": re.compile(r"\A--output"), "file": re.compile(r"\A(?:-C|--compile)")}
+SED_PRINT = re.compile(r"\A[0-9$]+(?:,[0-9$]+)?p\Z")
+
+
+def mentions_queue(text: str) -> bool:
+    plain = re.sub(r"[\"'\\]", "", text)
+    return any(QUEUE_MENTION.search(seen) or all(word.search(seen) for word in QUEUE_WORDS) for seen in (text, plain))
+
+
+def queue_reader(words: list[str]) -> bool:
+    program, rest = Path(words[0]).name, words[1:]
+    if program not in QUEUE_READERS or words[0] not in (program, f"/bin/{program}", f"/usr/bin/{program}"):
+        return False
+    if program == "sed":
+        return len(rest) >= 2 and rest[0] == "-n" and bool(SED_PRINT.match(rest[1])) and not any(w.startswith("-") for w in rest[2:])
+    if program == "uniq":
+        return all(w.startswith("-") for w in rest)
+    flags = QUEUE_WRITE_FLAGS.get(program)
+    return flags is None or not any(flags.match(w) for w in rest)
+
+
+def queue_command_writes(command: str, workdir: str) -> bool:
+    if not mentions_queue(f"{workdir}\n{command}"):
+        return False
+    if len(command) > MAX_COMMAND_CHARS:
+        return True
+    rest = QUEUE_HARMLESS_REDIRECT.sub(lambda found: found.group() if QUEUE_DIR in found.group().casefold() else " ", command)
+    try:
+        return ">" in rest or not all(queue_reader(words) for words in shell_commands(rest, keep_path=True))
+    except ScanLimit:
+        return True
+
+
+def in_queue(path: str) -> bool:
+    given = Path(os.path.expandvars(path)).expanduser()
+    for seen in (os.path.normpath(given), os.path.realpath(given)):
+        parts = [part.casefold() for part in Path(seen).parts]
+        if ("runtime", QUEUE_DIR) in pairwise(parts) or (not given.is_absolute() and parts[:1] == [QUEUE_DIR]):
+            return True
+    return False
+
+
+def queue_write(tool_name: str, args: dict) -> bool:
+    if tool_name in ("write_file", "patch"):
+        return any(in_queue(path) for path in scanned_text(tool_name, args) if path)
+    if tool_name in ("terminal", "process_manage"):
+        return queue_command_writes(str(args.get("command", "")), str(args.get("workdir") or ""))
+    if DEVICE_TOOL.search(tool_name):
+        action = args.get("action")
+        return isinstance(action, str) and bool(DEVICE_SHELL_ACTION.match(action)) and any(queue_command_writes(text, "") for text in strings(args.get("args")))
+    if tool_name == "execute_code" or fnmatch.fnmatchcase(tool_name, "cronjob*"):
+        return any(mentions_queue(text) for text in scanned_text(tool_name, args))
+    return False
+
+
 def hard_block(tool_name: str, args: dict) -> str | None:
     if any(fnmatch.fnmatchcase(tool_name, pattern) for pattern in CHAT_TOOLS) or tool_name in PATH_ARGS:
         return None
@@ -1424,6 +1490,9 @@ def decide(policy: Policy, profile: str, tool_name: str, args: dict, now: Callab
         return block(f"{tool_name} is blocked for every bot: {limit.reason}")
     if secret:
         return block(f"{tool_name} touches {secret}, a secret store; bots never read secrets")
+    if queue_write(tool_name, args):
+        return block(f"{tool_name} could write a queued-question record under runtime/{QUEUE_DIR}, which only Pal writes; "
+                     "read it with read_file, search_files, cat, ls, grep or jq")
     bot = policy.bots.get(profile)
     if bot is None:
         return block(f"profile {profile} is not a faker-kit bot in bots.yaml; every tool call is blocked")

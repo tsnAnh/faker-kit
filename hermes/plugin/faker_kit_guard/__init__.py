@@ -15,7 +15,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from . import cards, holds, t3code
+from . import cards, holds, t3code, witness
 from .policy import (
     RELAY_STAMP,
     Policy,
@@ -119,6 +119,15 @@ def human_author(author: object, platform: str = "") -> bool:
     if author.get("is_bot") is False or identity == f"uid:{os.getuid()}":
         return True
     return platform in OWNER_SURFACES and not identity.startswith("uid:")
+
+
+def card_answer_of(value: object) -> dict | None:
+    if not isinstance(value, dict):
+        return None
+    ident, question, choices = value.get("question_id"), value.get("question"), value.get("choices")
+    if not (isinstance(ident, str) and ident and isinstance(question, str) and isinstance(choices, list) and choices and all(isinstance(c, str) for c in choices)):
+        return None
+    return {"question_id": ident, "question": question, "choices": list(choices)}
 
 
 def author_shape(author: object) -> str:
@@ -231,7 +240,8 @@ class Guard:
                     local = tool_name in holds.LOCAL_COMMAND_TOOLS
                     self._holds.setdefault(profile, {})[self._call_id(turn_id, tool_call_id, args)] = {
                         "kind": kind or UNRECORDED_TURN, "until": None, "gateway": os.getpid(), "since": time.time(), "procs": [], "local": local,
-                        "unknown": local and not holds.local_backend(), "posted": False, "over": False, "home": policy.home, "session": session, "turn": turn_id}
+                        "unknown": local and not holds.local_backend(), "posted": False, "over": False, "home": policy.home, "session": session, "turn": turn_id,
+                        **({"card": turn_id} if note and "card" in note else {})}
                 note = None
             self._write_note(policy.home, profile, note)
         return verdict
@@ -335,8 +345,22 @@ class Guard:
                 kind = "turn without a chat surface or id"
             else:
                 kind = "owner"
+            card = card_answer_of(hook.get("card_answer"))
+            if kind not in ("owner", cards.SCHEDULED_TURN) or not platform or not turn or platform in WAKE_PLATFORMS:
+                card = None
+            elif card is not None:
+                kind = cards.SCHEDULED_TURN
+                if hook.get("synthetic_turn") is not True:
+                    card = None
+            unwitnessed = card is not None and not witness.take(policy.home, self._message_key(policy.home), card)
+            if unwitnessed:
+                card = None
             note = {"owner": kind == "owner", "kind": kind, "surface": platform, "message_id": turn, "at": self._now(),
                     "words": " ".join(text.split())[:OWNER_WORDS_CHARS] if kind == "owner" else "", "gateway": os.getpid(), "gateway_since": time.time()}
+            if card is not None:
+                note["card"] = card
+            if unwitnessed:
+                note["unwitnessed"] = True
             if kind == "bot author":
                 note["shape"] = author_shape(hook.get("turn_author"))
             if turn:
@@ -407,6 +431,7 @@ class Guard:
 
 def register(ctx) -> None:  # noqa: ANN001
     guard = Guard(load=load_policy, profile=current_profile, skill_digest=kit_skill_digest)
+    witness.watch(lambda: load_policy().home, Guard._message_key)
     ctx.register_hook("pre_tool_call", guard.pre_tool_call)
     ctx.register_hook("post_tool_call", guard.post_tool_call)
     ctx.register_hook("transform_tool_result", guard.transform_tool_result)

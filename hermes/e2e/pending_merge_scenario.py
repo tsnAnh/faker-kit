@@ -6,6 +6,7 @@ import json
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
+import card_merge_scenario
 from kanban_scenario import Board, json_of
 
 if TYPE_CHECKING:
@@ -294,3 +295,16 @@ def pending_merge_scenario(run: Run, open_gates: Callable[[Run, int, str], None]
         direct = ask(74)
         run.step("a direct --owner-approved merge that lands at once keeps no request and reads no card",
                  direct[0] == 0 and merged_prs()[-1] == 74 and field("no-request", "Merge-request") is None and field("no-request", "Merged-by") is None, direct[2].strip()[:200])
+
+        open_pr(81, "card-kept")
+        answer, card = card_merge_scenario.card_turn(bed, "Merge #81", question="Merge #81?")
+        says(answer, **card)
+        kept = ask(81)
+        twice = ask(81)
+        run.step("a queued card's answer over a conflict keeps one pending request with no typed words, and the same card cannot renew it",
+                 kept[0] == 1 and "stays pending" in kept[2] and field("card-kept", "Merge-request") == "pending" and field("card-kept", "Merge-words") is None
+                 and twice[0] == 1 and "already covered" in twice[2], (kept[2] + twice[2]).strip()[-300:])
+        set_pull(81, mergeable=True)
+        open_gates(run, 81, sha(81))
+        landed = tick()
+        run.step("the gate tick lands the request a queued card's answer kept", rows(landed)[81]["status"] == "merged" and merged_prs()[-1] == 81, json.dumps(landed)[:300])

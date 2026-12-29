@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import card_merge_scenario
 from ci_classification_scenario import PAYMENTS
 
 if TYPE_CHECKING:
@@ -132,6 +133,14 @@ def merge_flexible_scenario(run: Run, bed_type: Callable[[Run], OwnerBed], check
                      any(row.get("pr") == 1 and row.get("status") == "merged" for row in outcome.get("results", [])) and bed.landed == len(run.merged()) - 1,
                      result[1].strip()[-300:] or result[2].strip())
             bed.landed = len(run.merged())
+        delivered, card = card_merge_scenario.card_turn(bed, "Merge #1", question="Merge #1 of shop?", profile=CHIEF)
+        bed.gates()
+        bed.turn(delivered, profile=CHIEF, **card)
+        run.clock = time.time()
+        result = run.kit("merge", "--all-projects", "--open", "--owner-approved", bot=CHIEF, says=None)
+        run.step("merge flexible 8h: a queued card's answer in the shape Pal delivers it (synthetic turn with card_answer) never makes the chief's merge --all-projects --open",
+                 bed.refused(result, "owner's own"), result[2].strip() or result[1].strip())
+
         wrong = []
         stranger = {"platform": "desktop", "synthetic_turn": False}
         for name, text, hook in (("the same answer from an author with no bot flag and another uid", answer, {**stranger, "turn_author": {"id": f"uid:{os.getuid() + 1}"}}),
@@ -362,6 +371,11 @@ def install_owner_scenario(run: Run, bed_type: Callable[[Run], OwnerBed], machin
         run.step("install --config --owner-approved from the owner's clarify answer to the chief writes guard.yaml too",
                  result[0] == 0 and "max_in_flight_total: 77" in guard.read_text(), (result[2] or result[1]).strip()[:200])
         guard.write_bytes(before)
+
+        delivered, card = card_merge_scenario.card_turn(bed, "Merge #1", question="Merge #1 of shop?", profile=CHIEF)
+        result = install(CHIEF, delivered, "--owner-approved", **card)
+        run.step("install --config --owner-approved is refused in the turn that delivers a queued card's answer (synthetic turn with card_answer), and writes nothing",
+                 result[0] == 1 and "owner's own" in result[2] and guard.read_bytes() == before, (result[2] or result[1]).strip()[:200])
         shutil.rmtree(run.team / "kit", ignore_errors=True)
         other.unlink(missing_ok=True)
         if kept_before is None:
