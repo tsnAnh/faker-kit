@@ -4,6 +4,7 @@ import contextlib
 import itertools
 import json
 import os
+import shlex
 import signal
 import subprocess
 import sys
@@ -24,8 +25,8 @@ NOT_THE_GATEWAY = "does not come from the gateway that carried"
 REFUSED_UNKNOWN = "the guard cannot tell whether its command ended, so the owner asks again after "
 
 
-def ask(env: dict[str, str]) -> list[object]:
-    done = subprocess.run(KIT_MERGE, env=env, capture_output=True, text=True, timeout=60)
+def ask(env: dict[str, str], command: list[str] = KIT_MERGE) -> list[object]:
+    done = subprocess.run(command, env=env, capture_output=True, text=True, timeout=60)
     return [done.returncode, done.stdout, done.stderr]
 
 
@@ -45,9 +46,14 @@ def detached(order: str, parent: int) -> None:
         time.sleep(0.02)
 
 
-def gateway(root: Path) -> None:
+def run_as_tool(host: guard_scenario.Host, order: dict) -> object:
+    command = ["bash", "-c", shlex.join([*KIT_MERGE[:-4], *order["argv"]])]
+    return host.within(order["bot"], lambda: host.dispatch(order["tool"], order["ids"], order["call"], lambda: ask(order["env"], command)))
+
+
+def gateway(root: Path, middleware: bool) -> None:
     host = guard_scenario.Host(root, lambda *_: None, lambda _: None)
-    host.load()
+    host.load(middleware)
     children: dict[int, subprocess.Popen[bytes]] = {}
     for line in sys.stdin:
         order = json.loads(line)
@@ -58,6 +64,8 @@ def gateway(root: Path) -> None:
             reply = child.pid
         elif order["do"] == "ask":
             reply = ask(order["env"])
+        elif order["do"] == "run":
+            reply = run_as_tool(host, order)
         elif order["do"] == "detach":
             child = subprocess.Popen([sys.executable, __file__, "--launch", order["order"]], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
             child.wait()
@@ -73,9 +81,9 @@ def gateway(root: Path) -> None:
 class Gateway:
     sessions = itertools.count(1)
 
-    def __init__(self, root: Path, bot: str, started: list[int]) -> None:
+    def __init__(self, root: Path, bot: str, started: list[int], middleware: bool = False) -> None:
         self.bot, self.started = bot, started
-        self.proc = subprocess.Popen([sys.executable, __file__, str(root)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.proc = subprocess.Popen([sys.executable, __file__, str(root), *(["--middleware"] if middleware else [])], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 
     def order(self, do: str, **fields: object) -> object:
         assert self.proc.stdin is not None and self.proc.stdout is not None
@@ -126,12 +134,12 @@ def kill_group(pid: int) -> None:
 
 
 @contextlib.contextmanager
-def gateways(root: Path, bot: str) -> Iterator[Callable[[], Gateway]]:
+def gateways(root: Path, bot: str, middleware: bool = False) -> Iterator[Callable[[], Gateway]]:
     opened: list[Gateway] = []
     started: list[int] = []
 
     def start() -> Gateway:
-        opened.append(Gateway(root, bot, started))
+        opened.append(Gateway(root, bot, started, middleware))
         return opened[-1]
 
     try:
@@ -258,8 +266,9 @@ def merge_holds_scenario(run: Run, owner_bed: Callable[[Run], OwnerBed], bot: st
         fresh_record()
         lost = box.wake()
         box.pre(lost, {"command": "true"})
-        step("merge holds: a call that never gets its post hook stops holding when its turn ends or its session starts another turn",
-             [during, after, lands("after the next turn of its session", owner_merges(box, session=lost["session_id"]))])
+        step("merge holds: a call that never gets its post hook stops holding when its turn ends, and not when the chat's next turn starts",
+             [during, after, refused("after the next turn of its session", owner_merges(box, session=lost["session_id"]), REFUSED_RUNNING),
+              lands("after its turn ended on the job's session", (box.end({**lost, "session_id": "job"}), owner_merges(box))[1])])
 
         unknown = []
         for label, tool, args, status, result in (("a background call with no process id", "terminal", {"command": "make serve", "background": True}, "ok", "{}"),
@@ -314,4 +323,4 @@ if __name__ == "__main__":
     elif sys.argv[1] == "--detached":
         detached(sys.argv[2], int(sys.argv[3]))
     else:
-        gateway(Path(sys.argv[1]))
+        gateway(Path(sys.argv[1]), sys.argv[2:] == ["--middleware"])
