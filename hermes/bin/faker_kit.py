@@ -245,8 +245,10 @@ from faker_kit_merge_request import (
     PENDING,
     REQUEST_EXPIRY_SECONDS,
     STUCK_NOTICE_SECONDS,
+    CardTarget,
     OwnerMessage,
     Request,
+    card_claim,
     merger_text,
     message_key,
     patch_digest,
@@ -525,7 +527,7 @@ class CheckoutFailed(Refused):
 
 
 class Hold(Refused):
-    pass
+    kept = False
 
 
 class WaitExpired(Hold):
@@ -1399,7 +1401,6 @@ class Kit:
             raise Refused(f"{chosen[0]} merges only when the owner asked for it in their own message: add --owner-approved; a bot never picks its own merge targets")
         if all_projects and caller.role != "chief":
             raise Refused("--all-projects is for the chief of staff; a project bot merges its own project with --open")
-        message = self.owner_message(caller) if owner_approved else None
         if caller.role == "chief":
             if not all_projects and (not project or not owner_approved):
                 raise Refused("the chief of staff merges only when the owner asks: faker-kit merge --project <project> --pr <number> --owner-approved")
@@ -1412,15 +1413,27 @@ class Kit:
             if project and project != caller.project:
                 raise Refused(f"{caller.name} merges only its own project's pull requests; the chief of staff merges for another project")
             bots, approved = [caller], owner_approved
+        message = self.owner_message(caller, None if pr is None else self.card_target(caller, bots[0], pr)) if owner_approved else None
         if pr is not None:
-            return self.merge_named(bots[0], pr, approved, seconds, caller if owner_approved else None, override_in(message.words, pr, message.source) if message else None)
+            claim = card_claim(self.home, message.card) if message and message.card else None
+            try:
+                return self.merge_named(bots[0], pr, approved, seconds, caller if owner_approved else None, override_in(message.words, pr, message.source) if message else None)
+            except Refused as err:
+                if claim is not None and not (isinstance(err, Hold) and err.kept):
+                    claim.unlink(missing_ok=True)
+                raise
         if match is not None:
             return self.merge_matching(bots[0], match, seconds, caller)
         return self.merge_open(bots, seconds, all_projects, caller)
 
-    def owner_message(self, caller: Bot) -> OwnerMessage:
+    def card_target(self, asker: Bot, bot: Bot, pr: int) -> CardTarget:
+        others = [other for name, other in self.policy().projects().items() if name != bot.project]
+        return CardTarget(pr, str(bot.project), tuple(bot.repos), tuple(str(other.project) for other in others), tuple(repo for other in others for repo in other.repos),
+                          asker.role == "chief")
+
+    def owner_message(self, caller: Bot, target: CardTarget | None = None) -> OwnerMessage:
         try:
-            return read_owner_message(self.home, caller.name, self.now())
+            return read_owner_message(self.home, caller.name, self.now(), target)
         except Refused as err:
             raise Refused(f"--owner-approved is the owner's own request, and only a turn that carries the owner's own message may make it: {err}") from err
 
@@ -1544,7 +1557,8 @@ class Kit:
             head, bypassed, marked = self.land(bot, pr, owner_approved, wait, waited, ready, override, expect, dry_run)
         except Hold as hold:
             if owner_approved and asker is not None:
-                hold.args = (f"{hold}; {self.keep_request(bot, pr, asker)}",)
+                hold.kept, outcome = self.keep_request(bot, pr, asker)
+                hold.args = (f"{hold}; {outcome}",)
             raise
         if not owner_approved:
             self.record_merger(bot, pr)
@@ -1718,20 +1732,20 @@ class Kit:
         fields = card.header.fields if card is not None and card.header is not None else {}
         return card if card is not None and card.header is not None and fields.get("Kind") == "unit" and card.assignee == bot.name else None
 
-    def keep_request(self, bot: Bot, pr: int, asker: Bot) -> str:
+    def keep_request(self, bot: Bot, pr: int, asker: Bot) -> tuple[bool, str]:
         again = "; the owner asks for the merge again after the owning session pushes a new head"
         if asker.role != "project":
-            return f"no pending request was kept: the chief of staff cannot keep one on its own; the owner says it in {bot.name}'s own chat{again}"
+            return False, f"no pending request was kept: the chief of staff cannot keep one on its own; the owner says it in {bot.name}'s own chat{again}"
         try:
             card, head, message = self.store_request(bot, pr, asker)
         except (Refused, KanbanError, ValueError) as err:
-            return f"no pending request was kept ({scrub(str(err))[:200]}){again}"
-        return (f"the request stays pending on card {card.id} (head {head[:12]}, from {message.source}): the gate tick merges it when it can land, with the gates and bypass of --owner-approved; "
-                f"a new head only when its patch is the same change (a rebase or conflict resolution), any other diff goes back to the owner; it expires after {REQUEST_EXPIRY_SECONDS // 86400} days "
-                f"and the owner renews it by asking again; `faker-kit merge --cancel {pr}` cancels it")
+            return False, f"no pending request was kept ({scrub(str(err))[:200]}){again}"
+        return True, (f"the request stays pending on card {card.id} (head {head[:12]}, from {message.source}): the gate tick merges it when it can land, "
+                f"with the gates and bypass of --owner-approved; a new head only when its patch is the same change (a rebase or conflict resolution), any other diff goes back to the owner; "
+                f"it expires after {REQUEST_EXPIRY_SECONDS // 86400} days and the owner renews it by asking again; `faker-kit merge --cancel {pr}` cancels it")
 
     def store_request(self, bot: Bot, pr: int, asker: Bot) -> tuple[Card, str, OwnerMessage]:
-        message = read_owner_message(self.home, asker.name, self.now())
+        message = read_owner_message(self.home, asker.name, self.now(), self.card_target(asker, bot, pr))
         if not cutover(self.home):
             raise Refused("the Kanban cutover is not done, so no unit card can hold a request; the chief of staff runs faker-kit loop migrate --dry-run, then --apply")
         gh = Gh(self.home, bot.name, str(bot.repo), self.run)

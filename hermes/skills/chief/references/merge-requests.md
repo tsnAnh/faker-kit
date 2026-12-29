@@ -2,6 +2,7 @@
 
 Read this after you ran the merge command the core names, when its output is `ambiguous`, a refusal, or lists skipped pull requests, or when the owner cancels a request.
 
+- A queued card's answer merges one pull request once, with `--project <project> --pr <n> --owner-approved`, when the owner picked a `Merge #<n>` choice and the card names that number and project; never `--open`, `--match` or `--all-projects` from a card.
 - If the output is `{"status": "ambiguous", ...}` (exit code 3, nothing merged), ask the owner which candidate with `clarify`, then run `--pr <n> --owner-approved` with the number they pick. If the owner gave no project and did not say all, ask which project with `clarify`.
 - The command prints what it resolved and the drafts it skipped, then merges one at a time in ascending number order. It waits for pending checks inside the call, 600 seconds shared by all of them unless `--wait` says otherwise. A pull request it could not reach in time is `not attempted: wait budget used`; the owner asks again.
 - Report one line per pull request: merged, or the reason it refused.

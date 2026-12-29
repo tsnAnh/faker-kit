@@ -121,6 +121,15 @@ def human_author(author: object, platform: str = "") -> bool:
     return platform in OWNER_SURFACES and not identity.startswith("uid:")
 
 
+def card_answer_of(value: object) -> dict | None:
+    if not isinstance(value, dict):
+        return None
+    ident, question, choices = value.get("question_id"), value.get("question"), value.get("choices")
+    if not (isinstance(ident, str) and ident and isinstance(question, str) and isinstance(choices, list) and choices and all(isinstance(c, str) for c in choices)):
+        return None
+    return {"question_id": ident, "question": question, "choices": list(choices)}
+
+
 def author_shape(author: object) -> str:
     if not isinstance(author, dict):
         return type(author).__name__
@@ -231,7 +240,8 @@ class Guard:
                     local = tool_name in holds.LOCAL_COMMAND_TOOLS
                     self._holds.setdefault(profile, {})[self._call_id(turn_id, tool_call_id, args)] = {
                         "kind": kind or UNRECORDED_TURN, "until": None, "gateway": os.getpid(), "since": time.time(), "procs": [], "local": local,
-                        "unknown": local and not holds.local_backend(), "posted": False, "over": False, "home": policy.home, "session": session, "turn": turn_id}
+                        "unknown": local and not holds.local_backend(), "posted": False, "over": False, "home": policy.home, "session": session, "turn": turn_id,
+                        **({"card": turn_id} if note and "card" in note else {})}
                 note = None
             self._write_note(policy.home, profile, note)
         return verdict
@@ -335,8 +345,15 @@ class Guard:
                 kind = "turn without a chat surface or id"
             else:
                 kind = "owner"
+            card = card_answer_of(hook.get("card_answer"))
+            if kind not in ("owner", cards.SCHEDULED_TURN) or not platform or not turn or platform in WAKE_PLATFORMS:
+                card = None
+            elif card is not None:
+                kind = cards.SCHEDULED_TURN
             note = {"owner": kind == "owner", "kind": kind, "surface": platform, "message_id": turn, "at": self._now(),
                     "words": " ".join(text.split())[:OWNER_WORDS_CHARS] if kind == "owner" else "", "gateway": os.getpid(), "gateway_since": time.time()}
+            if card is not None:
+                note["card"] = card
             if kind == "bot author":
                 note["shape"] = author_shape(hook.get("turn_author"))
             if turn:

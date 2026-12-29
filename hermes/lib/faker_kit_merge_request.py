@@ -4,6 +4,8 @@ import hashlib
 import hmac
 import json
 import os
+import re
+import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -20,6 +22,14 @@ OWNER_MESSAGE_DIR = "owner-messages"
 OWNER_MESSAGE_KEY = "owner-message-key"
 WORDS_CHARS = 300
 SOURCE_CHARS = 120
+USED_CARD_DIR = "used-cards"
+PR_NUMBERS = re.compile(r"(?:#|/pull/|\b(?:prs?|pull requests?)\b\s*#?)\s*\d+(?:(?:\s*(?:,|&|\+|/|\band\b|\bor\b|\bto\b|\bvà\b|\bhoặc\b|\bhay\b)\s*|[-\u2013])#?\d+)*")
+SLUG_REF = re.compile(r"([\w.-]+/[\w.-]+)(?:#|/pull/)\d+")
+RECOMMENDED = re.compile(r"\s*\((?:recommended|khuyến nghị|đề xuất)\)")
+YES_WORDS = re.compile(r"\A(?:yes|ok|okay|có|đồng ý|ừ|được)\b\s*")
+MERGE_WORDS = ("merge", "gộp")
+CHOICE_FILLERS = frozenset(("it", "this", "pr", "pull", "request", "now", "of", "in", "for", "into", "main", "master", "nó", "đi", "luôn", "ngay", "nhé",
+                            "giúp", "của", "trong", "vào", "please"))
 
 PENDING, NEEDS_OWNER, MERGED, EXPIRED, CANCELLED, CLOSED = "pending", "needs_owner", "merged", "expired", "cancelled", "closed"
 OPEN_STATES = (PENDING, NEEDS_OWNER)
@@ -33,10 +43,60 @@ class OwnerMessage:
     message_id: str
     words: str
     at: float
+    card: str = ""
 
     @property
     def source(self) -> str:
         return f"{self.surface}:{self.message_id}"
+
+
+@dataclass(frozen=True)
+class CardTarget:
+    pr: int
+    project: str
+    repos: tuple[str, ...]
+    other_names: tuple[str, ...]
+    other_repos: tuple[str, ...]
+    must_name_project: bool
+
+
+def folded(text: str) -> str:
+    return unicodedata.normalize("NFC", text).casefold()
+
+
+def names_any(text: str, names: Iterable[str], before: str) -> bool:
+    return any(re.search(rf"(?<![{before}]){re.escape(folded(name))}(?![\w-])", text) for name in names if name)
+
+
+def refuse_card(card: dict, target: CardTarget) -> None:
+    choices = card.get("choices")
+    if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], str) or not isinstance(card.get("question"), str):
+        raise Refused("the owner's card answer does not pick exactly one choice, so it covers no merge")
+    choice = RECOMMENDED.sub("", folded(choices[0])).strip(" .!")
+    text = f"{folded(card['question'])}\n{choice}"
+    own = {folded(name) for name in (target.project, *target.repos, *(repo.rpartition("/")[2] for repo in target.repos))}
+    words = YES_WORDS.sub("", re.sub(r"[,:]|\.(?=\s|$)", " ", choice).strip()).split()
+    if not words or words[0] not in MERGE_WORDS or not set(words[1:]) <= CHOICE_FILLERS | own | {str(target.pr), f"#{target.pr}"}:
+        raise Refused(f"the choice the owner picked on the card does not plainly say to merge #{target.pr} (write it as `Merge #{target.pr}`), so it covers no merge")
+    named = {int(number) for run in PR_NUMBERS.findall(text) for number in re.findall(r"\d+", run)}
+    if named != {target.pr}:
+        raise Refused(f"the card does not name #{target.pr} as its one pull request")
+    other_names = [name for name in (*target.other_names, *(repo.rpartition("/")[2] for repo in target.other_repos)) if folded(name) not in own]
+    if (names_any(text, target.other_repos, r"\w-") or names_any(text, other_names, r"\w/-")
+            or any(slug not in own for slug in SLUG_REF.findall(text))):
+        raise Refused(f"the card names another project or repository than {target.project}")
+    if target.must_name_project and not (names_any(text, target.repos, r"\w-") or names_any(text, own, r"\w/-")):
+        raise Refused(f"the card does not name the project {target.project}")
+
+
+def card_claim(home: Path, card: str) -> Path:
+    path = home / OWNER_MESSAGE_DIR / USED_CARD_DIR / hashlib.sha256(card.encode()).hexdigest()
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    except FileExistsError as err:
+        raise Refused("this card answer already covered a merge; the owner asks again") from err
+    return path
 
 
 @dataclass(frozen=True)
@@ -97,7 +157,7 @@ def refuse_outsider(gateway: object, since: object) -> None:
         raise Refused("this call does not come from the gateway that carried the owner's message, so it cannot be told from a command another turn left running; the owner asks again")
 
 
-def read_owner_message(home: Path, bot: str, now: float) -> OwnerMessage:
+def read_owner_message(home: Path, bot: str, now: float, target: CardTarget | None = None) -> OwnerMessage:
     try:
         data = json.loads((home / OWNER_MESSAGE_DIR / f"{bot}.json").read_text())
     except (OSError, ValueError):
@@ -107,8 +167,10 @@ def read_owner_message(home: Path, bot: str, now: float) -> OwnerMessage:
     unsigned = {k: v for k, v in data.items() if k != "sig"}
     if not hmac.compare_digest(str(data.get("sig") or ""), sign(message_key(home), "owner-message", bot, json.dumps(unsigned, sort_keys=True))):
         raise Refused("the record of the owner's message does not carry the guard's signature, so it is not taken as the owner's message")
-    refuse_running(data.get("held", {}).values(), now)
-    if data.get("owner") is not True:
+    card = data.get("card") if target is not None and isinstance(data.get("card"), dict) else None
+    # The card turn's own commands, this merge among them, are held like any non-owner turn's.
+    refuse_running((hold for hold in data.get("held", {}).values() if card is None or hold.get("card") != data.get("message_id")), now)
+    if data.get("owner") is not True and card is None:
         shape = f" on {str(data.get('surface') or 'no surface')[:20]}, {str(data['shape'])[:80]}" if isinstance(data.get("shape"), str) else ""
         raise Refused(f"this turn is not the owner's own message ({str(data.get('kind') or 'unknown')[:40]}{shape}): a relay from another bot, a scheduled job, "
                       "a webhook wake or a notice never creates a pending merge request")
@@ -118,7 +180,9 @@ def read_owner_message(home: Path, bot: str, now: float) -> OwnerMessage:
         raise Refused("the record of the owner's message is incomplete (no chat surface or message id), so no pending merge request is kept")
     if not 0 <= now - float(at) <= OWNER_MESSAGE_FRESH_SECONDS:
         raise Refused("the latest owner message in this chat is older than the request it would back; the owner repeats it")
-    return OwnerMessage(surface[:40], message_id[:SOURCE_CHARS], scrub(" ".join(words.split()))[:WORDS_CHARS], float(at))
+    if card is not None and target is not None:
+        refuse_card(card, target)
+    return OwnerMessage(surface[:40], message_id[:SOURCE_CHARS], scrub(" ".join(words.split()))[:WORDS_CHARS], float(at), "" if card is None else str(card.get("question_id")))
 
 
 def request_of(header: Header | None) -> Request | None:
