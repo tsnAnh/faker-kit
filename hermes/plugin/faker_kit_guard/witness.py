@@ -124,5 +124,6 @@ def watch(load_home: Callable[[], Path], key_of: Callable[[Path], bytes]) -> Non
             note(_answered, lambda: settled[0])
         return settled
 
-    queue.enqueue, queue._write, queue._card, queue._resolve = enqueue_seen, write_seen, card_seen, resolve_seen
+    for name, seen in zip(wrapped, (enqueue_seen, write_seen, card_seen, resolve_seen), strict=True):
+        setattr(queue, name, seen)
     setattr(queue, MARKER, True)
