@@ -171,7 +171,7 @@ def read_owner_message(home: Path, bot: str, now: float, target: CardTarget | No
         raise Refused("the guard did not see the owner answer this card inside the gateway (a changed or forged record, or the same answer delivered twice), "
                       "so it merges nothing; the owner types the merge")
     card = data.get("card") if target is not None and isinstance(data.get("card"), dict) else None
-    # The card turn's own commands, this merge among them, are held like any non-owner turn's.
+    # A card turn is not the owner's, so its own commands, this merge among them, are held; those holds must not refuse its own card.
     refuse_running((hold for hold in data.get("held", {}).values() if card is None or hold.get("card") != data.get("message_id")), now)
     if data.get("owner") is not True and card is None:
         shape = f" on {str(data.get('surface') or 'no surface')[:20]}, {str(data['shape'])[:80]}" if isinstance(data.get("shape"), str) else ""

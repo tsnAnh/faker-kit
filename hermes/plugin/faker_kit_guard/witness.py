@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import importlib
 import json
 import logging
 import os
@@ -82,8 +83,11 @@ def take(home: Path, key: bytes, card: dict) -> bool:
 # Pal's records are unsigned files any agent may rewrite; only calls made inside its gateway prove the owner was asked and answered.
 def watch(load_home: Callable[[], Path], key_of: Callable[[Path], bytes]) -> None:
     try:
-        from gateway import clarify_queue as queue  # type: ignore[import-not-found]  # noqa: PLC0415
-    except Exception:  # noqa: BLE001
+        queue = importlib.import_module("gateway.clarify_queue")
+    except ImportError:
+        return
+    except Exception:
+        logger.exception("faker-kit guard could not load Pal's question queue; card answers will not merge")
         return
     wrapped = ("enqueue", "_write", "_card", "_resolve")
     if getattr(queue, MARKER, False) or not all(callable(getattr(queue, name, None)) for name in wrapped):
