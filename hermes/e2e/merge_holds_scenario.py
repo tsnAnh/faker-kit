@@ -10,8 +10,12 @@ import sys
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import guard_scenario
+
+if TYPE_CHECKING:
+    from run_dispatch_e2e import OwnerBed, Run
 
 MERGE = "faker-kit merge --pr 1 --owner-approved"
 REFUSED_RUNNING = "is running --owner-approved"
@@ -110,7 +114,7 @@ def gateways(root: Path, bot: str) -> Iterator[Callable[[], Gateway]]:
             kill_group(pid)
 
 
-def merge_holds_scenario(run, owner_bed: Callable[..., object], bot: str) -> None:  # noqa: ANN001
+def merge_holds_scenario(run: Run, owner_bed: Callable[[Run], OwnerBed], bot: str) -> None:
     receipt = run.team / "owner-messages" / f"{bot}.json"
     with owner_bed(run) as bed, gateways(run.root, bot) as start:
 
@@ -157,6 +161,14 @@ def merge_holds_scenario(run, owner_bed: Callable[..., object], bot: str) -> Non
         kill_group(command)
         step("merge holds: a command that outlived its gateway still refuses the merge until it ends",
              [during, lands("after it ends", owner_merges(box))])
+
+        fresh_record()
+        old = start()
+        wake = old.wake()
+        old.pre(wake, {"job": "x"}, tool="mcp__ci__run")
+        old.stop()
+        step("merge holds: a call of a tool that does not run in the gateway still holds the merge after that gateway stops",
+             [refused("first request after the restart", owner_merges(start()), REFUSED_UNKNOWN)])
 
         fresh_record()
         box = start()

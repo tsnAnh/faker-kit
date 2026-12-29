@@ -4,6 +4,7 @@ import os
 import subprocess
 import time
 import weakref
+from collections.abc import Callable
 from enum import Enum
 
 LOCAL_COMMAND_TOOLS = ("terminal", "execute_code")
@@ -59,7 +60,7 @@ def state(hold: dict, table: dict[int, Process] | None) -> State:
     if hold.get("unknown"):
         return State.UNKNOWN
     if not alive(table, gateway, since):
-        return State.ENDED
+        return State.ENDED if hold.get("local") else State.UNKNOWN
     if not (hold.get("posted") or hold.get("over")):
         return State.RUNNING
     if not hold.get("local") or (hold.get("posted") and not procs):
@@ -70,10 +71,10 @@ def state(hold: dict, table: dict[int, Process] | None) -> State:
 def watch_spawns(observer: object) -> None:
     observers = getattr(subprocess.Popen.__init__, "faker_kit_observers", None)
     if observers is None:
-        original = subprocess.Popen.__init__
+        original: Callable[..., None] = subprocess.Popen.__init__
         observers = weakref.WeakSet()
 
-        def spawning(self, *args, **kwargs) -> None:  # noqa: ANN001, ANN002, ANN003
+        def spawning(self: subprocess.Popen, *args: object, **kwargs: object) -> None:
             original(self, *args, **kwargs)
             for watcher in list(observers):
                 watcher.spawned(self.pid)
