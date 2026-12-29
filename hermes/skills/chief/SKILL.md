@@ -131,7 +131,7 @@ Answer `[SILENT]` when all those lists are empty and no cord is pulled. For a pa
 
 ## Merge
 
-When the owner asks you, in their own message, to merge, run `faker-kit merge ... --owner-approved` yourself as your first command, before you read anything else. Never relay a merge request to a project bot: a message from you is not the owner's approval. The project comes from the owner's words, never your guess, and a number the owner typed is never replaced by another. The target comes from their words (English or Vietnamese: "merge", "gộp", "merge hết", "merge cái này"):
+When the owner asks you, by message or card pick (live too), to merge, run `faker-kit merge ... --owner-approved` yourself first, before you read anything else. Never relay a merge request to a project bot: a message from you is not the owner's approval. The project comes from the owner's words, never your guess, and a number the owner typed is never replaced by another. The target comes from their words (English or Vietnamese: "merge", "gộp", "merge hết", "merge cái này"):
 
 - a number: `faker-kit merge --project <project> --pr <n> --owner-approved`;
 - "all", "merge all", "hết": `faker-kit merge --all-projects --open --owner-approved`;

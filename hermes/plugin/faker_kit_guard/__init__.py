@@ -76,6 +76,7 @@ CHIEF_WORK_CONTEXT = {
 WAKE_PLATFORMS = frozenset({"cron", "webhook", "subagent"})
 OWNER_SURFACES = frozenset({"desktop", "tui", "cli"})
 OWNER_MESSAGE_DIR = cards.OWNER_MESSAGE_DIR
+LIVE_CARD_TURNS = frozenset({"relayed bot message", "bot author", cards.SCHEDULED_TURN})
 OWNER_MESSAGE_KEY = "owner-message-key"
 OWNER_HOLD_SECONDS = 60 * 60
 UNFINISHED_STATUSES = ("cancelled", "timeout")
@@ -171,6 +172,8 @@ class Guard:
 
     def post_tool_call(self, args: dict | None = None, turn_id: str = "", tool_call_id: str = "", status: str | None = None, **hook: object) -> None:
         args = args or {}
+        if hook.get("tool_name") == cards.CARD_TOOL and status not in UNFINISHED_STATUSES:
+            self._note_live_answer(args, str(turn_id), str(tool_call_id), hook.get("result"))
         try:
             profile, call = self._profile(), self._call_id(str(turn_id), str(tool_call_id), args)
             background = bool(args.get("background"))
@@ -192,6 +195,28 @@ class Guard:
             self._bounded(lambda: self._write_note(self._load().home, profile, None, lifted="" if unfinished else call))
         except Exception:
             logger.exception("faker-kit guard could not lift an owner-approval hold; it expires by itself")
+
+    # Only the turn's in-memory note changes: a command reads the note snapshotted when it was spawned, so only attributed calls can carry a live answer.
+    def _note_live_answer(self, args: dict, turn: str, tool_call_id: str, result: object) -> None:
+        try:
+            answer = cards.live_answer(args, result)
+            if answer is None or not self._attributes:
+                return
+            card, problem = answer
+            key = (self._profile(), turn)
+            with self._lock:
+                kind, note = self._turns.get(key, (None, None))
+                if note is None or kind not in LIVE_CARD_TURNS or note["surface"] not in OWNER_SURFACES:
+                    return
+                note = {name: value for name, value in note.items() if name not in ("card", "unwitnessed", "unread")}
+                note["at"] = self._now()
+                if card is None:
+                    note["unread"] = problem
+                else:
+                    note["card"] = {**card, "question_id": f"live:{turn}:{tool_call_id}"}
+                self._turns[key] = (kind, note)
+        except Exception:
+            logger.exception("faker-kit guard could not keep the owner's live card answer; it merges nothing")
 
     @staticmethod
     def _background_pid(tool_name: object, result: object) -> int | None:
