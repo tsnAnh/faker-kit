@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import card_merge_scenario
 from ci_classification_scenario import PAYMENTS
 
 if TYPE_CHECKING:
@@ -120,19 +121,15 @@ def merge_flexible_scenario(run: Run, bed_type: Callable[[Run], OwnerBed], check
             result = asks("merge #1", **hook)
             run.step(f"merge flexible 8: the owner typing the merge in the project bot's chat passes {name}", bed.landed_now(result, 1), result[1].strip() or result[2].strip())
 
-        answer = "[Answer from the owner to your question]\nmerge everything"
-        for name, author in (("a form answer authored by a person", {"id": "uid:1000", "name": "owner", "is_bot": False}),
-                             ("a form answer authored by this machine's own uid with no bot flag", {"id": f"uid:{os.getuid()}"})):
-            bed.gates()
-            bed.turn(answer, profile=CHIEF, platform="desktop", turn_author=author, synthetic_turn=False)
-            run.clock = time.time()
-            result = run.kit("merge", "--all-projects", "--open", "--owner-approved", bot=CHIEF, says=None)
-            outcome = json.loads(result[1].splitlines()[-1]) if result[1].strip() else {}
-            run.step(f"merge flexible 8b: the owner's clarify answer passes as the owner's own message for the chief's merge --all-projects --open: {name}",
-                     any(row.get("pr") == 1 and row.get("status") == "merged" for row in outcome.get("results", [])) and bed.landed == len(run.merged()) - 1,
-                     result[1].strip()[-300:] or result[2].strip())
-            bed.landed = len(run.merged())
+        answer, card = card_merge_scenario.card_turn(1, "merge everything", question="Merge everything?")
+        bed.gates()
+        bed.turn(answer, profile=CHIEF, **card)
+        run.clock = time.time()
+        result = run.kit("merge", "--all-projects", "--open", "--owner-approved", bot=CHIEF, says=None)
+        run.step("merge flexible 8b: a queued card's answer, as Pal delivers it, never makes the chief's merge --all-projects --open",
+                 bed.refused(result, "owner's own"), result[2].strip() or result[1].strip())
         wrong = []
+        answer = "merge everything"
         stranger = {"platform": "desktop", "synthetic_turn": False}
         for name, text, hook in (("the same answer from an author with no bot flag and another uid", answer, {**stranger, "turn_author": {"id": f"uid:{os.getuid() + 1}"}}),
                                  ("the same answer from an author with no id and no bot flag", answer, {**stranger, "turn_author": {"name": "someone"}}),
@@ -357,10 +354,10 @@ def install_owner_scenario(run: Run, bed_type: Callable[[Run], OwnerBed], machin
                  result[0] == 0 and "max_in_flight_total: 77" in guard.read_text() and "host-secret" not in result[1], (result[2] or result[1]).strip()[:200])
         guard.write_bytes(before)
 
-        answer = "[Answer from the owner to your question]\ninstall my machine config"
-        result = install(CHIEF, answer, "--owner-approved", platform="desktop", turn_author={"id": f"uid:{os.getuid()}"}, synthetic_turn=False)
-        run.step("install --config --owner-approved from the owner's clarify answer to the chief writes guard.yaml too",
-                 result[0] == 0 and "max_in_flight_total: 77" in guard.read_text(), (result[2] or result[1]).strip()[:200])
+        answer, card = card_merge_scenario.card_turn(2, "install my machine config", question="Install the machine config?")
+        result = install(CHIEF, answer, "--owner-approved", **card)
+        run.step("install --config --owner-approved is refused in the turn of a queued card's answer, which covers only a merge, and writes nothing",
+                 result[0] == 1 and "owner's own" in result[2] and guard.read_bytes() == before, (result[2] or result[1]).strip()[:200])
         guard.write_bytes(before)
         shutil.rmtree(run.team / "kit", ignore_errors=True)
         other.unlink(missing_ok=True)
