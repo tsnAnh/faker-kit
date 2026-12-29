@@ -33,6 +33,10 @@ It writes, under ~/.hermes:
   faker-kit/bots.yaml       each bot's role, project, and repository; only faker-kit writes it
   bin/faker-kit             the one command every bot and the owner run
   faker-kit                 a symlink to it next to the hermes executable, which is on every bot terminal's PATH
+  faker-kit/apple-bin/      on a Mac, xcrun and xcodebuild launchers, linked the same way: bots run one Xcode job and
+                            open one simulator at a time; every other command, and a person's own terminal, goes
+                            straight to Apple's tool
+  faker-kit/apple-path.sh   on a Mac, puts apple-bin first on a bot terminal's PATH (terminal.shell_init_files)
   profiles/<bot>/           for each bot in bots.yaml: SOUL.md, config, the guard plugin, its skill
 
 It needs Python 3.11+: HERMES_PYTHON when set, else the first usable of python3 on PATH, the one the current
@@ -195,32 +199,51 @@ chmod 755 "$path.tmp.$$"
 mv -f "$path.tmp.$$" "$path"
 
 link_on_hermes_path() {
-  local hermes_bin dir link home_dir
+  local name=$1 path=$2 ours=$3 hermes_bin dir link home_dir
   hermes_bin=$(command -v hermes)
   case $hermes_bin in /*) ;; *) return 0 ;; esac
   dir=$(CDPATH='' cd -- "$(dirname -- "$hermes_bin")" 2>/dev/null && pwd -P) || return 0
   home_dir=$(CDPATH='' cd -- "$HOME" 2>/dev/null && pwd -P) || return 0
-  link=$dir/faker-kit
-  [ "$link" != "$(CDPATH='' cd -- "$(dirname -- "$path")" 2>/dev/null && pwd -P)/faker-kit" ] || return 0
+  link=$dir/$name
+  [ "$link" != "$(CDPATH='' cd -- "$(dirname -- "$path")" 2>/dev/null && pwd -P)/$name" ] || return 0
   case $dir/ in
     "$home_dir"/*) ;;
-    *) printf 'install.sh: warning: %s is outside your home folder; not linking faker-kit there, so bots may not find it on their terminal PATH\n' "$dir" >&2
+    *) printf 'install.sh: warning: %s is outside your home folder; not linking %s there, so bots may not find it on their terminal PATH\n' "$dir" "$name" >&2
        return 0 ;;
   esac
   if [ -L "$link" ] && [ "$(readlink "$link")" = "$path" ]; then
     return 0
   fi
-  if [ -L "$link" ] && [ ! -e "$link" ] && case $(readlink "$link") in */.hermes/bin/faker-kit) true ;; *) false ;; esac; then
+  if [ -L "$link" ] && [ ! -e "$link" ] && case $(readlink "$link") in */.hermes/$ours) true ;; *) false ;; esac; then
     rm -f "$link"
   fi
   if [ -e "$link" ] || [ -L "$link" ]; then
-    printf 'install.sh: warning: %s exists and is not the faker-kit launcher link; bots may not find faker-kit on their terminal PATH\n' "$link" >&2
+    printf 'install.sh: warning: %s exists and is not the faker-kit launcher link; bots may not find %s on their terminal PATH\n' "$link" "$name" >&2
     return 0
   fi
   ln -s "$path" "$link" 2>/dev/null \
-    || printf 'install.sh: warning: cannot write %s; bots may not find faker-kit on their terminal PATH\n' "$dir" >&2
+    || printf 'install.sh: warning: cannot write %s; bots may not find %s on their terminal PATH\n' "$dir" "$name" >&2
 }
-link_on_hermes_path
+link_on_hermes_path faker-kit "$path" bin/faker-kit
+
+install_apple_gate() {
+  local tool launcher path
+  [ "$(uname -s)" = Darwin ] || return 0
+  mkdir -p "$kit_home/apple-bin"
+  for tool in xcrun xcodebuild; do
+    launcher=$kit_home/apple-bin/$tool
+    printf '#!/bin/sh\ngate=%s\n[ -r "$gate" ] || exec /usr/bin/%s "$@"\nexec /bin/sh "$gate" %s %s /usr/bin %s "$@"\n' \
+      "$(shell_quote "$pkg/bin/apple_gate.sh")" "$tool" "$(shell_quote "$kit_home")" "$(shell_quote "$py")" "$tool" > "$launcher.tmp.$$"
+    chmod 755 "$launcher.tmp.$$"
+    mv -f "$launcher.tmp.$$" "$launcher"
+    link_on_hermes_path "$tool" "$launcher" "faker-kit/apple-bin/$tool"
+  done
+  path=$kit_home/apple-path.sh
+  printf 'case ":$PATH:" in *:%s:*) ;; *) PATH=%s:$PATH; export PATH ;; esac\n' \
+    "$(shell_quote "$kit_home/apple-bin")" "$(shell_quote "$kit_home/apple-bin")" > "$path.tmp.$$"
+  mv -f "$path.tmp.$$" "$path"
+}
+install_apple_gate
 
 export FAKER_KIT_HOME=$kit_home
 unset HERMES_HOME

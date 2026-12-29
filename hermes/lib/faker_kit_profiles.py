@@ -30,6 +30,9 @@ TOKEN_ENV = ("GH_TOKEN", "GITHUB_TOKEN")
 ROLE_SKILL_DIR = "kit-skills"
 KIT_SKILL_DIRS = ("skills", "external_dirs")
 KIT_SKILL_ENABLED = ("skills", "enabled")
+APPLE_PATH_SCRIPT = "apple-path.sh"
+SHELL_INIT_FILES = ("terminal", "shell_init_files")
+DEFAULT_SHELL_INIT_FILES = ("~/.profile", "~/.bash_profile", "~/.bashrc")
 CHIEF_PLAYBOOK_SKILLS = ("engineering-lead-onboard", "engineering-lead-decompose", "engineering-lead-chase", "engineering-lead-digest", "engineering-lead-pr-attribution")
 ROLE_SKILLS = {"project": ("dispatch",), "bootstrap": ("bootstrap",), "chief": ("chief", *CHIEF_PLAYBOOK_SKILLS)}
 LAUNCHING_ROLES = frozenset({"project"})
@@ -156,6 +159,7 @@ class Profiles:
     def refresh(self, bot: str, role: str, model: str | None, claude_config_dir: str | None, provider: str | None = None) -> Path:
         home = self.ensure(bot)
         apply_profile(self.root, bot, self.pkg / "profiles" / role / "config.yaml")
+        self.limit_apple_tools(bot)
         if claude_config_dir is not None:
             self.use_subscription(bot, home, model, claude_config_dir)
         elif provider:
@@ -173,6 +177,19 @@ class Profiles:
             self.link_skill(home, name)
         self.expose_skills(bot, home, ROLE_SKILLS[role])
         return home
+
+    def limit_apple_tools(self, bot: str) -> None:
+        script = self.state / APPLE_PATH_SCRIPT
+        if not script.is_file():
+            return
+        config = mapping(self.home(bot) / "config.yaml")
+        listed = value_at(config, SHELL_INIT_FILES) or []
+        if not isinstance(listed, list):
+            raise Refused(f"{bot}: terminal.shell_init_files must be a list of files")
+        if not listed and value_at(config, ("terminal", "auto_source_bashrc")) is not False:
+            listed = [*DEFAULT_SHELL_INIT_FILES]
+        if str(script) not in listed:
+            config_set(self.root, bot, SHELL_INIT_FILES, [*listed, str(script)])
 
     def write_soul(self, home: Path, role: str) -> None:
         operating = (self.pkg / "profiles" / "OPERATING.md").read_text()
@@ -201,6 +218,7 @@ class Profiles:
     def reapply(self, bot: str, role: str) -> None:
         home = self.home(bot)
         apply_profile(self.root, bot, self.pkg / "profiles" / role / "config.yaml")
+        self.limit_apple_tools(bot)
         self.write_soul(home, role)
         self.expose_skills(bot, home, ROLE_SKILLS[role])
 

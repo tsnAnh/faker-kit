@@ -1,0 +1,207 @@
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime
+from functools import partial
+from pathlib import Path
+from typing import IO, NoReturn
+
+BUSY = 75
+BUILD_WAIT_SECONDS = 300.0
+SIMULATOR_WAIT_SECONDS = 60.0
+POLL_SECONDS = 1.0
+LIST_SECONDS = (5.0, 30.0)
+ABANDONED_MINUTES = 45
+BUILD_NICENESS = 10
+LOCK_FILE = "apple.lock"
+HELD = {"FAKER_KIT_APPLE_GATE": "held"}
+WAIT_ENV = "FAKER_KIT_APPLE_WAIT"
+FORWARDED = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+SILENT_SIMULATORS = ("This Mac is too busy to say which simulators are open: `xcrun simctl list devices booted` did not answer in time. "
+                     "Run this command again in a few minutes; if it still gets no answer, tell the owner.")
+LIGHT_FLAGS = frozenset({
+    "-version", "-list", "-help", "-usage", "-license", "-showsdks", "-showBuildSettings", "-showBuildSettingsForIndex",
+    "-showdestinations", "-showTestPlans", "-showComponent", "-checkFirstLaunchStatus", "-runFirstLaunch", "-find",
+    "-find-executable", "-find-library", "-resolvePackageDependencies", "-create-xcframework", "-downloadPlatform",
+    "-downloadAllPlatforms", "-importPlatform",
+})
+
+
+@dataclass(frozen=True)
+class Device:
+    udid: str
+    name: str
+    booted_at: float | None
+
+    def answers_to(self, wanted: str) -> bool:
+        return wanted.lower() in (self.udid.lower(), self.name.lower())
+
+
+@dataclass(frozen=True)
+class Boot:
+    simctl: list[str]
+    device: str
+
+
+def is_build(tool: str, args: list[str]) -> bool:
+    if tool == "xcrun":
+        if "xcodebuild" not in args:
+            return False
+        args = args[args.index("xcodebuild") + 1:]
+    return LIGHT_FLAGS.isdisjoint(args)
+
+
+def requested_boot(args: list[str]) -> Boot | None:
+    if "simctl" not in args:
+        return None
+    at = args.index("simctl") + 1
+    while at < len(args) and args[at].startswith("-"):
+        at += 2 if args[at] in ("--set", "--profiles") else 1
+    simctl, verb, rest = args[:at], args[at:at + 1], args[at + 1:]
+    devices = [arg for arg in rest if not arg.startswith("-")]
+    starts = verb == ["boot"] or (verb == ["bootstatus"] and "-b" in rest)
+    return Boot(simctl, devices[0]) if starts and devices else None
+
+
+def booted_at(text: str | None) -> float | None:
+    try:
+        return datetime.fromisoformat(text).timestamp() if text else None
+    except ValueError:
+        return None
+
+
+def open_devices(real: str, simctl: list[str], seconds: float) -> list[Device]:
+    done = subprocess.run([real, *simctl, "list", "devices", "booted", "-j"], capture_output=True, text=True,
+                          timeout=seconds, check=True)
+    return [Device(row["udid"], row["name"], booted_at(row.get("lastBootedAt") or row.get("lastUsedAt")))
+            for rows in json.loads(done.stdout)["devices"].values() for row in rows if row.get("state") == "Booted"]
+
+
+def minutes(since: float | None) -> int | None:
+    return None if since is None else max(0, int((time.time() - since) // 60))
+
+
+def lasting(since: float | None) -> str:
+    age = minutes(since)
+    return "" if age is None else f" for {age} min"
+
+
+def take(lock: IO[str]) -> bool:
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    lock.seek(0)
+    lock.truncate()
+    json.dump({"since": time.time(), "folder": str(Path.cwd()), "pid": os.getpid()}, lock)
+    lock.flush()
+    return True
+
+
+def busy_build(lock: IO[str]) -> str:
+    detail, advice = "", "Run this command again in a few minutes."
+    lock.seek(0)
+    with contextlib.suppress(ValueError, KeyError, TypeError):
+        holder = json.load(lock)
+        since, folder, pid = float(holder["since"]), holder["folder"], int(holder["pid"])
+        detail = f"{lasting(since)}, started in {folder}"
+        if (minutes(since) or 0) >= ABANDONED_MINUTES:
+            advice = f"No Xcode job here needs that long, so it is stuck: stop it with `kill {pid}`, then run this command again."
+    return f"This Mac runs one Xcode job at a time, and another one is running{detail}. {advice}"
+
+
+def busy_simulator(device: Device) -> str:
+    age = minutes(device.booted_at)
+    close = f"xcrun simctl shutdown {device.udid}"
+    if age is not None and age >= ABANDONED_MINUTES:
+        advice = f"Nobody needs one that long: close it with `{close}`, then run this command again."
+    else:
+        advice = (f"If you opened it, close it with `{close}` and run this command again. If not, another job is using it: "
+                  "leave it open and try again in a few minutes.")
+    return (f"This Mac keeps one simulator open at a time, and {device.name} ({device.udid}) has been open"
+            f"{lasting(device.booted_at)}. {advice}")
+
+
+def run(command: list[str]) -> int:
+    child = subprocess.Popen(command, env={**os.environ, **HELD})
+    for number in FORWARDED:
+        signal.signal(number, lambda received, _frame: child.send_signal(received))
+    code = child.wait()
+    return 128 - code if code < 0 else code
+
+
+def wait_for(attempt: Callable[[], int | str], seconds: float) -> int:
+    deadline = time.monotonic() + seconds
+    told = False
+    while isinstance(result := attempt(), str):
+        if time.monotonic() >= deadline:
+            print(f"faker-kit: nothing was started. {result}", file=sys.stderr)
+            return BUSY
+        if not told:
+            print(f"faker-kit: waiting up to {seconds:.0f}s. {result}", file=sys.stderr, flush=True)
+            told = True
+        time.sleep(POLL_SECONDS)
+    return result
+
+
+def build(lock: IO[str], command: list[str]) -> int | str:
+    if not take(lock):
+        return busy_build(lock)
+    os.nice(BUILD_NICENESS)
+    return run(command)
+
+
+def boot(lock: IO[str], command: list[str], wanted: Boot, list_seconds: float) -> int | str:
+    try:
+        if any(device.answers_to(wanted.device) for device in open_devices(command[0], wanted.simctl, list_seconds)):
+            return run(command)
+        if not take(lock):
+            return busy_build(lock)
+        if devices := open_devices(command[0], wanted.simctl, list_seconds):
+            return busy_simulator(devices[0])
+        return run(command)
+    except subprocess.TimeoutExpired:
+        return SILENT_SIMULATORS
+    finally:
+        fcntl.flock(lock, fcntl.LOCK_UN)
+
+
+def patience(default: float) -> float:
+    try:
+        return max(0.0, float(os.environ[WAIT_ENV]))
+    except (KeyError, ValueError):
+        return default
+
+
+def step_aside(command: list[str], why: Exception | None = None) -> NoReturn:
+    if why is not None:
+        print(f"faker-kit: the one-at-a-time check failed ({type(why).__name__}); running the command without it", file=sys.stderr, flush=True)
+    os.execv(command[0], command)  # noqa: S606
+
+
+def main(kit_home: str, *command: str) -> int:
+    argv = list(command)
+    wanted = requested_boot(argv[1:])
+    if wanted is None and not is_build(Path(argv[0]).name, argv[1:]):
+        step_aside(argv)
+    try:
+        with (Path(kit_home) / LOCK_FILE).open("a+", encoding="utf-8") as lock:
+            if wanted is None:
+                return wait_for(partial(build, lock, argv), patience(BUILD_WAIT_SECONDS))
+            seconds = patience(SIMULATOR_WAIT_SECONDS)
+            return wait_for(partial(boot, lock, argv, wanted, min(max(seconds, LIST_SECONDS[0]), LIST_SECONDS[1])), seconds)
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as failure:
+        step_aside(argv, failure)
+
+
+if __name__ == "__main__":
+    sys.exit(main(*sys.argv[1:]))
