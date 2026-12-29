@@ -15,7 +15,7 @@ When a turn plans or launches work, read `~/.hermes/faker-kit/kit/plugins/pstack
 |---|---|
 | A Task spawn with `environment: "cloud"` | `faker-kit launch --brief-file <path>` |
 | A worker, an owner, a babysitter in the cloud | A Claude Code cloud session you launched with a brief |
-| Local helper subagents | Hermes's `delegate_task`, only for reading and summarizing |
+| Local helper subagents | Background `delegate_task`: any long non-repository work |
 | The agent's store, and `orch` | `~/.hermes/faker-kit/briefs/<bot>/orchestrate/<project>/`, plain files you write with `write_file` |
 | `/loop` and the watcher | The webhook wake and the heartbeat job, below |
 | Merging with `gh pr merge` or `origin pr merge` | `faker-kit merge --pr <n>`, the only merge the guard allows |

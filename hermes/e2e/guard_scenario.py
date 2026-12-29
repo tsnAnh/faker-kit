@@ -48,6 +48,7 @@ class Host:
         self.home = root / "home"
         self.team = self.home / ".hermes" / "faker-kit"
         self.hooks: dict[str, Callable[..., object]] = {}
+        self.middleware: dict[str, Callable[..., object]] = {}
         self.ids = itertools.count(1)
         self.team.mkdir(parents=True, exist_ok=True)
         for bot in ("meo-beo", "ong-xay", "chanh-van", "sep-crm"):
@@ -70,7 +71,7 @@ class Host:
         if present:
             shutil.copytree(HERMES / "skills", target)
 
-    def load(self) -> None:
+    def load(self, middleware: bool = False) -> None:
         profile = self.home / ".hermes" / "profiles" / "meo-beo"
         target = profile / "plugins" / "faker_kit_guard"
         shutil.copytree(HERMES / "plugin" / "faker_kit_guard", target, ignore=shutil.ignore_patterns("__pycache__"), dirs_exist_ok=True)
@@ -93,7 +94,17 @@ class Host:
             def register_hook(self, hook: str, callback: Callable[..., object]) -> None:
                 hooks[hook] = callback
 
-        module.register(Context())
+        wrapping = self.middleware
+
+        class MiddlewareContext(Context):
+            def register_middleware(self, kind: str, callback: Callable[..., object]) -> None:
+                wrapping[kind] = callback
+
+        module.register(MiddlewareContext() if middleware else Context())
+
+    def dispatch(self, tool: str, ids: dict[str, str], tool_call_id: str, act: Callable[[], object]) -> object:
+        wrap = self.middleware.get("tool_execution")
+        return act() if wrap is None else wrap(next_call=lambda *_: act(), tool_name=tool, tool_call_id=tool_call_id, **ids)
 
     @staticmethod
     def turn_id(session: str, turn: str) -> str:

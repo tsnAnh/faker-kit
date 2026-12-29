@@ -53,6 +53,7 @@ import merge_holds_scenario
 import merge_verdict_scenario
 import merged_gates_scenario
 import merged_ready_scenario
+import moved_turns_scenario
 import parallel_units_scenario
 import part_follows_units_scenario
 import pending_merge_scenario
@@ -5410,6 +5411,7 @@ SCENARIOS: dict[str, Callable[[Ctx], None]] = {
     "pending-merge": lambda c: pending_merge_scenario.pending_merge_scenario(c.run(), open_gates, OwnerBed),
     "card-merge": lambda c: card_merge_scenario.card_merge_scenario(c.run(), OwnerBed),
     "merge-holds": lambda c: merge_holds_scenario.merge_holds_scenario(c.run(), OwnerBed, BOT),
+    "moved-turns": lambda c: moved_turns_scenario.moved_turns_scenario(c.run(), OwnerBed, BOT),
     "merge-gate": lambda c: merge_verdict_scenario.merge_verdict_scenario(c.run(), open_gates, OwnerBed, add_review_noise),
     "merged-gates": lambda c: merged_gates_scenario.merged_gates_scenario(c.run(), open_gates),
     "merged-ready": lambda c: merged_ready_scenario.merged_ready_scenario(c.run()),
