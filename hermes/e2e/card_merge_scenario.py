@@ -9,6 +9,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import live_card_scenario
 import pal_queue
 
 if TYPE_CHECKING:
@@ -280,3 +281,5 @@ def card_merge_scenario(run: Run, bed_type: Callable[[Run], OwnerBed]) -> None:
         result = merge(answer("Merge #1"), "--pr", "1")
         run.step("card merge 6: a command another turn still runs holds the card answer as it holds a typed message", bed.refused(result, "is running --owner-approved"), shown(result))
         bed.host.finished("terminal", command, **running)
+
+    live_card_scenario.live_card_scenario(run, bed_type, BOT_NAME)

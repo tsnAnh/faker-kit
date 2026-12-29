@@ -10,7 +10,6 @@
   "card-refs": 8.0,
   "card-refs-backfill": 8.0,
   "card-merge": 20.0,
-  "live-card": 30.0,
   "moved-turns": 20.0,
   "cards-follow-sessions": 20.0,
   "checkout-lock": 8.0,
