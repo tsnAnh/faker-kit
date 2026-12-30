@@ -34,7 +34,8 @@ def guard_version_scenario(work: Path, step: Step, base_env: dict[str, str], fak
     (tools / "hermes").write_bytes(fake_hermes.read_bytes())
     (tools / "hermes").chmod(0o755)
     ps = shlex.quote(str(shutil.which("ps")))
-    (tools / "ps").write_text(f'#!/bin/sh\ncase "$*" in *args=*) {ps} "$@" | grep -F -- {shlex.quote(str(work))} || true ;; *) exec {ps} "$@" ;; esac\n')
+    # The restart waits for every kit command on the machine, so without this it waits for the other scenarios' commands.
+    (tools / "ps").write_text(f'#!/bin/sh\ncase "$*" in *args=*) rows=$({ps} "$@") || exit; printf "%s\\n" "$rows" | grep -F -- {shlex.quote(str(work))} || true ;; *) exec {ps} "$@" ;; esac\n')
     (tools / "ps").chmod(0o755)
     env = {**base_env, "HOME": str(home), "FAKER_KIT_HOME": str(state), "PATH": f"{tools}:{base_env['PATH']}"}
     env.pop("HERMES_HOME", None)
