@@ -4,10 +4,8 @@ import json
 import re
 import time
 from collections.abc import Callable
-from pathlib import Path
 from typing import TYPE_CHECKING
 
-import guard_host
 from ci_classification_scenario import PAYMENTS
 from kanban_scenario import BOT, CHIEF, PROJECT, Board, ledger
 
@@ -174,41 +172,6 @@ def owner_story_scenario(run: Run, check_run: Callable[..., dict]) -> None:
              asked.get("events") == ["owner-decides"] and asked["owner_reason"] == "it is over 1500 lines" and alone(held[73], told=asked["keys"]) == {}
              and alone({**held[73], "owner_reason": "another"}, told=asked["keys"]).get(73, {}).get("events") == ["owner-decides"]
              and alone(row_of(73, owner_reason="x", draft=True)) == {} and alone(row_of(73, owner_reason="x", ci="other")) == {}, json.dumps(asked)[:300])
-    guard = Path(__file__).resolve().parent.parent / "plugin" / "faker_kit_guard"
-    root = run.team.parent
-
-    def asked_under(*loads: tuple[str, Path]) -> tuple[dict[int, dict], str, str]:
-        with guard_host.gateway(root, run.env()) as box:
-            for bot, folder in loads:
-                box.load(bot, folder)
-            publish([held[73]])
-            report = told_story([], "--told-stdin")[1]
-            return by_pr(report), "\n".join(report.get("stale_guard", [])), "\n".join(run.kit("status", bot=CHIEF)[1].splitlines())
-
-    earlier = guard_host.changed_guard(guard, run.team / "earlier-guard")
-    rows_held, said, shown = asked_under((CHIEF, earlier), (BOT, guard))
-    run.step("guard version: a chief running an older guard is offered no merge card: the question is held back, not marked told, and the kit says which bot and why",
-             73 not in rows_held and CHIEF in said and "Merge #" in said and CHIEF in shown, json.dumps(rows_held)[:200] + said[:300])
-    rows_held, said, _ = asked_under((CHIEF, guard), (BOT, earlier))
-    run.step("guard version: a pull request of a project bot running an older guard gets no merge card either", 73 not in rows_held and BOT in said, said[:300])
-    rows_held, said, _ = asked_under((BOT, guard))
-    run.step("guard version: a chief whose loaded guard cannot be read is not treated as current, so it gets no merge card", 73 not in rows_held and CHIEF in said, said[:300])
-    rows_held, said, _ = asked_under((CHIEF, guard), (BOT, guard))
-    run.step("guard version: with both bots on the installed guard the merge card is offered again", rows_held.get(73, {}).get("events") == ["owner-decides"] and said == "",
-             json.dumps(rows_held)[:200] + said[:300])
-
-    def parts_to_report(chief_guard: Path) -> list[int]:
-        with guard_host.gateway(root, run.env()) as box:
-            box.load(CHIEF, chief_guard)
-            box.load(BOT, guard)
-            done = run.kit("loop", "show", "--all", bot=CHIEF)
-            return [part["id"] for part in json.loads(done[1])["to_report"]] if done[0] == 0 else [done[2]]
-
-    made = run.kit("loop", "set", "1", "--state", "ready-to-merge", "--pr", "73", bot=CHIEF)
-    offered, withheld = parts_to_report(guard), parts_to_report(earlier)
-    run.step("guard version: a part ready to merge leaves the chief's to_report while its guard is older and comes back once it is current",
-             made[0] == 0 and offered == [1] and withheld == [], made[2] + json.dumps([offered, withheld]))
-
     spent = [f"{PROJECT}#73|red|1", *(f"{PROJECT}#73|msg|{n}" for n in range(1, 5))]
     past = alone(held[73], told=spent).get(73, {})
     run.step("loop story: the question only the owner can answer is asked even after the pull request spent its four messages, alone and once",

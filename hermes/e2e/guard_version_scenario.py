@@ -5,9 +5,14 @@ import subprocess
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import guard_host
+from kanban_scenario import BOT, CHIEF, PROJECT, Board, ledger
 from refresh_scenario import Step, commit, git
+
+if TYPE_CHECKING:
+    from run_dispatch_e2e import Run
 
 LEAD = "lead-bot"
 BOOT = "boot-bot"
@@ -100,3 +105,45 @@ def guard_version_scenario(work: Path, step: Step, base_env: dict[str, str], fak
     step("guard version: a gateway the kit cannot identify leaves every bot's version unread, so none is treated as current", older(seen) == [BOOT, LEAD], seen[-500:])
     (root / "gateway.pid").unlink()
     step("guard version: the installed commit is the one asked for", git(state / "kit", "rev-parse", "HEAD") == second, "")
+
+
+def guard_cards_scenario(run: Run) -> None:
+    bots = run.team / "bots.yaml"
+    bots.write_text(bots.read_text().replace("bots:\n", f"bots:\n  {CHIEF}:\n    role: chief\n", 1))
+    run.clock = time.time()
+    Board(run)
+    ledger(run)
+    assert run.kit("loop", "migrate", "--apply", bot=CHIEF)[0] == 0
+    made = run.kit("loop", "set", "1", "--state", "ready-to-merge", "--pr", "73", bot=CHIEF)
+    news = run.team / "chief-news" / f"{BOT}.json"
+    news.parent.mkdir(parents=True, exist_ok=True)
+    row = {"project": PROJECT, "pr": 73, "unit": "green-owner", "origin": "owner", "url": "https://github.com/acme/shop/pull/73", "state": "open", "draft": False,
+           "ci": "green", "failed": [], "idle": None, "merged_ago": None, "followup_ended": False, "asked": False, "owner_reason": "it is over 1500 lines",
+           "fixing": "nobody yet", "jobs": [], "title": "Visitors see change 73", "ci_note": "passed", "finished_ago": None, "asks": []}
+    news.write_text(json.dumps({"sent": [], "story": {"at": run.clock, "rows": [row]}}))
+    guard = Path(__file__).resolve().parent.parent / "plugin" / "faker_kit_guard"
+    earlier = guard_host.changed_guard(guard, run.team / "earlier-guard")
+
+    def offered(*loads: tuple[str, Path]) -> tuple[list[str], list[int], str, str]:
+        with guard_host.gateway(run.team.parent, run.env()) as box:
+            for bot, folder in loads:
+                box.load(bot, folder)
+            story = run.kit("loop", "story", "--told-stdin", bot=CHIEF, stdin=json.dumps({"told": []}).encode())
+            shown = run.kit("loop", "show", "--all", bot=CHIEF)
+            status = run.kit("status", bot=CHIEF)[1]
+        assert story[0] == 0 and shown[0] == 0, (story[2], shown[2])
+        report = json.loads(story[1])
+        events = [event for found in report["story"] if found.get("pr") == 73 for event in found["events"]]
+        return events, [part["id"] for part in json.loads(shown[1])["to_report"]], "\n".join(report.get("stale_guard", [])), status
+
+    events, parts, said, status = offered((CHIEF, earlier), (BOT, guard))
+    run.step("guard version: a chief running an older guard is offered no merge card: the question is held back, not marked told, and the kit says which bot and why",
+             made[0] == 0 and events == [] and CHIEF in said and "Merge #" in said and CHIEF in status, made[2] + json.dumps(events) + said[:300])
+    run.step("guard version: a part ready to merge leaves the chief's to_report while its guard is older", parts == [], json.dumps(parts))
+    events, _, said, _ = offered((CHIEF, guard), (BOT, earlier))
+    run.step("guard version: a pull request of a project bot running an older guard gets no merge card either", events == [] and BOT in said, said[:300])
+    events, _, said, _ = offered((BOT, guard))
+    run.step("guard version: a chief whose loaded guard cannot be read is not treated as current, so it gets no merge card", events == [] and CHIEF in said, said[:300])
+    events, parts, said, _ = offered((CHIEF, guard), (BOT, guard))
+    run.step("guard version: with both bots on the installed guard the merge card and the ready part are offered again",
+             events == ["owner-decides"] and parts == [1] and said == "", json.dumps([events, parts]) + said[:300])
