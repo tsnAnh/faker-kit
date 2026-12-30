@@ -211,6 +211,13 @@ def decide(seen: Seen, scope: str, told: Collection[str]) -> Story | None:
     return Story(tuple(events), (*keys, key(scope, MESSAGE, messages_of(scope, told) + 1)))
 
 
+def without(story: Story, held: str) -> Story | None:
+    kept = [(event, name) for event, name in zip(story.events, story.keys, strict=False) if event != held]
+    if not kept:
+        return None
+    return Story(tuple(event for event, _ in kept), (*(name for _, name in kept), *story.keys[len(story.events):]))
+
+
 def thread_text(events: Collection[str], seen: Seen) -> str:
     event = next(name for name in THREAD_PRIORITY if name in events)
     return {MERGED: f"{seen.url} is merged.", STUCK: f"{seen.url} has stopped moving and its checks are red; it needs a look.", RED: f"Checks failed on {seen.url}.",

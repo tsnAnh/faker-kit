@@ -18,7 +18,8 @@ anything in a profile it does not own.
                          (only with --bootstrap-bot; not with --claude-subscription)
   --claude-subscription  Run the bootstrap bot's model on your Claude subscription through the
                          logged-in Claude Code CLI (only with --bootstrap-bot)
-  --no-gateway           Do not install or restart the default profile's shared gateway
+  --no-gateway           Do not install or start the default profile's shared gateway. One already running an older
+                         guard is still asked to restart once no turn is running
 
 Project bots are not created here. Ask the bootstrap bot for a new project; it runs
 faker-kit add-project, which you approve.
@@ -286,6 +287,10 @@ if [ -z "$runner_failed" ] && [ -z "$projects_failed" ]; then
   write_record kit-source "$source"
   write_record installed-ref "$ref"
   committed=1
+fi
+if [ "$gateway" = 0 ]; then
+  "$py" "$pkg/bin/faker_kit.py" gateway restart --if-stale \
+    || printf 'install.sh: warning: the running gateway may keep an older guard; run faker-kit gateway restart\n' >&2
 fi
 
 if [ -z "$runner_failed$projects_failed" ] || [ -z "$previous" ]; then
