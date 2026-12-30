@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import guard_host
-
 from ci_classification_scenario import PAYMENTS
 from kanban_scenario import BOT, CHIEF, PROJECT, Board, ledger
 
