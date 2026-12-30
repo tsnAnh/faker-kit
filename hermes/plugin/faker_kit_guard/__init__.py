@@ -15,7 +15,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from . import cards, holds, loaded, t3code, witness
+from . import cards, holds, t3code, witness
 from .policy import (
     RELAY_STAMP,
     Policy,
@@ -83,7 +83,6 @@ UNFINISHED_STATUSES = ("cancelled", "timeout")
 UNRECORDED_TURN = "a turn the guard did not record"
 OWNER_WORDS_CHARS = 300
 ROLE_SKILL = {"project": "dispatch", "chief": "chief", "bootstrap": "bootstrap"}
-LOADED_VERSION = loaded.digest(Path(__file__).parent)
 SKILL_RELOAD_CONTEXT = (
     "The {skill} skill on this machine is newer than the copy this chat loaded, or this chat began before Hermes last "
     "restarted. Load the {skill} skill again now. Where it differs from anything earlier in this chat, including what "
@@ -509,8 +508,3 @@ def register(ctx) -> None:  # noqa: ANN001
     ctx.register_hook("pre_llm_call", guard.check_message)
     ctx.register_hook("on_session_end", guard.on_session_end)
     holds.watch_spawns(guard)
-    try:
-        if LOADED_VERSION:
-            loaded.record(load_policy().home, current_profile(), LOADED_VERSION)
-    except (OSError, PolicyError):
-        logger.exception("faker-kit guard could not record the version it loaded; the kit treats it as older")

@@ -40,7 +40,6 @@ import dispatch_skill
 import gate_scenario
 import gateway_rules
 import guard_scenario
-import guard_version_scenario
 import import_scenario
 import inprocess_stubs
 import kanban_claims_scenario
@@ -5318,15 +5317,6 @@ def scenario_refresh_claude(c: Ctx) -> None:
     refresh_scenario.refresh_claude_scenario(c.root / "refresh-claude", run.step, run.env(), run.bin / "hermes", run.bin / "gh", run.bin / "claude", kit_source)
 
 
-def scenario_guard_version(c: Ctx) -> None:
-    run = c.run()
-    guard_version_scenario.guard_version_scenario(c.root / "guard-version", run.step, run.env(), run.bin / "hermes", kit_source)
-
-
-def scenario_guard_cards(c: Ctx) -> None:
-    guard_version_scenario.guard_cards_scenario(c.run())
-
-
 def scenario_install_python(c: Ctx) -> None:
     run = c.run()
     refresh_scenario.install_python_scenario(c.root / "install-python", run.step, run.env(), run.bin / "hermes", kit_source)
@@ -5379,8 +5369,6 @@ SCENARIOS: dict[str, Callable[[Ctx], None]] = {
     "refresh": scenario_refresh,
     "refresh-claude": scenario_refresh_claude,
     "install-python": scenario_install_python,
-    "guard-version": scenario_guard_version,
-    "guard-cards": scenario_guard_cards,
     "provider": lambda c: provider_scenario(c.run(), c.root / "provider"),
     "runner": lambda c: runner_scenario(c.run(), c.root / "runner"),
     "profile-approval": lambda c: profile_approval_scenario(c.run(), c.root / "profile-approval"),

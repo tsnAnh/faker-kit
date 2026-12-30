@@ -35,7 +35,6 @@ if (HERE.parent / "vendor").is_dir() and str(HERE.parent / "vendor") not in sys.
 
 import faker_kit_aftermath as after
 import faker_kit_ci_red as red
-import faker_kit_guard_versions as guard_versions
 import faker_kit_main_red as main_red
 import faker_kit_told as told_store
 import yaml
@@ -268,7 +267,7 @@ from faker_kit_mockup import MOCKUP_HANDOFF, changes_notice, delivered, is_mocku
 from faker_kit_packet import PacketError, answered, keeps_off_mac, owner_decisions_line, packet_of, parse_packet, with_answer
 from faker_kit_passes import CLAIMS_SHARE, WATCH_SHARE, Budget, Checkpoint, out_of_time
 from faker_kit_pickup import BACKEND_FIELD, DEFAULT_T3CODE, T3CODE_BACKEND, Slots, abandoned_after_steer, pickup_candidates, read_pickup, running_units, slots, t3code_slots, write_pickup
-from faker_kit_profiles import PLUGIN, Profiles
+from faker_kit_profiles import Profiles
 from faker_kit_prompt import brief_notice, ci_wait_notice, describe, placeholder_status, prompt_of, status_footer
 from faker_kit_public_path import Redirected, diagnose
 from faker_kit_quiet import QuietWork, quiet_work
@@ -1282,10 +1281,7 @@ class Kit:
         repos = {name: str(bot.repo) for name, bot in self.policy().projects().items()}
         gh = {project: Gh(self.home, caller.name, repo, self.run) for project, repo in repos.items()}
         bots = [(bot.name, str(bot.project)) for bot in self.policy().projects().values() if bot.project not in self.hidden_projects()]
-        held, notices = self.held_merge_cards(caller)
-        found = owner_story(self.home, bots, told, self.now(), lambda project, job: gh[project].job_log(job, LOG_READ_BYTES, LOG_READ_SECONDS), held)
-        if notices:
-            found = {**found, "stale_guard": notices}
+        found = owner_story(self.home, bots, told, self.now(), lambda project, job: gh[project].job_log(job, LOG_READ_BYTES, LOG_READ_SECONDS))
         quiet = self.quiet_work(caller)
         return {**found, "story": [*found["story"], *quiet.untold(told)], "forget": [*found["forget"], *quiet.gone(told)]} if quiet is not None else found
 
@@ -2054,24 +2050,13 @@ class Kit:
             for bot in sorted(policy.projects().values(), key=lambda b: b.project or ""):
                 if bot.project not in hidden:
                     lines.append(self.project_line(bot))
-            lines += [guard_versions.notice(bot) for bot in self.older_guards(list(policy.bots))]
             return lines or ["no projects"]
         gh = Gh(self.home, caller.name, str(caller.repo), self.run)
         default = gh.default_branch()
         own = [pull for pull in gh.open_pulls() if not from_fork(pull)]
         finder = self.pull_finder(caller)
         holder = self.pull_holder(caller, gh)
-        lines = [self.pr_line(gh, pull, default, finder, holder) for pull in own[:STATUS_PRS]] or ["no open pull requests"]
-        return [*lines, *(guard_versions.notice(bot) for bot in self.older_guards([caller.name]))]
-
-    def older_guards(self, bots: list[str]) -> list[str]:
-        return guard_versions.older_bots(self.home, self.root, self.pkg / "plugin" / PLUGIN, bots)
-
-    def held_merge_cards(self, caller: Bot) -> tuple[set[str], list[str]]:
-        projects = {str(bot.project): bot.name for bot in self.policy().projects().values()}
-        older = self.older_guards(sorted({caller.name, *projects.values()}))
-        held = {project for project, bot in projects.items() if bot in older or caller.name in older}
-        return held, [guard_versions.notice(bot) for bot in older]
+        return [self.pr_line(gh, pull, default, finder, holder) for pull in own[:STATUS_PRS]] or ["no open pull requests"]
 
     def pull_finder(self, bot: Bot) -> Callable[[dict], str | None]:
         owners: PullOwners | None = None
@@ -2458,18 +2443,9 @@ class Kit:
         if action == "digest":
             checked = self.loop_check(caller, budget=budget)
             digest = CardLoop(self.visible_kanban(caller), self.home, caller.name, self.role_repos(caller)).digest(self.now())
-            return {**digest, **reconciled, **self.stale_guard_fields(caller), "check": checked["lines"], "finished": finished_units(self.review_cards(caller)),
+            return {**digest, **reconciled, "check": checked["lines"], "finished": finished_units(self.review_cards(caller)),
                     "partial": bool(reconciled["reconcile"]["partial"] or checked["partial"]), "check_unreached": checked["unreached"]}
-        shown = CardLoop(self.visible_kanban(caller), self.home, caller.name, self.role_repos(caller)).show(everything)
-        held, notices = self.held_merge_cards(caller)
-        if not notices:
-            return shown
-        offered = [part for part in shown["to_report"] if part["state"] != "ready-to-merge" or part["project"] not in held]
-        return {**shown, "to_report": offered, "stale_guard": notices}
-
-    def stale_guard_fields(self, caller: Bot) -> dict:
-        notices = self.held_merge_cards(caller)[1]
-        return {"stale_guard": notices} if notices else {}
+        return CardLoop(self.visible_kanban(caller), self.home, caller.name, self.role_repos(caller)).show(everything)
 
     def unit_evidence(self, caller: Bot, target: int | str, state: str | None, prs: list[int], waits_on: str | None, reported: bool, evidence: list[str] | None) -> dict:
         if state or prs or waits_on or reported:
@@ -4099,7 +4075,7 @@ class Kit:
         subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "gateway", "restart", "--worker", "--run-id", run_id, "--drain", str(drain)],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
-    def gateway_command(self, action: str, drain: int, worker_id: str | None, if_stale: bool = False) -> list[str]:
+    def gateway_command(self, action: str, drain: int, worker_id: str | None) -> list[str]:
         restart = GatewayRestart(self.home, lambda: (lambda p: clean(p, self.secrets_known()) if p else None)(self.restart_gateway(None)),
                                  self.gateway_answers, self.now, self.sleep, self.monotonic, self.process_rows)
         if action == "status":
@@ -4110,12 +4086,6 @@ class Kit:
             return [line]
         if not 0 <= drain <= DRAIN_MAX:
             raise Refused(f"--drain takes 0 to {DRAIN_MAX} seconds")
-        if if_stale:
-            older = self.older_guards(list(self.policy().bots))
-            if not older:
-                return []
-            self.gateway_spawn(secrets.token_hex(8), drain)
-            return [f"asked the gateway to restart once no turn is running, so {', '.join(older)} load the installed faker-kit guard"]
         result = restart.work(worker_id or "", drain) if worker_id is not None else restart.follow(drain, self.gateway_spawn)
         if result.get("state") not in ("ok", "joined", "requested", "running"):
             raise Refused(str(result.get("line")))
@@ -4995,7 +4965,6 @@ def parser() -> argparse.ArgumentParser:
                          "status prints whether the gateway answers and how the last restart ended")
     cmd.add_argument("action", choices=["restart", "status"])
     cmd.add_argument("--drain", type=int, default=DRAIN_DEFAULT, help=f"seconds to wait for running kit commands before restarting anyway (0 to {DRAIN_MAX}, default {DRAIN_DEFAULT})")
-    cmd.add_argument("--if-stale", action="store_true", help="restart: only when a bot runs an older faker-kit guard than the installed one; return without waiting for the restart")
     cmd.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     cmd.add_argument("--run-id", default="", help=argparse.SUPPRESS)
     cmd = sub.add_parser("andon")
@@ -5200,7 +5169,7 @@ def run_command(args: argparse.Namespace, kit: Kit, who: str, stdin: IO[bytes]) 
             raise Refused("batch runs in a project bot's job")
         return run_batch_command(kit, caller.name, stdin)
     if args.command == "gateway":
-        return kit.gateway_command(args.action, args.drain, args.run_id or "worker" if args.worker else None, args.if_stale)
+        return kit.gateway_command(args.action, args.drain, args.run_id or "worker" if args.worker else None)
     if args.command == "andon":
         return kit.andon_command(caller, args.action, args.reason)
     return run_runner(args)
