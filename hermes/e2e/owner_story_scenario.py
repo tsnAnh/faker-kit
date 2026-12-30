@@ -198,6 +198,18 @@ def owner_story_scenario(run: Run, check_run: Callable[..., dict]) -> None:
     run.step("guard version: with both bots on the installed guard the merge card is offered again", rows_held.get(73, {}).get("events") == ["owner-decides"] and said == "",
              json.dumps(rows_held)[:200] + said[:300])
 
+    def parts_to_report(chief_guard: Path) -> list[int]:
+        with guard_host.gateway(root, run.env()) as box:
+            box.load(CHIEF, chief_guard)
+            box.load(BOT, guard)
+            done = run.kit("loop", "show", "--all", bot=CHIEF)
+            return [part["id"] for part in json.loads(done[1])["to_report"]] if done[0] == 0 else [done[2]]
+
+    made = run.kit("loop", "set", "1", "--state", "ready-to-merge", "--pr", "73", bot=CHIEF)
+    offered, withheld = parts_to_report(guard), parts_to_report(earlier)
+    run.step("guard version: a part ready to merge leaves the chief's to_report while its guard is older and comes back once it is current",
+             made[0] == 0 and offered == [1] and withheld == [], made[2] + json.dumps([offered, withheld]))
+
     spent = [f"{PROJECT}#73|red|1", *(f"{PROJECT}#73|msg|{n}" for n in range(1, 5))]
     past = alone(held[73], told=spent).get(73, {})
     run.step("loop story: the question only the owner can answer is asked even after the pull request spent its four messages, alone and once",

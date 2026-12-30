@@ -22,6 +22,7 @@ from faker_kit_story import (
     Seen,
     decide,
     seen_of,
+    without,
 )
 
 KIT_OWNED = True
@@ -128,12 +129,14 @@ def conflict_story(home: Path, bots: list[tuple[str, str]], told: set[str], now:
             for bot, project in bots for row in snapshot_conflicts(home, bot, project, now) if row["key"] not in told]
 
 
-def owner_story(home: Path, bots: list[tuple[str, str]], told: set[str], now: float, read: LogReader) -> dict:
+def owner_story(home: Path, bots: list[tuple[str, str]], told: set[str], now: float, read: LogReader, held: set[str]) -> dict:
     rows, scopes = [], []
     for bot, project in bots:
         for seen in snapshot_rows(home, bot, project, now):
             scopes.append(f"{seen.project}#{seen.number}")
             story = decide(seen, f"{seen.project}#{seen.number}", told)
+            if story is not None and seen.project in held:
+                story = without(story, OWNER_DECIDES)
             if story is None:
                 continue
             rows.append({"project": seen.project, "pr": seen.number, "unit": seen.unit, "url": seen.url, "events": list(story.events), "failed": list(seen.failed),
