@@ -339,6 +339,7 @@ from faker_kit_t3code import (
     check_t3code_backend,
     held_t3code,
     mapped_project,
+    newest_for,
     parse_settings,
     requested_selection,
     unit_id,
@@ -703,7 +704,8 @@ class Kit:
             checks.run(lambda: self.launch_preflight(caller, target, dispatch, brief_file, check or show_prompt))
             checks.run(lambda: pick_factory(dispatch, self.backends(caller.name if caller else "default", brief_file)))
             if dispatch.backend == T3CODE_BACKEND:
-                checks.run(lambda: requested_selection(parse_settings(dispatch.t3code, dispatch.default_branch), instance, model, effort, review))
+                checks.run(lambda: requested_selection(parse_settings(dispatch.t3code, dispatch.default_branch), instance, model, effort,
+                                                       newest_for(self.home, caller.name if caller else "default", unit_id(Path(brief_file).name), self.now), review))
         if dispatch is not None and dispatch.ignored_limits:
             checks.note(IGNORED_LIMIT_NOTICE.format(keys=" and ".join(dispatch.ignored_limits)))
         session_unit = self.prompt_unit(brief_file)

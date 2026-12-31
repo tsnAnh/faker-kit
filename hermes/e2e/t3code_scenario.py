@@ -44,6 +44,14 @@ def remove_dispatch(run: Run) -> None:
     run.update_gh(lambda state: state["files"].pop(".agents/dispatch.json", None))
 
 
+def seed_catalog(run: Run, bot: str) -> None:
+    models = [{"id": "claude-sonnet-5-5"}, {"id": "claude-opus-5-5"}]
+    catalog = {"at": run.clock, "providers": [{"providerInstanceId": PROVIDER, "driverKind": PROVIDER, "models": models}]}
+    folder = run.team / "t3-catalogs"
+    folder.mkdir(mode=0o700, exist_ok=True)
+    (folder / f"{bot}.json").write_text(json.dumps(catalog))
+
+
 def claude_calls(run: Run) -> int:
     return len(run.claude_log.read_text().splitlines()) if run.claude_log.exists() else 0
 
@@ -626,6 +634,7 @@ def override_cases(run: Run, host: Host, bot: str, real: float) -> None:
 
     guard_file.write_text(kept_guard)
     bots_file.write_text(kept_bots.replace("bots:\n", f"bots:\n  {CHIEF}:\n    role: chief\n  sep-crm:\n    role: project\n    project: crm\n    repo: acme/crm\n", 1))
+    seed_catalog(run, CHIEF)
     refused_chief = prepare(run, "automap-chief.md", unit, CHIEF, writer=bot)
     mapped_chief = t3map("acme/shop", MAP_UUID, good, CHIEF)
     launched = prepare(run, "automap-chief.md", unit, CHIEF, writer=bot)
@@ -780,6 +789,9 @@ def override_cases(run: Run, host: Host, bot: str, real: float) -> None:
         code, out, err = prepare(run, name, unit, who, *flags)
         return code == 0 and needle in str(out.get("notice", "")) and out.get("backend") == backend, f"{label}: {err[:140] or str(out.get('notice'))[:140]}"
 
+    seed_catalog(run, BOOTSTRAP)
+    seed_catalog(run, "default")
+    seed_catalog(run, bot)
     reasons = [
         ignored("a bootstrap bot", "override-bootstrap.md", BOOTSTRAP, *flag, needle="--backend t3code ignored: only a project bot launching its own repository passes it"),
         ignored("another project", "override-other.md", bot, *flag, "--project", "crm", needle="--backend t3code ignored: only a project bot launching its own repository passes it"),
@@ -837,6 +849,7 @@ def summary_rule_cases(run: Run, bot: str, printed: dict) -> None:
 def t3code_scenario(run: Run, bot: str) -> None:
     real = time.time()
     run.clock = real
+    seed_catalog(run, bot)
     refusal_cases(run, bot)
     brief_refusals(run, bot)
     printed = launch_output(run, bot, real)

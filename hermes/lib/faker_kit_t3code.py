@@ -9,7 +9,22 @@ from pathlib import Path
 from faker_kit_attachments import Attachment
 from faker_kit_cloud import EFFORT_LEVELS
 from faker_kit_gh import Refused
-from faker_kit_guard.t3code import LAUNCH_TOOL, LAUNCH_TTL_SECONDS, RECORD_KEEP_SECONDS, RECORD_VERSION, launches_dir, listing_digest, locked, message_digest, read_record, record_path, write_private
+from faker_kit_guard.t3code import (
+    CATALOG_TOOL,
+    LAUNCH_TOOL,
+    LAUNCH_TTL_SECONDS,
+    LIST_TTL_SECONDS,
+    RECORD_KEEP_SECONDS,
+    RECORD_VERSION,
+    catalog_path,
+    launches_dir,
+    listing_digest,
+    locked,
+    message_digest,
+    read_record,
+    record_path,
+    write_private,
+)
 from faker_kit_launch import DISPATCH_FILE, Dispatch, LaunchResult
 from faker_kit_review import REVIEW_MODES, Review
 from faker_kit_sign_ins import T3_SIGN_IN, day
@@ -33,8 +48,11 @@ DATE_SUFFIX = re.compile(r"-[0-9]{8}\Z")
 ORIGIN_PREFIX = "origin/"
 VERIFIED, MISMATCH, UNOBSERVABLE = "verified", "mismatch", "unobservable"
 DEFAULT_PROVIDER = "claudeAgent"
-DEFAULT_MODEL = "claude-sonnet-5-5"
-MODEL_ALIASES = {DEFAULT_PROVIDER: {"sonnet": DEFAULT_MODEL, "opus": "claude-opus-5-5"}}
+DEFAULT_FAMILY = "sonnet"
+FAMILIES = (DEFAULT_FAMILY, "opus")
+RELEASE = re.compile(r"\Aclaude-(?P<family>[a-z]+)-(?P<major>[0-9]{1,3})(?:-(?P<minor>[0-9]{1,3}))?(?:-(?P<date>[0-9]{8}))?\Z")
+PREVIEW_LABEL = re.compile(r"(?i)\b(preview|beta|experimental)\b")
+CATALOG_STEP = f"call {CATALOG_TOOL} with no search and no environmentId, then run this launch again, or pass --model with a full claude- name"
 READ_TOOL = "mcp__t3code__t3_thread_read"
 ATTACH_TOOL = "mcp__t3code__t3_thread_send_attachments"
 READ_BACK_BYTES = 1_000_000
@@ -77,18 +95,64 @@ def unsupported(what: str, why: str) -> Refused:
     return Refused(f"{what} is not supported on T3 Code, so nothing was prepared and no other value is used: {why}")
 
 
-def requested_selection(settings: T3Settings, instance: str | None, model: str | None, effort: str | None, review: bool = False) -> Selection:
+def no_latest(instance: str, family: str, why: str) -> Refused:
+    return Refused(f"cannot pick the latest {family} on T3 Code instance {shown(instance)}, so nothing was prepared and no other model or instance is used: {why}")
+
+
+def latest_model(home: Path, bot: str, instance: str, family: str, now: float) -> str:
+    snapshot = read_record(catalog_path(home, bot))
+    at = snapshot.get("at") if snapshot else None
+    providers = snapshot.get("providers") if snapshot else None
+    if not isinstance(at, (int, float)) or not isinstance(providers, list) or not 0 <= now - at < LIST_TTL_SECONDS:
+        raise no_latest(instance, family, f"the kit holds no T3 model catalog from the last {LIST_TTL_SECONDS // 60} minutes; {CATALOG_STEP}")
+    entry = next((item for item in providers if isinstance(item, dict) and item.get("providerInstanceId") == instance), None)
+    if entry is None or entry.get("driverKind") != DEFAULT_PROVIDER:
+        raise no_latest(instance, family, f"the T3 model catalog holds no Claude instance of that id; {CATALOG_STEP}")
+    models = entry.get("models")
+    if not isinstance(models, list) or not models:
+        raise no_latest(instance, family, f"the T3 model catalog lists no models for it; {CATALOG_STEP}")
+    releases: list[tuple[int, int, str, str]] = []
+    for item in models:
+        slug = item.get("id") if isinstance(item, dict) else None
+        found = RELEASE.match(slug) if isinstance(slug, str) else None
+        if found and found["family"] == family and not PREVIEW_LABEL.search(str(item.get("label") or "")):
+            releases.append((int(found["major"]), int(found["minor"] or 0), found["date"] or "99999999", found.string))
+    if not releases:
+        raise no_latest(instance, family, f"the T3 model catalog lists no stable {family} release for it; {CATALOG_STEP}")
+    return max(releases)[3]
+
+
+def asked_family(settings: T3Settings, model: str | None) -> str | None:
+    asked = model or settings.model or DEFAULT_FAMILY
+    return asked if asked in FAMILIES else None
+
+
+def prepared_model(home: Path, bot: str, unit: str, instance: str, family: str, now: float) -> str | None:
+    for path in launches_dir(home, bot).glob("*.json"):
+        record = read_record(path)
+        created = record.get("created") if record else None
+        call = record.get("call") if record else None
+        selection = call.get("modelSelection") if isinstance(call, dict) else None
+        if (record and record.get("unit") == unit and record.get("family") == family and record.get("used") is False
+                and isinstance(created, (int, float)) and 0 <= now - created < LAUNCH_TTL_SECONDS
+                and isinstance(selection, dict) and selection.get("instanceId") == instance and isinstance(model := selection.get("model"), str)):
+            return model
+    return None
+
+
+def requested_selection(settings: T3Settings, instance: str | None, model: str | None, effort: str | None, newest: Callable[[str, str], str], review: bool = False) -> Selection:
     if instance is not None and not SLUG.match(instance):
         raise unsupported("--instance", "pass the provider instance id T3 Code shows")
+    family = asked_family(settings, model)
     if model is None:
-        chosen = settings.model or DEFAULT_MODEL
         chosen_instance = instance or settings.provider or DEFAULT_PROVIDER
+        chosen = newest(chosen_instance, family) if family else str(settings.model)
     else:
-        chosen = model if model.startswith("claude-") and SLUG.match(model) else MODEL_ALIASES[DEFAULT_PROVIDER].get(model, "")
-        if not chosen:
+        if not family and not (model.startswith("claude-") and SLUG.match(model)):
             raise unsupported(f"--model {shown(model)}", "it has no verified T3 slug; pass sonnet, opus or the full claude- name from T3's model list")
-        configured = settings.provider if (settings.model or "").startswith("claude-") else None
+        configured = settings.provider if (settings.model or "").startswith("claude-") or settings.model in FAMILIES else None
         chosen_instance = instance or configured or DEFAULT_PROVIDER
+        chosen = newest(chosen_instance, family) if family else model
     claude = chosen.startswith("claude-")
     if effort is not None and (effort not in EFFORT_LEVELS or not claude):
         raise unsupported(f"--effort {shown(effort)}", f"a claude- model takes one of {', '.join(EFFORT_LEVELS)}")
@@ -344,10 +408,15 @@ def verify_thread(home: Path, bot: str, unit: str, raw: bytes) -> dict[str, obje
     return {**report, "status": "not_verified", "unverified": missing, "note": note}
 
 
+def newest_for(home: Path, bot: str, unit: str, now: Callable[[], float]) -> Callable[[str, str], str]:
+    return lambda instance, family: prepared_model(home, bot, unit, instance, family, now()) or latest_model(home, bot, instance, family, now())
+
+
 class T3CodeLauncher:
     def __init__(self, settings: T3Settings, home: Path, bot: str, unit: str, now: Callable[[], float], instance: str | None = None, review: Review | None = None) -> None:
         self.settings, self.home, self.bot, self.unit, self.now = settings, home, bot, unit, now
         self.instance, self.review = instance, review
+        self.newest = newest_for(home, bot, unit, now)
 
     def base_ref(self) -> str:
         if self.review is None or self.review.ref is None:
@@ -369,7 +438,7 @@ class T3CodeLauncher:
             args.update(REVIEW_MODES)
         return args
 
-    def record(self, repo: str, digest: str, prepared: dict[str, object]) -> str | None:
+    def record(self, repo: str, digest: str, prepared: dict[str, object], family: str | None) -> str | None:
         now = self.now()
         directory = launches_dir(self.home, self.bot)
         try:
@@ -383,7 +452,7 @@ class T3CodeLauncher:
                     return REPRINTED_NOTE
                 write_private(record_path(self.home, self.bot, digest), {
                     "version": RECORD_VERSION, "prompt_sha256": digest, "bot": self.bot, "repo": repo, "unit": self.unit, "created": now,
-                    "used": False, "project_is_path": self.settings.project_is_path, "call": prepared,
+                    "used": False, "project_is_path": self.settings.project_is_path, "call": prepared, "family": family,
                 })
                 return REPLACED_NOTE if dropped else None
         except OSError as err:
@@ -416,9 +485,9 @@ class T3CodeLauncher:
                 continue
 
     def start(self, repo: str, prompt: str, _workdir: Path, model: str | None, effort: str | None, /, attachments: tuple[Attachment, ...] = ()) -> LaunchResult:
-        selection = requested_selection(self.settings, self.instance, model, effort, self.review is not None)
+        selection = requested_selection(self.settings, self.instance, model, effort, self.newest, self.review is not None)
         prepared = self.prepared_args(selection)
-        again = self.record(repo, message_digest(prompt), prepared)
+        again = self.record(repo, message_digest(prompt), prepared, asked_family(self.settings, model))
         fields: dict[str, object] = {"unit": self.unit, "call": {"tool": LAUNCH_TOOL, "args": {**prepared, "message": prompt}}}
         if self.settings.project_is_path:
             fields["resolve_project"] = {
