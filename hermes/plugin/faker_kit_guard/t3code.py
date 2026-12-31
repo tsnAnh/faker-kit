@@ -13,6 +13,9 @@ PREFIX = "mcp__t3code__"
 LAUNCH_TOOL = f"{PREFIX}t3_thread_launch"
 SEND_TOOL = f"{PREFIX}t3_thread_send"
 LIST_TOOL = f"{PREFIX}t3_project_list"
+CATALOG_TOOL = f"{PREFIX}orchestrator_capabilities"
+CATALOGS = "t3-catalogs"
+CATALOG_KEYS = ("result", "structuredContent", "data")
 LISTS = "t3-lists"
 LISTS_KEPT = 5
 LIST_TTL_SECONDS = 3600
@@ -188,6 +191,42 @@ def note_project_list(home: Path, bot: str, result: object, now: float) -> None:
 def seen_project_list(home: Path, bot: str, digest: str, now: float) -> bool:
     entries = list_entries(home / LISTS / f"{bot}.json")
     return any(0 <= now - float(str(entry["at"])) < LIST_TTL_SECONDS and isinstance(digests := entry.get("digests"), list) and digest in digests for entry in entries)
+
+
+def capability_providers(result: object, depth: int = 0) -> list[object] | None:
+    if isinstance(result, str):
+        try:
+            result = json.loads(result)
+        except ValueError:
+            return None
+    if not isinstance(result, dict):
+        return None
+    providers = result.get("providers")
+    if isinstance(providers, list):
+        return providers
+    if depth < LISTING_DEPTH:
+        for key in CATALOG_KEYS:
+            found = capability_providers(result.get(key), depth + 1)
+            if found is not None:
+                return found
+    return None
+
+
+def catalog_path(home: Path, bot: str) -> Path:
+    return home / CATALOGS / f"{bot}.json"
+
+
+def note_catalog(home: Path, bot: str, args: dict[str, object], result: object, now: float) -> None:
+    # A search narrows the models and environmentId reads another machine: neither is this machine's catalog.
+    if args.get("search") or args.get("environmentId"):
+        return
+    providers = capability_providers(result)
+    if providers is None:
+        return
+    folder = home / CATALOGS
+    folder.mkdir(mode=0o700, exist_ok=True)
+    with locked(folder):
+        write_private(catalog_path(home, bot), {"at": now, "providers": providers})
 
 
 def started_threads(home: Path, bot: str) -> dict[str, str]:

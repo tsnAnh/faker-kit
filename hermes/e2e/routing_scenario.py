@@ -7,7 +7,7 @@ from types import ModuleType
 from typing import TYPE_CHECKING
 
 import dispatch_skill
-from t3code_scenario import DEFAULT_SELECTION, GOOD, LAUNCH, MAPPED_PROJECT, NO_PROJECT, SHOP_PROJECT, claude_calls, dispatch, records, remove_dispatch
+from t3code_scenario import DEFAULT_SELECTION, GOOD, LAUNCH, MAPPED_PROJECT, NO_PROJECT, SHOP_PROJECT, claude_calls, dispatch, records, remove_dispatch, seed_catalog
 
 if TYPE_CHECKING:
     from run_dispatch_e2e import Run
@@ -45,6 +45,7 @@ def mac(printed: dict, project: str) -> bool:
 def routing_scenario(run: Run, routing: ModuleType) -> None:
     forms = ("`NEEDS-MAC-TEST: yes <reason>`", "`NEEDS-MAC-TEST: no <reason>`", '"NEEDS-MAC-TEST: no docs only"', '"NEEDS-MAC-TEST: yes SwiftUI settings screen"', routing.MAC_TEST_RULE)
     run.clock = time.time()
+    seed_catalog(run, "meo-beo")
     kit_held(run)
     start, kept = claude_calls(run), len(records(run, "meo-beo"))
 
@@ -118,6 +119,7 @@ def routing_scenario(run: Run, routing: ModuleType) -> None:
     code, mismatched, err = launch(run, "mismatch-no.md", "NEEDS-MAC-TEST: no docs only", flags=("--backend", "t3code"))
     code2, forced, err2 = launch(run, "mismatch-yes.md", "NEEDS-MAC-TEST: yes SwiftUI settings screen", flags=("--backend", "t3code"))
     run.clock += 3601
+    seed_catalog(run, "meo-beo")
     code3, plain, err3 = launch(run, "mismatch-yes.md", "NEEDS-MAC-TEST: yes SwiftUI settings screen")
     code4, other, err4 = launch(run, "mismatch-value.md", "NEEDS-MAC-TEST: no docs only", flags=("--backend", "codex"))
     run.step("needs-mac-test routing: --backend t3code on a no brief or another --backend value is ignored with a notice and the unit launches on cloud; on a yes brief it changes nothing",

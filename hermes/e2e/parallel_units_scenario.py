@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 from kanban_scenario import BOT, PROJECT, Board, commit_of, head_of, json_of
 from pickup_scenario import card_body, cron
+from t3code_scenario import seed_catalog
 
 if TYPE_CHECKING:
     from run_dispatch_e2e import Run
@@ -21,6 +22,7 @@ UNITS = 20
 def parallel_units_scenario(run: Run) -> None:
     guard = run.team / "guard.yaml"
     board = Board(run)
+    seed_catalog(run, BOT)
     (run.team / "kanban-cutover.json").write_text(json.dumps({"at": run.clock, "board": "default", "parts": [], "units": {}}))
 
     def project(*argv: str, env: dict[str, str] | None = None) -> tuple[int, str, str]:

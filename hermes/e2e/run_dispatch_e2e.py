@@ -71,6 +71,7 @@ import session_ci_scenario
 import session_conflicts_scenario
 import session_summary_scenario
 import summary_items_scenario
+import t3_latest_scenario
 import t3code_scenario
 import tooling_scenario
 import wake_gate_scenario
@@ -5395,6 +5396,7 @@ SCENARIOS: dict[str, Callable[[Ctx], None]] = {
     "playbook-paths": lambda c: tooling_scenario.playbook_paths_scenario(c.root / "playbook-paths", c.recorder().step),
     "guard": scenario_guard,
     "t3code": lambda c: t3code_scenario.t3code_scenario(c.run(), BOT),
+    "t3-latest": lambda c: t3_latest_scenario.t3_latest_scenario(c.run(), BOT),
     "import": lambda c: import_scenario.import_scenario(c.run()),
     "owner-merge": scenario_owner_merge,
     "kanban": lambda c: kanban_scenario.kanban_scenario(c.run(), faker_kit.Loop, faker_kit.LoopError),
