@@ -49,8 +49,8 @@ Read `/pstack:faker-mode` in full and follow it. This skill adds to it and wins 
 ## Ship loop
 
 1. Pull the latest `main` before you build, measure or judge the current state.
-2. Open a PR into `main` with `gh`, ready for review and not a draft. Merge only when the user says merge.
-3. Wait for CI before you merge. If CI fails because of billing, or the user says to skip it, run the project's checks on this Mac, merge when they pass, and say CI was not used.
+2. Open a PR into `main` with `gh`, ready for review and not a draft. Merge only when the user says merge. If the repo names its own merge command, such as `faker-kit merge` in faker-kit, merge only through that command.
+3. Wait for CI before you merge. If CI fails because of billing, or the user says to skip it, run the project's checks on this Mac, merge when they pass, and say CI was not used. This does not apply in a repo whose merge command or rules need a passing CI run. There, stop and tell the user.
 4. After the merge, fast-forward local `main` and deploy staging with the project's deploy script. Report its smoke result.
 5. For a test on the user's phone, install a debug build from the latest `main`. Use a throwaway bundle ID when signing gets in the way. Say which commit is on the phone.
 6. For a store build, bump the build number in its own commit (`chore(ios): build N`) and build from a clean worktree at the commit you ship. Upload to TestFlight or Play internal testing unless the user names production.
