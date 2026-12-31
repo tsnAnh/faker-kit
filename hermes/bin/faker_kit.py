@@ -132,7 +132,7 @@ from faker_kit_cron_list import cron_copies, cron_jobs
 from faker_kit_env import CLAUDE_CONFIG_DIR, EnvFileError, parse_env_file, set_env, use_bot_env
 from faker_kit_external import ACTIONS as EXTERNAL_ACTIONS
 from faker_kit_external import Caller as ExternalCaller
-from faker_kit_external import ExternalRefused, Lifecycle, contract, external_ref, owner_route_refusal
+from faker_kit_external import ExternalRefused, Lifecycle, contract, external_ref, owner_route_refusal, release_takeover_launch
 from faker_kit_gateway import DRAIN_DEFAULT, DRAIN_MAX, GatewayRestart, last_line, process_listing
 from faker_kit_gh import NAME, Coded, Gh, Refused, Runner, SharedReads, credential_problem, credential_state, fix_git_protocol, run_gh, scrub
 from faker_kit_guard.policy import (
@@ -691,14 +691,21 @@ class Kit:
                 raise Refused(f"the payload file {path} is not a regular file; nothing was changed")
             return handle.read(EXTERNAL_PAYLOAD_BYTES + 1)
 
-    def external_refusal(self, route: str, card: Card | None = None, brief: str | None = None, origin: str | None = None) -> str | None:
+    def external_refusal(self, route: str, card: Card | None = None, brief: str | None = None, origin: str | None = None, bot: Bot | None = None, claim: bool = False) -> str | None:
         fields = card.header.fields if card is not None and card.header is not None else {}
-        return owner_route_refusal(self.home, route, external_ref(fields, brief), origin or fields.get("Origin"))
+        who = ExternalCaller(bot.name, str(bot.project), str(bot.repo)) if bot is not None else None
+        return owner_route_refusal(self.home, route, external_ref(fields, brief), origin or fields.get("Origin"), who, self.now(), claim)
 
-    def refuse_external(self, route: str, card: Card | None = None, brief: str | None = None, origin: str | None = None) -> None:
-        problem = self.external_refusal(route, card, brief, origin)
+    def refuse_external(self, route: str, card: Card | None = None, brief: str | None = None, origin: str | None = None, bot: Bot | None = None, claim: bool = False) -> None:
+        problem = self.external_refusal(route, card, brief, origin, bot, claim)
         if problem:
             raise Refused(problem)
+
+    def release_external(self, target: Bot, card: Card | None, brief: str | None) -> None:
+        ref = external_ref(card.header.fields if card is not None and card.header is not None else {}, brief)
+        if ref is not None:
+            with contextlib.suppress(ExternalRefused):
+                release_takeover_launch(self.home, ref, ExternalCaller(target.name, str(target.project), str(target.repo)), self.now())
 
     def launch(self, caller: Bot | None, project: str | None, brief_file: str, model: str | None = None, effort: str | None = None,
                check: bool = False, show_prompt: bool = False, backend: str | None = None, origin: str | None = None, instance: str | None = None) -> dict:
@@ -756,11 +763,11 @@ class Kit:
         session_unit = self.prompt_unit(brief_file)
         if session_unit is not None:
             checks.run(partial(self.refuse_reserved, session_unit))
-        checks.run(partial(self.refuse_external, "review" if review else "launch", None, text, origin))
+        checks.run(partial(self.refuse_external, "review" if review else "launch", None, text, origin, target))
         history = self.previous_attempts(caller, target, session_unit, text, checks)
         held = self.held_t3_launch(caller, target, session_unit, dispatch)
         unit_card_found = held or self.launch_card(caller, target, brief_file, dispatch, checks, touches)
-        checks.run(partial(self.refuse_external, "review" if review else "launch", unit_card_found[1] if unit_card_found is not None else None, text, origin))
+        checks.run(partial(self.refuse_external, "review" if review else "launch", unit_card_found[1] if unit_card_found is not None else None, text, origin, target))
         if mockup:
             checks.run(partial(self.require_owner_decision, unit_card_found))
         if review and unit_card_found is not None and unit_card_found[1].header is not None and unit_card_found[1].header.fields.get("Outcome") != "verified":
@@ -803,9 +810,12 @@ class Kit:
         claim = self.claim_for_launch(target, unit_card_found[0], unit_card_found[1], f"{dispatch.backend} launch {digest}", extra, heads) if unit_card_found is not None and held is None else None
         reports = SessionReports(self.home, target.name, self.now)
         earlier = reports.launch(str(session_unit), nonce) if nonce and claim is not None else None
+        external_card = unit_card_found[1] if unit_card_found is not None else None
         try:
+            self.refuse_external("review" if review else "launch", external_card, text, origin, target, claim=True)
             result = launcher.start(repo, prompt, workdir, model, effort, files if refs else ())
         except BaseException as err:
+            self.release_external(target, external_card, text)
             if nonce and claim is not None:
                 reports.restore(str(session_unit), earlier)
             if claim is not None and unit_card_found is not None:

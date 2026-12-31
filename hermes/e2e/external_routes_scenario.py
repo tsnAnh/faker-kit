@@ -150,12 +150,68 @@ def owner_routes(run: Run, check_run: Callable[..., dict], workflow_run: Callabl
         through.get("ok") is True and through.get("problems") == [] and barred.get("ok") is False and claude_calls(run) == before and status_of("via-takeover") == "ready",
         json.dumps([through, barred])[:400],
     )
+    lab.policy(cap=100)
+    solo = lab.ready("q-solo")
+    add("real-solo", External=solo.id)
+    add("real-solo-again")
+    calls = claude_calls(run)
+    once = launch("real-solo")
+    again = launch("real-solo-again", f"EXTERNAL-JOB: {solo.id}")
+    run.step(
+        "external launch: a real launch of a funded takeover_ready job starts exactly one session and marks the takeover launched, and the same takeover cannot launch a second one",
+        claimed(once) and claude_calls(run) == calls + 1 and (lab.call("show", {"id": solo.id}).out or {}).get("launched") is True
+        and again[0] != 0 and "already launched once" in again[2] and claude_calls(run) == calls + 1 and not field("real-solo-again", "Run"),
+        once[2] + again[2],
+    )
+    unmetered = {
+        "no cap": ("q-nocap", lambda: lab.policy(cap=0)),
+        "revoked access": ("q-revoked", lambda: lab.policy(allow=False)),
+        "ineligible provider": ("q-provider", lambda: lab.policy(providers=("other",))),
+    }
+    for label, (evidence, spoil) in unmetered.items():
+        job = lab.ready(evidence)
+        unit = "real-" + evidence
+        add(unit, External=job.id)
+        spoil()
+        calls = claude_calls(run)
+        done = launch(unit)
+        lab.policy(cap=100)
+        run.step(
+            f"external launch: a real launch of a takeover_ready job is refused when {label}, starts no session and claims nothing, and the job stays unlaunched",
+            done[0] != 0 and "unmetered owner execution" in done[2] and claude_calls(run) == calls and status_of(unit) == "ready" and not field(unit, "Run")
+            and (lab.call("show", {"id": job.id}).out or {}).get("launched") is False,
+            done[2],
+        )
+    stripped = lab.ready("q-noledger")
+    add("real-q-noledger", External=stripped.id)
+    ledger_file = run.team / "external" / "ledger.json"
+    held = json.loads(ledger_file.read_text())
+    ledger_file.write_text(json.dumps({k: v for k, v in held.items() if k != stripped.id}))
+    calls = claude_calls(run)
+    done = launch("real-q-noledger")
+    ledger_file.write_text(json.dumps(held))
+    run.step(
+        "external launch: a real launch of a takeover_ready job with no reservation in the owner ledger is refused as unmetered and starts no session",
+        done[0] != 0 and "no reservation" in done[2] and claude_calls(run) == calls and not field("real-q-noledger", "Run"),
+        done[2],
+    )
+    running_job = lab.running("RouteRunning2")
+    add("real-running", External=running_job.id)
+    calls = claude_calls(run)
+    done = launch("real-running")
+    run.step(
+        "external launch: a real launch of a job that is still running on the requester's machine is refused and starts no session",
+        done[0] != 0 and REFUSAL in done[2] and "takeover_ready one" in done[2] and claude_calls(run) == calls and not field("real-running", "Run"),
+        done[2],
+    )
+    before_review = claude_calls(run)
     review = "\n".join(["Review the change.", "DELIVERABLE: review", "REVIEW-REF: claude/duet-x1"])
     review_check = checked(project("launch", "--brief-file", str(run.brief("review-plain.md", review + f"\nEXTERNAL-JOB: {ready.id}\n", decided=False, routed=False)), "--check"))
     plain_review = checked(project("launch", "--brief-file", str(run.brief("review-plain.md", review + "\n", decided=False, routed=False)), "--check"))
     run.step(
         "external review: a review brief of an external job is refused even for a job in takeover_ready, and the same review brief without the line raises no external refusal",
-        any("review is an owner route" in p for p in review_check.get("problems", [])) and not any("external job" in p for p in plain_review.get("problems", [])) and claude_calls(run) == before,
+        any("review is an owner route" in p for p in review_check.get("problems", [])) and not any("external job" in p for p in plain_review.get("problems", []))
+        and claude_calls(run) == before_review,
         json.dumps([review_check, plain_review])[:500],
     )
 

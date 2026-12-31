@@ -65,7 +65,7 @@ An assessment is independent of the writer (a payload carrying a `writer` is ref
 
 ## Owner routes
 
-A card with `External: <job id>`, a launch brief line `EXTERNAL-JOB: <job id>`, or an `--origin` inside the job's thread is refused on `launch`, `pickup`, `review`, `ci-repair`, `followup`, `steer`, `retry` and `verify`, including the landing verifier, which would start a cloud session on the owner's account. The one exception is `launch` while the job is `takeover_ready` or `takeover_running`. A job that cannot be read is refused.
+A card with `External: <job id>`, a launch brief line `EXTERNAL-JOB: <job id>`, or an `--origin` inside the job's thread is refused on `launch`, `pickup`, `review`, `ci-repair`, `followup`, `steer`, `retry` and `verify`, including the landing verifier, which would start a cloud session on the owner's account. The one exception is one `launch` of a job in `takeover_ready`, and only while the owner cap still holds the job's reservation, the allowlist, the provider and the requester's consent all still pass, and the takeover has not launched before. A real launch marks the job `launched` under the lock and releases the mark if the session fails to start, so a takeover launches at most once; a launch of a job in `takeover_running`, or with no reservation under an enforceable cap, is refused as unmetered. A job that cannot be read is refused.
 
 ## Approval
 
