@@ -77,6 +77,7 @@
   "guard-version": 16.0,
   "guard-cards": 12.0,
   "review": 20.0,
+  "source-only": 20.0,
   "requirements-packet": 8.0,
   "requirements-packet-rules": 8.0,
   "review-items": 20.0,

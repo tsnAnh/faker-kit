@@ -42,7 +42,7 @@ FORMS = {
     "reproduction": f'"reproduction": "<how to see the bug, one line, at most {MAX_LINE} characters>"',
     "expected_behaviour": f'"expected_behaviour": "<what should happen instead, one line, at most {MAX_LINE} characters>"',
     "decisions": f'"decisions": [{{"id": "d1", "text": "<what the owner decided>", "source": {SOURCE_FORM}, "date": "YYYY-MM-DD"}}], at most {MAX_DECISIONS}; a change needs at least one',
-    "decisions.id": '"id": "<lowercase letters, digits, - or _, at most 40, unique, e.g. d1; not-on-his-mac when the owner keeps this work off his Mac>"',
+    "decisions.id": '"id": "<lowercase letters, digits, - or _, at most 40, unique, e.g. d1; not-on-his-mac keeps it off his Mac, source-only-on-mac lets T3 Code edit, not run, it>"',
     "decisions.text": f'"text": "<what the owner decided, one line, at most {MAX_LINE} characters>"',
     "decisions.question": f'"question": "<the question the owner answered, one line, at most {MAX_LINE} characters>" (optional)',
     "decisions.date": '"date": "YYYY-MM-DD"',

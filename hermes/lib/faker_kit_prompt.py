@@ -8,6 +8,7 @@ from faker_kit_coding_rule import SESSION_CODING_FOOTER, SESSION_CODING_RULE
 from faker_kit_mockup import MOCKUP_FOOTER, MOCKUP_RULE, surface_footer
 from faker_kit_review import REVIEW_FOOTER
 from faker_kit_routing import is_review_brief
+from faker_kit_source_only import SOURCE_ONLY_FOOTER, SOURCE_ONLY_RULE
 
 BRIEF_NOTICE_CHARS = 6_000
 BRIEF_NOTICE = "brief is {chars} chars; the usual brief is under 3,000: cut recited rules and hypotheses"
@@ -87,7 +88,8 @@ def placeholder_status(url: str, unit: str, mockup: bool = False, mac_bot: str |
     return status_footer(url, unit, **STATUS_PLACEHOLDERS, mockup=mockup, mac_bot=mac_bot)
 
 
-def parts_of(brief: str, repo: str, unit: str | None = None, previous: str | None = None, status: str = "", refs: str = "", mockup: bool = False) -> list[Part]:
+def parts_of(brief: str, repo: str, unit: str | None = None, previous: str | None = None, status: str = "", refs: str = "", mockup: bool = False,
+             source_only: bool = False) -> list[Part]:
     def named(text: str) -> str:
         return text.replace(UNIT_PLACEHOLDER, unit) if unit else text
 
@@ -96,7 +98,7 @@ def parts_of(brief: str, repo: str, unit: str | None = None, previous: str | Non
                 *([Part("reference images", refs)] if refs else [])]
     footers = (("mockup rule", MOCKUP_RULE, MOCKUP_FOOTER),) if mockup else (
         ("closing summary", SUMMARY_RULE, SUMMARY_FOOTER),
-        ("CI", CI_RULE, CI_FOOTER),
+        ("source-only rule", SOURCE_ONLY_RULE, SOURCE_ONLY_FOOTER) if source_only else ("CI", CI_RULE, CI_FOOTER),
         ("faker-mode rule", FAKER_RULE, FAKER_FOOTER),
         ("coding rule", SESSION_CODING_RULE, SESSION_CODING_FOOTER),
     )
@@ -113,16 +115,18 @@ def parts_of(brief: str, repo: str, unit: str | None = None, previous: str | Non
     return [*parts, Part("status", status)] if status else parts
 
 
-def prompt_of(brief: str, repo: str, unit: str | None = None, previous: str | None = None, status: str = "", refs: str = "", mockup: bool = False) -> str:
-    return "".join(part.text for part in parts_of(brief, repo, unit, previous, status, refs, mockup))
+def prompt_of(brief: str, repo: str, unit: str | None = None, previous: str | None = None, status: str = "", refs: str = "", mockup: bool = False,
+              source_only: bool = False) -> str:
+    return "".join(part.text for part in parts_of(brief, repo, unit, previous, status, refs, mockup, source_only))
 
 
 def tokens_of(chars: int) -> int:
     return -(-chars // CHARS_PER_TOKEN)
 
 
-def describe(brief: str, repo: str, unit: str | None = None, previous: str | None = None, status: str = "", refs: str = "", mockup: bool = False) -> dict[str, object]:
-    parts = parts_of(brief, repo, unit, previous, status, refs, mockup)
+def describe(brief: str, repo: str, unit: str | None = None, previous: str | None = None, status: str = "", refs: str = "", mockup: bool = False,
+             source_only: bool = False) -> dict[str, object]:
+    parts = parts_of(brief, repo, unit, previous, status, refs, mockup, source_only)
     total = sum(len(part.text) for part in parts)
     return {
         "prompt": "".join(part.text for part in parts),

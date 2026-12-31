@@ -5437,6 +5437,7 @@ SCENARIOS: dict[str, Callable[[Ctx], None]] = {
     "open-prs": lambda c: importlib.import_module("open_prs_scenario").open_prs_scenario(c.run(), check_run, workflow_run, CI_PATH),
     "landing": lambda c: importlib.import_module("landing_scenario").landing_scenario(c.run(), MACHINE_YAML, check_run, workflow_run, CI_PATH),
     "review": lambda c: importlib.import_module("review_scenario").review_scenario(c.run()),
+    "source-only": lambda c: importlib.import_module("source_only_scenario").source_only_scenario(c.run()),
     "kanban-text": lambda c: kanban_text_scenario.kanban_text_scenario(c.run()),
     "kanban-backfill": lambda c: kanban_text_scenario.kanban_backfill_scenario(c.run()),
     "kanban-close": lambda c: kanban_text_scenario.kanban_close_scenario(c.run()),
