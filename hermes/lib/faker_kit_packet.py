@@ -42,7 +42,7 @@ FORMS = {
     "reproduction": f'"reproduction": "<how to see the bug, one line, at most {MAX_LINE} characters>"',
     "expected_behaviour": f'"expected_behaviour": "<what should happen instead, one line, at most {MAX_LINE} characters>"',
     "decisions": f'"decisions": [{{"id": "d1", "text": "<what the owner decided>", "source": {SOURCE_FORM}, "date": "YYYY-MM-DD"}}], at most {MAX_DECISIONS}; a change needs at least one',
-    "decisions.id": '"id": "<lowercase letters, digits, - or _, at most 40, unique, e.g. d1; not-on-his-mac keeps it off his Mac, source-only-on-mac lets T3 Code edit, not run, it>"',
+    "decisions.id": '"id": "<lowercase letters, digits, - or _, at most 40, unique, e.g. d1; not-on-his-mac when the owner keeps this work off his Mac>"',
     "decisions.text": f'"text": "<what the owner decided, one line, at most {MAX_LINE} characters>"',
     "decisions.question": f'"question": "<the question the owner answered, one line, at most {MAX_LINE} characters>" (optional)',
     "decisions.date": '"date": "YYYY-MM-DD"',
@@ -67,6 +67,15 @@ EXAMPLE = {
 
 
 OFF_MAC = re.compile(r"\bnot-on-(?:his-|her-|their-|the-|my-)?mac\b", re.IGNORECASE)
+
+
+SOURCE_ONLY_DECISION = "t3-source-only"
+SOURCE_ONLY_REFUSAL = (
+    "unit {unit} is source-only by the owner's decision " + SOURCE_ONLY_DECISION + ", and nothing was launched, on T3 Code or in the cloud, "
+    "because no launch can stop a T3 Code thread from running the project's code on the owner's Mac. Missing: a T3 launch option that removes the shell and every "
+    "other executing tool; a block on commands that Claude allow rules already approve; a block on git and package hooks; and a block on the scripts and hooks T3 Code "
+    "runs when it makes a worktree. Do not reword the brief, move the unit or pick another backend or account; tell the owner the unit waits for that enforcement"
+)
 
 
 class PacketError(ValueError):
@@ -325,6 +334,11 @@ def keeps_off_mac(*headers: Header | None) -> bool:
         if any(OFF_MAC.search(str(d.get("id"))) for d in (packet or {}).get("decisions", ())) or OFF_MAC.search(header.fields.get("Decisions", "")):
             return True
     return False
+
+
+def source_only(header: Header) -> bool:
+    decisions = (packet_of(header) or {}).get("decisions", ())
+    return any(d.get("id") == SOURCE_ONLY_DECISION and str(d["source"]["who"]).lower() == "owner" for d in decisions)
 
 
 def packet_of(header: Header) -> dict | None:

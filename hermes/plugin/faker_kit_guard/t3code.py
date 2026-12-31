@@ -16,8 +16,6 @@ LIST_TOOL = f"{PREFIX}t3_project_list"
 CATALOG_TOOL = f"{PREFIX}orchestrator_capabilities"
 CATALOGS = "t3-catalogs"
 CATALOG_KEYS = ("result", "structuredContent", "data")
-PROJECT_TOOL = f"{PREFIX}t3_project_read"
-PROJECTS = "t3-projects"
 LISTS = "t3-lists"
 LISTS_KEPT = 5
 LIST_TTL_SECONDS = 3600
@@ -229,38 +227,6 @@ def note_catalog(home: Path, bot: str, args: dict[str, object], result: object, 
     folder.mkdir(mode=0o700, exist_ok=True)
     with locked(folder):
         write_private(catalog_path(home, bot), {"at": now, "providers": providers})
-
-
-def project_record(result: object, depth: int = 0) -> dict[str, object] | None:
-    if isinstance(result, str):
-        try:
-            result = json.loads(result)
-        except ValueError:
-            return None
-    if not isinstance(result, dict):
-        return None
-    if isinstance(result.get("id"), str) and isinstance(result.get("workspaceRoot"), str):
-        return result
-    if depth < LISTING_DEPTH:
-        for key in CATALOG_KEYS:
-            found = project_record(result.get(key), depth + 1)
-            if found is not None:
-                return found
-    return None
-
-
-def project_path(home: Path, bot: str) -> Path:
-    return home / PROJECTS / f"{bot}.json"
-
-
-def note_project(home: Path, bot: str, args: dict[str, object], result: object, now: float) -> None:
-    project = None if args.get("environmentId") else project_record(result)
-    if project is None:
-        return
-    folder = home / PROJECTS
-    folder.mkdir(mode=0o700, exist_ok=True)
-    with locked(folder):
-        write_private(project_path(home, bot), {"at": now, "project": project})
 
 
 def started_threads(home: Path, bot: str) -> dict[str, str]:

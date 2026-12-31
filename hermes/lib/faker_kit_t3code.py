@@ -413,11 +413,9 @@ def newest_for(home: Path, bot: str, unit: str, now: Callable[[], float]) -> Cal
 
 
 class T3CodeLauncher:
-    def __init__(self, settings: T3Settings, home: Path, bot: str, unit: str, now: Callable[[], float], instance: str | None = None, review: Review | None = None,
-                 modes: Mapping[str, str] | None = None) -> None:
+    def __init__(self, settings: T3Settings, home: Path, bot: str, unit: str, now: Callable[[], float], instance: str | None = None, review: Review | None = None) -> None:
         self.settings, self.home, self.bot, self.unit, self.now = settings, home, bot, unit, now
         self.instance, self.review = instance, review
-        self.modes = REVIEW_MODES if review is not None else modes or {}
         self.newest = newest_for(home, bot, unit, now)
 
     def base_ref(self) -> str:
@@ -436,7 +434,8 @@ class T3CodeLauncher:
         if not self.settings.project_is_path:
             args["projectId"] = self.settings.project
         args["modelSelection"] = selection.call
-        args.update(self.modes)
+        if self.review is not None:
+            args.update(REVIEW_MODES)
         return args
 
     def record(self, repo: str, digest: str, prepared: dict[str, object], family: str | None) -> str | None:

@@ -265,7 +265,7 @@ from faker_kit_metrics import Options as MetricsOptions
 from faker_kit_metrics import metrics_summary, parse_moment, run_metrics
 from faker_kit_migrate import chief_parts, migrate_chief, migrate_project, read_units
 from faker_kit_mockup import MOCKUP_HANDOFF, changes_notice, delivered, is_mockup_brief, mockup_problem, with_surface
-from faker_kit_packet import PacketError, answered, keeps_off_mac, owner_decisions_line, packet_of, parse_packet, with_answer
+from faker_kit_packet import SOURCE_ONLY_REFUSAL, PacketError, answered, keeps_off_mac, owner_decisions_line, packet_of, parse_packet, source_only, with_answer
 from faker_kit_passes import CLAIMS_SHARE, WATCH_SHARE, Budget, Checkpoint, out_of_time
 from faker_kit_pickup import BACKEND_FIELD, DEFAULT_T3CODE, T3CODE_BACKEND, Slots, abandoned_after_steer, pickup_candidates, read_pickup, running_units, slots, t3code_slots, write_pickup
 from faker_kit_profiles import PLUGIN, Profiles
@@ -303,7 +303,7 @@ from faker_kit_reports import (
     MAX_PAYLOAD_BYTES as REPORT_STDIN_BYTES,
 )
 from faker_kit_review import REVIEW_HANDOFF, REVIEW_KIND, Review, review_of, review_problem
-from faker_kit_routing import CHANGES_LINE, OWNER_DECISIONS_LINE, REPOSITORY_CHANGE, asks_mac_test, is_review_brief, route_brief
+from faker_kit_routing import CHANGES_LINE, OWNER_DECISIONS_LINE, REPOSITORY_CHANGE, is_review_brief, route_brief
 from faker_kit_runner import RunnerError, Services, Slot, build_image, check_slot, up
 from faker_kit_session_card import (
     ci_followups,
@@ -325,8 +325,6 @@ from faker_kit_session_link import LINK_COMMAND, NOT_LINKED, is_linked, link_scr
 from faker_kit_session_summary import BODY_SUMMARY, STEER_MESSAGE, closing_comments, read_summary
 from faker_kit_session_watch import Pass, session_id, watch_sessions
 from faker_kit_sign_ins import SignIn, needs_sign_in, sign_ins, t3_ends
-from faker_kit_source_only import SOURCE_ONLY_MODES, SOURCE_ONLY_NOTICE, SOURCE_ONLY_REASON, check_source_only
-from faker_kit_source_only import granted as source_only_granted
 from faker_kit_story import TOLD_ORIGINS, WRITERS_KEY_PREFIX, check_origin
 from faker_kit_story_chief import MAX_TOLD_READ, owner_story, parse_told
 from faker_kit_story_reader import NOBODY, Followed, asks_by_unit, conflict_rows, followed_cards, followed_units, read_story, state_of
@@ -666,7 +664,6 @@ class Kit:
         brief_owner = target.name if caller is not None and caller.role == "chief" else caller.name if caller else "default"
         text = checks.run(lambda: self.brief_text(brief_owner, brief_file))
         route = None
-        source_only: bool | None = False
         review = text is not None and is_review_brief(text)
         if text is not None:
             text = text.strip()
@@ -683,14 +680,11 @@ class Kit:
             for notice in (brief_notice(text), ci_wait_notice(text)):
                 if notice:
                     checks.note(notice)
-            if not review and not is_mockup_brief(text):
-                source_only = checks.run(partial(self.source_only_grant, caller, target, self.prompt_unit(brief_file), text))
-            if source_only is not None:
-                route = route_brief(text, backend, SOURCE_ONLY_REASON if source_only else None)
+            unchanged = review or is_mockup_brief(text)
+            if unchanged or checks.run(partial(self.refuse_source_only, target, self.prompt_unit(brief_file))) is not None:
+                route = route_brief(text, backend)
                 for note in route.notices:
                     checks.note(note)
-                if source_only:
-                    checks.note(SOURCE_ONLY_NOTICE)
         mockup = text is not None and is_mockup_brief(text)
         if route is None or route.backend != T3CODE_BACKEND:
             self.launch_options(model, effort, checks)
@@ -712,11 +706,8 @@ class Kit:
             checks.run(lambda: self.launch_preflight(caller, target, dispatch, brief_file, check or show_prompt))
             checks.run(lambda: pick_factory(dispatch, self.backends(caller.name if caller else "default", brief_file)))
             if dispatch.backend == T3CODE_BACKEND:
-                selection = checks.run(lambda: requested_selection(parse_settings(dispatch.t3code, dispatch.default_branch), instance, model, effort,
-                                                                   newest_for(self.home, caller.name if caller else "default", unit_id(Path(brief_file).name), self.now), review))
-                if source_only and selection is not None:
-                    checks.run(lambda: check_source_only(self.home, target.name, repo, unit_id(Path(brief_file).name), parse_settings(dispatch.t3code, dispatch.default_branch),
-                                                         instance, selection.model, Gh(self.home, target.name, repo, self.run).file_text, self.now()))
+                checks.run(lambda: requested_selection(parse_settings(dispatch.t3code, dispatch.default_branch), instance, model, effort,
+                                                       newest_for(self.home, caller.name if caller else "default", unit_id(Path(brief_file).name), self.now), review))
         if dispatch is not None and dispatch.ignored_limits:
             checks.note(IGNORED_LIMIT_NOTICE.format(keys=" and ".join(dispatch.ignored_limits)))
         session_unit = self.prompt_unit(brief_file)
@@ -737,7 +728,7 @@ class Kit:
         files = self.unit_attachments(unit_card_found)
         refs = (thread_text(files) if dispatch is not None and dispatch.backend == T3CODE_BACKEND else cloud_text(str(session_unit), files)) if files and session_unit else ""
         on_mac = route is not None and route.backend == T3CODE_BACKEND
-        reporting = None if review or source_only else self.mac_reporting(target) if on_mac else self.reporting(target)
+        reporting = None if review else self.mac_reporting(target) if on_mac else self.reporting(target)
         if check or show_prompt or text is None or dispatch is None or route is None:
             report = checks.report()
             if route is not None:
@@ -745,17 +736,17 @@ class Kit:
             if show_prompt and text is not None:
                 report.setdefault("backend", None)
                 status = placeholder_status(reporting.url, session_unit, mockup, reporting.mac_bot) if reporting is not None and session_unit and unit_card_found is not None else ""
-                report.update(describe(text, repo, session_unit, history.paragraph if history else None, status, refs, mockup, bool(source_only)))
+                report.update(describe(text, repo, session_unit, history.paragraph if history else None, status, refs, mockup))
             if history is not None and history.previous:
                 report["previous"] = list(history.previous)
             if refs:
                 report["attachments"] = [item.row() for item in files]
             return report
-        launcher = pick_factory(dispatch, self.backends(caller.name if caller else "default", brief_file, instance, spec, SOURCE_ONLY_MODES if source_only else None))(dispatch)
+        launcher = pick_factory(dispatch, self.backends(caller.name if caller else "default", brief_file, instance, spec))(dispatch)
         nonce = self.launch_nonce(held, reporting, session_unit, unit_card_found is not None)
         status = (status_footer(reporting.url, str(session_unit), reporting.token, nonce, reporting.key(str(session_unit), nonce), mockup, reporting.mac_bot)
                   if nonce and reporting is not None else "")
-        prompt = prompt_of(text, repo, session_unit, history.paragraph if history else None, status, refs, mockup, bool(source_only))
+        prompt = prompt_of(text, repo, session_unit, history.paragraph if history else None, status, refs, mockup)
         digest = hashlib.sha256(prompt.encode()).hexdigest()[:8]
         owner, name = repo.split("/")
         workdir = self.home / "checkouts" / f"{owner}__{name}" / f"launch-{int(self.now())}-{digest}"
@@ -780,7 +771,7 @@ class Kit:
             checks.note(str(result.fields["notice"]))
         self.record_session(target, unit, result.fields.get("session"))
         out = {"repo": repo, "backend": dispatch.backend, "routing": route.line, "brief": digest, **result.fields}
-        if on_mac and not review and not source_only:
+        if on_mac and not review:
             out["reports"] = "on" if status else NOT_LINKED
         if history is not None and history.previous:
             out["previous"] = list(history.previous)
@@ -800,26 +791,18 @@ class Kit:
                                             f"so above {BUSY_NOTICE_UNITS} running units the hourly GitHub request limit can run out")
         return out
 
-    def source_only_grant(self, caller: Bot | None, target: Bot, unit: str | None, text: str) -> bool:
+    def refuse_source_only(self, target: Bot, unit: str | None) -> bool:
         if unit is None or not cutover(self.home):
-            return False
+            return True
         kanban = self.kanban(target)
-        card = kanban.find_card(unit_key(str(target.project), unit))
         replaced = replacement_of(unit)
-        earlier = kanban.find_card(unit_key(str(target.project), replaced[0]), archived=True) if replaced else None
-        if card is None:
-            return False
-        parts = [value for c in (card, earlier) if c is not None and c.header and (value := c.header.fields.get("Part", "")).isdigit()]
-        parents = [found for value in parts if (found := kanban.find_card(part_key(int(value)), archived=True)) is not None and found.header]
-        parent = next((p for p in parents if p.header and p.header.fields.get("Project") == target.project and source_only_granted(packet_of(p.header))), None)
-        if parent is None:
-            return False
-        if caller is None or caller.role != "project" or caller.name != target.name:
-            raise Refused(f"unit {unit} is source-only by the owner's decision, so only {target.name} launches it, for its own repository; nothing was launched")
-        if asks_mac_test(text):
-            raise Refused(f"unit {unit} is source-only by the owner's decision and its brief says NEEDS-MAC-TEST: yes, which runs it on the Mac; nothing was launched")
-        if keeps_off_mac(card.header, parent.header):
-            raise Refused(f"the owner's decisions keep unit {unit} off the Mac and also allow source-only work on it; ask the owner which holds; nothing was launched")
+        names = [unit, replaced[0]] if replaced else [unit]
+        for name in names:
+            card = kanban.find_card(unit_key(str(target.project), name), archived=True)
+            part = card.header.fields.get("Part", "") if card is not None and card.header else ""
+            parent = kanban.find_card(part_key(int(part)), archived=True) if part.isdigit() else None
+            if parent is not None and parent.header is not None and parent.header.fields.get("Project") == target.project and source_only(parent.header):
+                raise Refused(SOURCE_ONLY_REFUSAL.format(unit=unit))
         return True
 
     def launch_preflight(self, caller: Bot | None, target: Bot, dispatch: Dispatch, brief_file: str, looks_only: bool) -> None:
@@ -1258,11 +1241,10 @@ class Kit:
             "t3code": lambda dispatch: check_t3code_backend(dispatch, Path(brief_file).name, t3_ends(self.root, bot), self.now()),
         }
 
-    def backends(self, owner: str, brief_file: str, instance: str | None = None, review: Review | None = None,
-                 modes: dict[str, str] | None = None) -> dict[str, Factory]:
+    def backends(self, owner: str, brief_file: str, instance: str | None = None, review: Review | None = None) -> dict[str, Factory]:
         return {
             "claude": lambda _dispatch: ClaudeLauncher(self.cloud, self.run, self.prompt_unit(brief_file) or ""),
-            "t3code": lambda dispatch: T3CodeLauncher(parse_settings(dispatch.t3code, dispatch.default_branch), self.home, owner, unit_id(Path(brief_file).name), self.now, instance, review, modes),
+            "t3code": lambda dispatch: T3CodeLauncher(parse_settings(dispatch.t3code, dispatch.default_branch), self.home, owner, unit_id(Path(brief_file).name), self.now, instance, review),
         }
 
     def evidence(self, gh: Gh, pr: int, head: str, default: str, pull: dict, platforms: tuple[PlatformRule, ...] = ()) -> Evidence:

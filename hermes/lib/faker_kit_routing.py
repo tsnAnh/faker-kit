@@ -52,20 +52,13 @@ def line_choice(lines: list[str]) -> tuple[str, str, tuple[str, ...]]:
     return answer.group(1).lower(), f"NEEDS-MAC-TEST: {answer.group(1).lower()}, {shown(answer.group(2)) or NO_REASON}", tuple(notes)
 
 
-def asks_mac_test(text: str) -> bool:
-    lines = NEEDS_MAC_TEST_LINE.findall(text)
-    return bool(lines) and line_choice(lines)[0] == "yes"
-
-
 def is_review_brief(text: str) -> bool:
     return DELIVERABLE_REVIEW.search(text) is not None
 
 
-def route_brief(text: str, forced: str | None, source_only: str | None = None) -> Route:
+def route_brief(text: str, forced: str | None) -> Route:
     if is_review_brief(text):
         return Route(T3CODE_BACKEND, REVIEW_REASON)
-    if source_only is not None:
-        return Route(T3CODE_BACKEND, source_only)
     answer, reason, notes = line_choice(NEEDS_MAC_TEST_LINE.findall(text))
     chosen = T3CODE_BACKEND if answer == "yes" else DEFAULT_BACKEND
     if forced is not None and forced != chosen:

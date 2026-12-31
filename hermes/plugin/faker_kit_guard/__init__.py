@@ -380,11 +380,6 @@ class Guard:
                 self._bounded(lambda: t3code.note_catalog(self._load().home, self._profile(), args or {}, result, self._now()))
             except Exception:
                 logger.exception("faker-kit guard could not keep the T3 model catalog; a bot cannot launch a default or alias model on T3 Code")
-        if tool_name == t3code.PROJECT_TOOL:
-            try:
-                self._bounded(lambda: t3code.note_project(self._load().home, self._profile(), args or {}, result, self._now()))
-            except Exception:
-                logger.exception("faker-kit guard could not keep the T3 project read; a source-only unit cannot launch")
         if tool_name == t3code.LIST_TOOL:
             try:
                 self._bounded(lambda: t3code.note_project_list(self._load().home, self._profile(), result, self._now()))
