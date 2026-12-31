@@ -32,7 +32,6 @@ STEER_REASON_CHARS = 160
 SENT = re.compile(r"Sent to cloud session", re.I)
 ARCHIVED = re.compile(r"\barchived\b", re.I)
 TRUST_QUESTION = re.compile(r"trust\s*this\s*folder", re.I)
-CREATED = re.compile(r"created\s+cloud\s+session", re.I)
 KEEP_SECONDS = 3 * 24 * 3600
 CHECKOUT = "repo"
 CLAUDE_GLOBAL_CONFIG = ".claude.json"
@@ -376,8 +375,11 @@ class Cloud:
         master, slave = os.openpty()
         keep_master = False
         try:
-            proc = self.popen(argv, cwd=str(cwd), stdin=subprocess.DEVNULL, stdout=slave, stderr=slave, env=child_env(),
-                              start_new_session=True, preexec_fn=acquire_terminal)
+            try:
+                proc = self.popen(argv, cwd=str(cwd), stdin=subprocess.DEVNULL, stdout=slave, stderr=slave, env=child_env(),
+                                  start_new_session=True, preexec_fn=acquire_terminal)
+            except OSError as err:
+                raise NotStarted(f"{Path(argv[0]).name} could not be run: {err}") from err
             raw = b""
             deadline = self.clock() + self.wait_seconds
             while True:
@@ -396,7 +398,7 @@ class Cloud:
                     write_log(log, text, prompt)
                     why = (f"faker-kit marked it trusted in {trusted_in}, but Claude Code read another config; check the launch's CLAUDE_CONFIG_DIR"
                            if trusted_in else "faker-kit could not mark it trusted because Claude Code's config is missing or unreadable; sign Claude Code in on this machine")
-                    raise NotStarted(f"Claude Code asks whether to trust {cwd}: {why}")
+                    raise CloudError(f"Claude Code asks whether to trust {cwd}: {why}")
                 code = proc.poll()
                 if code is not None:
                     text = clean_terminal_text(raw + read_available(master, 0.05))
@@ -405,8 +407,7 @@ class Cloud:
                     if found:
                         return found.group(0)
                     last = next((line for line in reversed(safe.splitlines()) if line.strip()), "no output")
-                    failure = f"{Path(argv[0]).name} exited {code} before starting a session: {last[:200]}"
-                    raise (NotStarted if code and not CREATED.search(text) else CloudError)(failure)
+                    raise CloudError(f"{Path(argv[0]).name} exited {code} before starting a session: {last[:200]}")
                 if self.clock() >= deadline:
                     stop(proc)
                     write_log(log, clean_terminal_text(raw + read_available(master, 0.05)), prompt)

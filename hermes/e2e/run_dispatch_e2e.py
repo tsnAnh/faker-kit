@@ -545,7 +545,7 @@ if len(args) == 2 and args[0] == "--cloud":
     with open(os.environ["E2E_CLAUDE_LOG"], "a") as out:
         out.write(json.dumps({"argv": args, "cwd": os.getcwd(), **chosen}) + "\n")
     if os.environ.get("E2E_CLAUDE_ACCEPT_SILENT"):
-        sys.exit(0)
+        sys.exit(int(os.environ["E2E_CLAUDE_ACCEPT_SILENT"]) if os.environ["E2E_CLAUDE_ACCEPT_SILENT"].isdigit() else 0)
     print("Created cloud session: Task", flush=True)
     print("View: https://claude.ai/code/session_01E2Eabc" + (str(os.getpid()) if os.environ.get("E2E_CLAUDE_UNIQUE") else "") + "?from=cli&m=0", flush=True)
 elif args[:1] == ["-p"] and "--cloud" in args:

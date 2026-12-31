@@ -229,30 +229,32 @@ def owner_routes(run: Run, check_run: Callable[..., dict], workflow_run: Callabl
 
     failing = lab.ready("q-nostart")
     add("nostart", External=failing.id)
-    flag = run.team / "claude-fail"
-    flag.write_text("Error: could not create the cloud session")
+    checkout = run.team / "checkouts" / "acme__shop" / "repo"
+    origin = subprocess.run(["git", "-C", str(checkout), "remote", "get-url", "origin"], capture_output=True, text=True, check=True).stdout.strip()
+    subprocess.run(["git", "-C", str(checkout), "remote", "set-url", "origin", str(run.team / "no-such-origin")], check=True)
     calls = claude_calls(run)
-    lost = project("launch", "--brief-file", brief("nostart"), env={"E2E_CLAUDE_FAIL": str(flag)})
+    lost = launch("nostart")
     freed = launched(failing.id) is False and claude_calls(run) == calls
-    flag.unlink()
+    subprocess.run(["git", "-C", str(checkout), "remote", "set-url", "origin", origin], check=True)
     retry = launch("nostart")
     run.step(
-        "external launch: a start that provably never began (the provider exited with an error and no session) releases only this launch's own claim, and the retry then launches exactly once",
+        "external launch: a start that failed before the request could reach the provider (checkout not fetched) releases only this launch's own claim, and the retry launches exactly once",
         lost[0] != 0 and freed and retry[0] == 0 and json_of(retry).get("session") and claude_calls(run) == calls + 1 and launched(failing.id) is True,
         lost[2] + retry[2],
     )
 
-    silent = lab.ready("q-silent")
-    add("silent", External=silent.id)
-    calls = claude_calls(run)
-    unsure = project("launch", "--brief-file", brief("silent"), env={"E2E_CLAUDE_ACCEPT_SILENT": "1"})
-    kept = launched(silent.id) is True
-    again_silent = launch("silent")
-    run.step(
-        "external launch: a start the provider accepted but never confirmed with a session keeps the claim, so a repeat launch of that takeover is refused and no second session starts",
-        unsure[0] != 0 and claude_calls(run) == calls + 1 and kept and again_silent[0] != 0 and "already launched once" in again_silent[2] and claude_calls(run) == calls + 1,
-        unsure[2] + again_silent[2],
-    )
+    for label, code in (("exited nonzero", "1"), ("exited zero", "0")):
+        silent = lab.ready(f"q-silent-{code}")
+        add(f"silent-{code}", External=silent.id)
+        calls = claude_calls(run)
+        unsure = project("launch", "--brief-file", brief(f"silent-{code}"), env={"E2E_CLAUDE_ACCEPT_SILENT": code})
+        kept = launched(silent.id) is True
+        again_silent = launch(f"silent-{code}")
+        run.step(
+            f"external launch: a start the provider accepted but whose output was lost and which {label} keeps the claim, so a repeat launch of that takeover is refused and no second session starts",
+            unsure[0] != 0 and claude_calls(run) == calls + 1 and kept and again_silent[0] != 0 and "already launched once" in again_silent[2] and claude_calls(run) == calls + 1,
+            unsure[2] + again_silent[2],
+        )
 
     before_review = claude_calls(run)
     review = "\n".join(["Review the change.", "DELIVERABLE: review", "REVIEW-REF: claude/duet-x1"])
