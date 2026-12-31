@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 import time
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from external_job_scenario import Lab
@@ -16,6 +19,7 @@ if TYPE_CHECKING:
 
     from run_dispatch_e2e import Run
 
+HERMES = Path(__file__).resolve().parent.parent
 GOAL = "Add a keyboard shortcut for the search box and cover it in the shop tests"
 DECISIONS = "shortcut is slash; no settings page"
 HOOK_KEY = "kit-webhook-secret-for-the-external-checks"
@@ -38,8 +42,8 @@ def owner_routes(run: Run, check_run: Callable[..., dict], workflow_run: Callabl
     ledger(run)
     lab = Lab(run)
 
-    def project(*argv: str, stdin: bytes | None = None) -> tuple[int, str, str]:
-        return run.kit(*argv, bot=BOT, tool=cron, stdin=stdin)
+    def project(*argv: str, stdin: bytes | None = None, env: dict[str, str] | None = None) -> tuple[int, str, str]:
+        return run.kit(*argv, bot=BOT, tool=cron, stdin=stdin, env=env)
 
     def key(unit: str) -> str:
         return f"faker-kit:{PROJECT}:{unit}"
@@ -204,6 +208,52 @@ def owner_routes(run: Run, check_run: Callable[..., dict], workflow_run: Callabl
         done[0] != 0 and REFUSAL in done[2] and "takeover_ready one" in done[2] and claude_calls(run) == calls and not field("real-running", "Run"),
         done[2],
     )
+    def launched(job_id: str) -> object:
+        return (lab.call("show", {"id": job_id}).out or {}).get("launched")
+
+    racer = lab.ready("q-race")
+    for unit in ("race-a", "race-b", "race-c"):
+        add(unit, External=racer.id)
+    calls = claude_calls(run)
+    wanted = {**run.env(), "HERMES_HOME": str(run.hermes / "profiles" / BOT), "PYTHONPATH": str(HERMES / "lib"), "E2E_CLAUDE_SLEEP": "2.5", "E2E_CLAUDE_UNIQUE": "1"}
+    procs = [subprocess.Popen([sys.executable, str(HERMES / "bin" / "faker_kit.py"), "launch", "--brief-file", brief(unit)],
+                              env=wanted, cwd=str(run.home), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for unit in ("race-a", "race-b")]
+    pair = [(proc.returncode, out, err.strip()) for proc in procs for out, err in [proc.communicate(timeout=120)]]
+    third = launch("race-c")
+    run.step(
+        "external launch: two real launches of one takeover race and exactly one starts a session; the loser does not clear the winner's claim, so a third attempt after it is refused too",
+        sorted(done[0] == 0 for done in pair) == [False, True] and claude_calls(run) == calls + 1
+        and third[0] != 0 and "already launched once" in third[2] and claude_calls(run) == calls + 1 and launched(racer.id) is True,
+        json.dumps([pair, third])[:500],
+    )
+
+    failing = lab.ready("q-nostart")
+    add("nostart", External=failing.id)
+    flag = run.team / "claude-fail"
+    flag.write_text("Error: could not create the cloud session")
+    calls = claude_calls(run)
+    lost = project("launch", "--brief-file", brief("nostart"), env={"E2E_CLAUDE_FAIL": str(flag)})
+    freed = launched(failing.id) is False and claude_calls(run) == calls
+    flag.unlink()
+    retry = launch("nostart")
+    run.step(
+        "external launch: a start that provably never began (the provider exited with an error and no session) releases only this launch's own claim, and the retry then launches exactly once",
+        lost[0] != 0 and freed and retry[0] == 0 and json_of(retry).get("session") and claude_calls(run) == calls + 1 and launched(failing.id) is True,
+        lost[2] + retry[2],
+    )
+
+    silent = lab.ready("q-silent")
+    add("silent", External=silent.id)
+    calls = claude_calls(run)
+    unsure = project("launch", "--brief-file", brief("silent"), env={"E2E_CLAUDE_ACCEPT_SILENT": "1"})
+    kept = launched(silent.id) is True
+    again_silent = launch("silent")
+    run.step(
+        "external launch: a start the provider accepted but never confirmed with a session keeps the claim, so a repeat launch of that takeover is refused and no second session starts",
+        unsure[0] != 0 and claude_calls(run) == calls + 1 and kept and again_silent[0] != 0 and "already launched once" in again_silent[2] and claude_calls(run) == calls + 1,
+        unsure[2] + again_silent[2],
+    )
+
     before_review = claude_calls(run)
     review = "\n".join(["Review the change.", "DELIVERABLE: review", "REVIEW-REF: claude/duet-x1"])
     review_check = checked(project("launch", "--brief-file", str(run.brief("review-plain.md", review + f"\nEXTERNAL-JOB: {ready.id}\n", decided=False, routed=False)), "--check"))

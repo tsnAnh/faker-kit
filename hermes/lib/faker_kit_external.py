@@ -109,10 +109,11 @@ class Job:
     reserved: int = 0
     spent: int = 0
     launched: bool = False
+    launch_claim: str = ""
     seen: list[str] = field(default_factory=list)
 
     def public(self) -> dict:
-        shown = {k: v for k, v in self.__dict__.items() if k not in ("writer_hash", "takeover_hash")}
+        shown = {k: v for k, v in self.__dict__.items() if k not in ("writer_hash", "takeover_hash", "launch_claim")}
         return {"contract": CONTRACT_VERSION, **shown}
 
 
@@ -462,7 +463,7 @@ class Lifecycle:
         token = secrets.token_urlsafe(32)
         job.provider, job.reserved, job.spent = provider, units, spent
         job.epoch, job.run, job.seq, job.writer_hash, job.takeover_hash, job.state = job.epoch + 1, job.run + 1, 0, "", digest(token), "takeover_ready"
-        job.launched = False
+        job.launched, job.launch_claim = False, ""
         return {**self.commit(job), "takeover": token}
 
     def do_takeover(self, payload: Mapping) -> dict:
@@ -533,7 +534,7 @@ class Lifecycle:
         job.epoch += 1
         return self.commit(job)
 
-    def takeover_launch(self, ident: str, claim: bool) -> None:
+    def takeover_launch(self, ident: str, claim: bool) -> str:
         with self.store.locked():
             job = self.store.load(ident)
             if not self.policy.enabled:
@@ -548,9 +549,11 @@ class Lifecycle:
                        else None)
             if problem:
                 raise ExternalRefused(problem)
-            if claim:
-                job.launched = True
-                self.commit(job)
+            if not claim:
+                return ""
+            job.launched, job.launch_claim = True, secrets.token_urlsafe(12)
+            self.commit(job)
+            return job.launch_claim
 
     def do_show(self, payload: Mapping) -> dict:
         return self.live(payload, STATES, (), current=False).public()
@@ -573,36 +576,49 @@ def external_ref(fields: Mapping[str, str] | None = None, brief: str | None = No
     return found.group(1) if found else None
 
 
-def owner_route_refusal(home: Path, route: str, ref: str | None = None, origin: str | None = None, caller: Caller | None = None, now: float = 0.0, claim: bool = False) -> str | None:
+def bound_job(home: Path, ref: str | None, origin: str | None) -> Job | None:
     store = Store(home)
-    job = None
+    if ref is not None:
+        return store.load(ref)
+    if origin and store.root.is_dir():
+        return next((j for j in store.jobs() if origin == j.thread or origin.startswith(j.thread + ":")), None)
+    return None
+
+
+def owner_route_refusal(home: Path, route: str, ref: str | None = None, origin: str | None = None, caller: Caller | None = None, now: float = 0.0) -> str | None:
     try:
-        if ref is not None:
-            job = store.load(ref)
-        elif origin and store.root.is_dir():
-            job = next((j for j in store.jobs() if origin == j.thread or origin.startswith(j.thread + ":")), None)
+        job = bound_job(home, ref, origin)
     except ExternalRefused as refused:
         return f"{refused}; an external job never falls back to owner execution"
     if job is None:
         return None
     if route == "launch" and caller is not None:
-        return takeover_launch_refusal(home, job.id, caller, now, claim)
+        return takeover_launch_refusal(home, job.id, caller, now)
     return (f"external job {job.id} runs only on the requester's machine and resources (now {job.state}); {route} is an owner route and is refused. "
             "Only a consented, capped takeover reaches the owner: faker-kit external show --id " + job.id)
 
 
-def takeover_launch_refusal(home: Path, ident: str, caller: Caller, now: float, claim: bool) -> str | None:
+def takeover_launch_refusal(home: Path, ident: str, caller: Caller, now: float) -> str | None:
     try:
-        Lifecycle(home, caller, now).takeover_launch(ident, claim)
+        Lifecycle(home, caller, now).takeover_launch(ident, False)
     except ExternalRefused as refused:
         return f"{refused}; an external job never falls back to unmetered owner execution"
     return None
 
 
-def release_takeover_launch(home: Path, ident: str, caller: Caller, now: float) -> None:
+def claim_takeover_launch(home: Path, ident: str, caller: Caller, now: float) -> str:
+    try:
+        return Lifecycle(home, caller, now).takeover_launch(ident, True)
+    except ExternalRefused as refused:
+        raise ExternalRefused(f"{refused}; an external job never falls back to unmetered owner execution") from None
+
+
+def release_takeover_launch(home: Path, ident: str, caller: Caller, now: float, claim: str) -> bool:
     life = Lifecycle(home, caller, now)
     with life.store.locked():
         job = life.store.load(ident)
-        if job.state == "takeover_ready" and job.launched:
-            job.launched = False
-            life.commit(job)
+        if not claim or job.state != "takeover_ready" or job.launch_claim != claim:
+            return False
+        job.launched, job.launch_claim = False, ""
+        life.commit(job)
+        return True

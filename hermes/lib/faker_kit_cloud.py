@@ -32,6 +32,7 @@ STEER_REASON_CHARS = 160
 SENT = re.compile(r"Sent to cloud session", re.I)
 ARCHIVED = re.compile(r"\barchived\b", re.I)
 TRUST_QUESTION = re.compile(r"trust\s*this\s*folder", re.I)
+CREATED = re.compile(r"created\s+cloud\s+session", re.I)
 KEEP_SECONDS = 3 * 24 * 3600
 CHECKOUT = "repo"
 CLAUDE_GLOBAL_CONFIG = ".claude.json"
@@ -56,6 +57,10 @@ Runner = Callable[..., str]
 
 
 class CloudError(Exception):
+    pass
+
+
+class NotStarted(CloudError):
     pass
 
 
@@ -262,12 +267,15 @@ class Cloud:
 
     def start(self, repo: str, prompt: str, workdir: Path, model: str | None = None, effort: str | None = None, refs: Refs | None = None) -> str:
         if not prompt.strip() or prompt.startswith("-"):
-            raise CloudError("the task for a Claude Code session must be text that does not start with -")
+            raise NotStarted("the task for a Claude Code session must be text that does not start with -")
         workdir.parent.mkdir(parents=True, exist_ok=True)
         self.prune(workdir.parent)
-        checkout = self.checkout(repo, workdir.parent / CHECKOUT)
-        if refs is not None:
-            checkout = self.with_refs(checkout, workdir, refs)
+        try:
+            checkout = self.checkout(repo, workdir.parent / CHECKOUT)
+            if refs is not None:
+                checkout = self.with_refs(checkout, workdir, refs)
+        except CloudError as err:
+            raise NotStarted(str(err)) from err
         trusted_in = trust_checkout(checkout, os.environ.get(CLAUDE_CONFIG_DIR, ""))
         chosen = ["--model", session_model(model)[0], "--effort", session_effort(effort)[0], "--permission-mode", PERMISSION_MODE]
         return self.launch([claude_command(), *chosen, "--cloud", prompt], checkout, workdir.with_name(workdir.name + ".log"), prompt, trusted_in)
@@ -388,7 +396,7 @@ class Cloud:
                     write_log(log, text, prompt)
                     why = (f"faker-kit marked it trusted in {trusted_in}, but Claude Code read another config; check the launch's CLAUDE_CONFIG_DIR"
                            if trusted_in else "faker-kit could not mark it trusted because Claude Code's config is missing or unreadable; sign Claude Code in on this machine")
-                    raise CloudError(f"Claude Code asks whether to trust {cwd}: {why}")
+                    raise NotStarted(f"Claude Code asks whether to trust {cwd}: {why}")
                 code = proc.poll()
                 if code is not None:
                     text = clean_terminal_text(raw + read_available(master, 0.05))
@@ -397,7 +405,8 @@ class Cloud:
                     if found:
                         return found.group(0)
                     last = next((line for line in reversed(safe.splitlines()) if line.strip()), "no output")
-                    raise CloudError(f"{Path(argv[0]).name} exited {code} before starting a session: {last[:200]}")
+                    failure = f"{Path(argv[0]).name} exited {code} before starting a session: {last[:200]}"
+                    raise (NotStarted if code and not CREATED.search(text) else CloudError)(failure)
                 if self.clock() >= deadline:
                     stop(proc)
                     write_log(log, clean_terminal_text(raw + read_available(master, 0.05)), prompt)
