@@ -191,9 +191,10 @@ def steer_call(thread: str, message: str) -> dict:
 
 class Verifier:
     def __init__(self, kanban: Kanban, reports: SessionReports, reporting: Reporting | None, project: str, repo: str, workdir: Callable[[str], Path],
-                 start: Callable[[str, str, Path, str, str], str], now: Callable[[], float], locked: Callable[[], contextlib.AbstractContextManager[None]]) -> None:
+                 start: Callable[[str, str, Path, str, str], str], now: Callable[[], float], locked: Callable[[], contextlib.AbstractContextManager[None]],
+                 barred: Callable[[Card], str | None]) -> None:
         self.kanban, self.reports, self.reporting, self.project, self.repo = kanban, reports, reporting, project, repo
-        self.workdir, self.start, self.now, self.locked = workdir, start, now, locked
+        self.workdir, self.start, self.now, self.locked, self.barred = workdir, start, now, locked, barred
 
     def write(self, card: Card, held: Verification | None, expect: Verification | None) -> bool:
         with self.locked():
@@ -212,6 +213,9 @@ class Verifier:
         return held != now and self.write(card, now, held)
 
     def begin(self, card: Card, pr: int, head: str, patch: str, held: Verification | None) -> dict:
+        reason = self.barred(card)
+        if reason:
+            raise Refused(reason)
         if self.reporting is None:
             raise Refused("this machine takes no session reports, so no verification can run")
         unit = verify_unit(card.slug)

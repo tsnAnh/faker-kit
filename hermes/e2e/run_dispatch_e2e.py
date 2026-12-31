@@ -5409,6 +5409,10 @@ SCENARIOS: dict[str, Callable[[Ctx], None]] = {
     "metrics": lambda c: importlib.import_module("metrics_scenario").metrics_scenario(c.run()),
     "gateway-restart": lambda c: importlib.import_module("gateway_restart_scenario").gateway_restart_scenario(c.run()),
     "pickup-limit": lambda c: pickup_limit_scenario.pickup_limit_scenario(c.run()),
+    "external-job": lambda c: importlib.import_module("external_job_scenario").external_job_scenario(c.run()),
+    "external-routes": lambda c: importlib.import_module("external_routes_scenario").external_routes_scenario(
+        c.run(), c.run("external-retry"), c.run("external-landing"), MACHINE_YAML, check_run, workflow_run, CI_PATH
+    ),
     "parallel-units": lambda c: parallel_units_scenario.parallel_units_scenario(c.run()),
     "session-summary": lambda c: session_summary_scenario.session_scenario(c.run()),
     "review-items": lambda c: review_items_scenario.reviews_scenario(c.run()),

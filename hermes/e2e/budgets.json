@@ -62,6 +62,8 @@
   "merge-holds": 20.0,
   "pickup": 10.0,
   "pickup-limit": 32.0,
+  "external-job": 30.0,
+  "external-routes": 20.0,
   "playbook-paths": 8.0,
   "pr-label": 8.0,
   "profile-approval": 35.0,

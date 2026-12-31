@@ -130,6 +130,9 @@ from faker_kit_conflicts import (
 from faker_kit_conflicts import decide as decide_conflict
 from faker_kit_cron_list import cron_copies, cron_jobs
 from faker_kit_env import CLAUDE_CONFIG_DIR, EnvFileError, parse_env_file, set_env, use_bot_env
+from faker_kit_external import ACTIONS as EXTERNAL_ACTIONS
+from faker_kit_external import Caller as ExternalCaller
+from faker_kit_external import ExternalRefused, Lifecycle, contract, external_ref, owner_route_refusal
 from faker_kit_gateway import DRAIN_DEFAULT, DRAIN_MAX, GatewayRestart, last_line, process_listing
 from faker_kit_gh import NAME, Coded, Gh, Refused, Runner, SharedReads, credential_problem, credential_state, fix_git_protocol, run_gh, scrub
 from faker_kit_guard.policy import (
@@ -418,10 +421,11 @@ LOOP_ACTIONS = {"chief": ("show", "set", "digest", "migrate", "reconcile", "back
 # Why: owner decision, part 424: "the chief may start a session for a bot lacking a tool" (launch) and the kit maps a repo to its T3 project itself (t3).
 # Proof: the "t3code automap" steps in hermes/e2e/t3code_scenario.py show the chief's launch keeps the andon cord, project and brief refusals.
 ROLE_COMMANDS = {
-    "project": {"launch", "merge", "status", "andon", "incidents", "issues", "loop", "news", "session", "item", "pickup", "host", "packet", "gateway", "batch", "webhooks", "t3"},
-    "bootstrap": {"add-project", "launch", "status", "andon", "refresh", "import", "gateway", "webhooks", "t3"},
-    "chief": {"status", "handoff", "launch", "packet", "loop", "item", "add-project", "merge", "refresh", "pickup", "host", "gateway", "webhooks", "canary", "t3"},
+    "project": {"launch", "merge", "status", "andon", "incidents", "issues", "loop", "news", "session", "item", "pickup", "host", "packet", "gateway", "batch", "webhooks", "t3", "external"},
+    "bootstrap": {"add-project", "launch", "status", "andon", "refresh", "import", "gateway", "webhooks", "t3", "external"},
+    "chief": {"status", "handoff", "launch", "packet", "loop", "item", "add-project", "merge", "refresh", "pickup", "host", "gateway", "webhooks", "canary", "t3", "external"},
 }
+EXTERNAL_PAYLOAD_BYTES = 262_144
 HOST_BOT_ROLES = ("chief", "project")
 CANARY_FEATURE = "canary"
 OWNER_ONLY = {"install", "runner", "projects", "host"}
@@ -653,6 +657,49 @@ class Kit:
                 raise Refused(f"{target} must be a regular file with no other names; copy it to a new .md file in ~/.hermes/faker-kit/briefs/<bot>/")
             return handle.read()
 
+    def external_command(self, caller: Bot | None, action: str, payload_file: str | None, stdin: IO[bytes]) -> dict:
+        if action == "contract":
+            if payload_file:
+                raise Refused("external contract takes no payload")
+            return contract()
+        if caller is None or caller.role != "project":
+            raise Refused("external runs in a project bot's chat or job")
+        if not payload_file:
+            raise Refused(f"external {action} takes its JSON payload from --payload <file>, or --payload - for stdin; nothing was changed")
+        raw = stdin.read(EXTERNAL_PAYLOAD_BYTES + 1) if payload_file == "-" else self.payload_bytes(payload_file)
+        if len(raw) > EXTERNAL_PAYLOAD_BYTES:
+            raise Refused(f"the payload is larger than {EXTERNAL_PAYLOAD_BYTES} bytes; nothing was changed")
+        try:
+            payload = json.loads(raw, parse_constant=reject_constant)
+        except ValueError:
+            raise Refused("the payload is not valid JSON with finite numbers; nothing was changed") from None
+        if not isinstance(payload, dict):
+            raise Refused("the payload must be one JSON object; nothing was changed")
+        try:
+            return Lifecycle(self.home, ExternalCaller(caller.name, str(caller.project), str(caller.repo)), self.now()).run(action, payload)
+        except ExternalRefused as err:
+            raise Refused(str(err)) from None
+
+    @staticmethod
+    def payload_bytes(path: str) -> bytes:
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        except OSError:
+            raise Refused(f"cannot read the payload file {path}; it must be a regular file, not a link; nothing was changed") from None
+        with os.fdopen(fd, "rb") as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                raise Refused(f"the payload file {path} is not a regular file; nothing was changed")
+            return handle.read(EXTERNAL_PAYLOAD_BYTES + 1)
+
+    def external_refusal(self, route: str, card: Card | None = None, brief: str | None = None, origin: str | None = None) -> str | None:
+        fields = card.header.fields if card is not None and card.header is not None else {}
+        return owner_route_refusal(self.home, route, external_ref(fields, brief), origin or fields.get("Origin"))
+
+    def refuse_external(self, route: str, card: Card | None = None, brief: str | None = None, origin: str | None = None) -> None:
+        problem = self.external_refusal(route, card, brief, origin)
+        if problem:
+            raise Refused(problem)
+
     def launch(self, caller: Bot | None, project: str | None, brief_file: str, model: str | None = None, effort: str | None = None,
                check: bool = False, show_prompt: bool = False, backend: str | None = None, origin: str | None = None, instance: str | None = None) -> dict:
         checks = Checks(check or show_prompt)
@@ -709,9 +756,11 @@ class Kit:
         session_unit = self.prompt_unit(brief_file)
         if session_unit is not None:
             checks.run(partial(self.refuse_reserved, session_unit))
+        checks.run(partial(self.refuse_external, "review" if review else "launch", None, text, origin))
         history = self.previous_attempts(caller, target, session_unit, text, checks)
         held = self.held_t3_launch(caller, target, session_unit, dispatch)
         unit_card_found = held or self.launch_card(caller, target, brief_file, dispatch, checks, touches)
+        checks.run(partial(self.refuse_external, "review" if review else "launch", unit_card_found[1] if unit_card_found is not None else None, text, origin))
         if mockup:
             checks.run(partial(self.require_owner_decision, unit_card_found))
         if review and unit_card_found is not None and unit_card_found[1].header is not None and unit_card_found[1].header.fields.get("Outcome") != "verified":
@@ -809,7 +858,7 @@ class Kit:
         found: dict[str, list[str]] = {}
         for card in self.visible_kanban(chief).cards(False):
             failed = failed_launch(card)
-            if failed is not None and card.assignee and self.now() >= failed.again_at:
+            if failed is not None and card.assignee and self.now() >= failed.again_at and self.external_refusal("retry", card) is None:
                 found.setdefault(card.assignee, []).append(f"{card.slug}|launch|{failed.tries}|{int(failed.at)}")
         return found
 
@@ -2564,7 +2613,7 @@ class Kit:
             return str(ClaudeLauncher(self.cloud, self.run).start(target, prompt, folder, model, effort).fields["session"])
 
         return Verifier(kanban, SessionReports(self.home, caller.name, self.now), self.reporting(caller), str(caller.project), repo, workdir, start, self.now,
-                        lambda: Loop(self.home, caller.name).locked())
+                        lambda: Loop(self.home, caller.name).locked(), partial(self.external_refusal, "verify"))
 
     def verification_refusal(self, caller: Bot, kanban: Kanban, repo: str, memo: dict[str, str | None]) -> str | None:
         if "preflight" not in memo:
@@ -2585,6 +2634,8 @@ class Kit:
 
     def verify_steer(self, caller: Bot, kanban: Kanban, gh: Gh, pull: dict, card: Card, held: Verification, dry_run: bool, out: dict) -> None:
         header = card.header
+        if self.external_refusal("steer", card) is not None:
+            return
         if header is None or any(head == held.head for head, _ in verify_followups(header)):
             return
         number = int(pull["number"])
@@ -2625,6 +2676,8 @@ class Kit:
         out["steered"].append({**row, "session": session})
 
     def mac_can_take(self, caller: Bot, kanban: Kanban, card: Card) -> bool:
+        if self.external_refusal("pickup", card) is not None:
+            return False
         if card.header is None or card.header.fields.get(BACKEND_FIELD) == T3CODE_BACKEND or card.slug.endswith(red.REPLACEMENT_SUFFIX):
             return False
         part = card.header.fields.get("Part", "")
@@ -2668,6 +2721,10 @@ class Kit:
                     f"so do not ask too; act on the owner's answer when it comes: {pull.get('html_url')}")})
             return 0
         if not isinstance(verdict, Verify):
+            return 0
+        barred = self.external_refusal("verify", card)
+        if barred:
+            out["waiting"].append({**row, "reason": barred})
             return 0
         if dry_run:
             out["verifying"].append({**row, "would": True, "reason": verdict.reason})
@@ -3066,7 +3123,7 @@ class Kit:
             out["running_t3code"], out["running_t3code_total"] = {name: len(row.in_project) for name, row in t3.items()}, len(running_units(cards, None, True))
         if not ready:
             return {**out, "candidates": {}, "pickup": []}
-        found = {str(b.project): pickup_candidates(cards, b.name, str(b.project)) for b in bots}
+        found = {str(b.project): [c for c in pickup_candidates(cards, b.name, str(b.project)) if self.external_refusal("pickup", c) is None] for b in bots}
         out["candidates"] = {project: len(rows) for project, rows in found.items()}
         listed: list[dict] = []
         if state.enabled and caller is not None and caller.role == "project":
@@ -3331,10 +3388,14 @@ class Kit:
         owner = next((c for c in unit_cards(cards, project) if c.header and mark[0] in " ".join([*c.header.lines("Session"), c.header.fields.get("Run", "")])), None)
         if owner is None or owner.header is None:
             return None
+        external = self.external_refusal("steer", owner)
+        if external:
+            return external
         found = {n for c in cards if c.header and c.header.fields.get("Kind") == "unit" for n in pull_numbers(c.header)}
         return steer_refusal(owner, cards, project, self.pull_heads(caller, found), self.now())
 
     def steer_card(self, caller: Bot, kanban: Kanban, found: Card, session: str, unit: str) -> dict:
+        self.refuse_external("steer", found)
         with Loop(self.home, caller.name).locked():
             kanban.require_external()
             fresh = kanban.find_card(found.key or "")
@@ -3389,6 +3450,7 @@ class Kit:
         card = self.unit_card(caller, unit)[1]
         if card is None or card.header is None or not open_card(card):
             raise Refused(f"no open unit card for {unit} in {caller.project}")
+        self.refuse_external("followup", card)
         fields = card.header.fields
         reports = SessionReports(self.home, caller.name, self.now)
         report = reports.read(unit)
@@ -3424,6 +3486,7 @@ class Kit:
         card = self.unit_card(caller, unit)[1]
         if card is None or card.header is None or not open_card(card):
             raise Refused(f"no open unit card for {unit} in {caller.project}; a finished unit gets a new unit, not a follow-up")
+        self.refuse_external("followup", card)
         fields = card.header.fields
         if fields.get(OPS_FIELD):
             raise Refused("this is an existing ops unit, not a repository change; keep further work outside coding sessions and close the existing unit on its report")
@@ -3500,6 +3563,9 @@ class Kit:
     def conflict_action(self, caller: Bot, kanban: Kanban, card: Card, fact: Facts, base: str, dry_run: bool, branch: str) -> dict:
         decision = decide_conflict(fact)
         row: dict[str, object] = {"pr": fact.number, "head": fact.head, "decision": decision, "action": "none", "draft": fact.draft}
+        external = self.external_refusal("steer", card)
+        if external:
+            return {**row, "reason": external}
         if decision == REPOLL:
             return {**row, "action": "unsettled", "reason": "GitHub had not computed whether it conflicts after the bounded reads; the next tick reads again"}
         if decision == TELL_OWNER:
@@ -3698,6 +3764,9 @@ class Kit:
         decision = red.decide(fact, next_unit, wait)
         branch = str((pull.get("head") or {}).get("ref") or "")
         row: dict[str, object] = {"pr": fact.number, "head": fact.head, "decision": decision, "action": "none", "draft": fact.draft, "failing": names}
+        external = self.external_refusal("ci-repair", card)
+        if external:
+            return {**row, "reason": external}
         header = card.header
         assert header is not None
         t3 = header.fields.get(BACKEND_FIELD) == T3CODE_BACKEND
@@ -4827,6 +4896,10 @@ def secret_flag(cmd: argparse.ArgumentParser) -> None:
     cmd.add_argument("--secret-stdin", action="store_true")
 
 
+def reject_constant(name: str) -> NoReturn:
+    raise ValueError(name)
+
+
 def part_or_unit(text: str) -> int | str:
     return int(text) if text.isdecimal() else text
 
@@ -4897,6 +4970,10 @@ def parser() -> argparse.ArgumentParser:
     cmd.add_argument("--backend", help="t3code: launch this one unit on T3 Code on the owner's Mac, for a brief whose NEEDS-MAC-TEST line says yes; a project bot only, for its own repository")
     cmd.add_argument("--check", action="store_true", help="run every refusal launch would run, print them all, and start nothing")
     cmd.add_argument("--show-prompt", action="store_true", help="implies --check: print the first message a session gets and its size per component; starts and claims nothing")
+    cmd = sub.add_parser("external", description="The external job contract: faker-kit external contract prints it; every other action reads one JSON object from --payload FILE (or - for stdin), "
+                         "changes one job under the policy the owner enabled, and prints the job; it is refused and writes nothing when the policy is off")
+    cmd.add_argument("action", choices=["contract", *EXTERNAL_ACTIONS])
+    cmd.add_argument("--payload", help="the JSON object this action takes: a file, or - for stdin")
     cmd = sub.add_parser("t3", description="Map a repository to its T3 Code project: faker-kit t3 map OWNER/REPO PROJECT-ID --list-stdin. The id is the UUID t3_project_list shows; "
                          "launch prints this command when the kit holds no project for the repository; it writes guard.yaml and machine.yaml, so an install keeps it")
     steps = cmd.add_subparsers(dest="step", required=True)
@@ -5098,6 +5175,8 @@ def run_command(args: argparse.Namespace, kit: Kit, who: str, stdin: IO[bytes]) 
         return kit.add_project_envelope(added) if args.json else added
     if args.command == "launch":
         return kit.launch(caller, args.project, args.brief_file, args.model, args.effort, args.check, args.show_prompt, args.backend, args.origin, args.instance)
+    if args.command == "external":
+        return kit.external_command(caller, args.action, args.payload, stdin)
     if args.command == "t3":
         return kit.t3_map(caller, args.repo, args.project, stdin.read(READ_BACK_BYTES + 1) if args.list_stdin else None)
     if args.command == "merge":
