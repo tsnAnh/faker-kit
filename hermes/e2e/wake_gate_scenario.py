@@ -631,6 +631,17 @@ class Gates:
         step("card check gate: a partial loop check that did find a card needing action still wakes the gate with that line and says how many cards the pass did not reach",
              wakes(half.stdout) and len(said) == 1 and line in said[0] and "partial pass, 2 card(s) not reached yet" in said[0], self.say(half))
         self.program("loop-check", json.dumps({"findings": [], "lines": [], "ok": True, "needs_action": False}))
+        self.tick(BABYSIT)
+        keyed = {"line": line, "needs_action": True, "card": "t_1abb3883", "told_keys": ["t_1abb3883|live_not_running|153||"]}
+
+        def said_after(*findings: dict, **report: object) -> int:
+            self.program("loop-check", json.dumps({"findings": list(findings), "needs_action": bool(findings), **report}))
+            return sum(row.startswith("faker-kit loop check:") for row in self.tick(BABYSIT).stdout.splitlines())
+
+        replay = [said_after(keyed), said_after(partial=True, unreached=["t_1abb3883"]), said_after(keyed), said_after(partial=True, unreached=["t_9"]), said_after(keyed)]
+        step("card check gate: a partial pass keeps what was told about a card it did not reach, and forgets a finding it did read as cleared, so that one wakes again when it returns",
+             replay == [1, 0, 0, 0, 1], json.dumps(replay))
+        self.program("loop-check", json.dumps({"findings": [], "lines": [], "ok": True, "needs_action": False}))
         self.reset()
         self.card_events()
 

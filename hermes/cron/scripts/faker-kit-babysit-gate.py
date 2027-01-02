@@ -44,6 +44,17 @@ def listed_issues(answers: gate.Answers) -> list[object]:
     return issues
 
 
+def told_keys(finding: dict) -> list[str]:
+    keys = finding.get("told_keys")
+    return [str(key) for key in keys] if isinstance(keys, list) and keys else [f"{finding.get('card')}|{gate.digest_of(str(finding.get('line')))}"]
+
+
+def kept_unread(told: set[str], report: dict) -> set[str]:
+    unread = report.get("unread")
+    skipped = {str(card) for card in report.get("unreached") or []} | {str(row.get("id")) for row in unread or [] if isinstance(row, dict)}
+    return {key for key in told if key.partition("|")[0] in skipped}
+
+
 def card_check(answers: gate.Answers, told: set[str]) -> tuple[str | None, list[object], set[str]]:
     done = answers.of(*CHECK)
     try:
@@ -55,9 +66,8 @@ def card_check(answers: gate.Answers, told: set[str]) -> tuple[str | None, list[
         unread = "faker-kit loop check could not read the board this tick; run faker-kit loop check"
         return None if BOARD_UNREAD in told else unread, [], told | {BOARD_UNREAD}
     wrong = [f for f in findings if isinstance(f, dict) and f.get("needs_action") and f.get("class") not in gate.LIVENESS_CLASSES]
-    current = {gate.digest_of(str(f.get("line"))): f for f in wrong}
-    kept = (told - {BOARD_UNREAD} if report.get("partial") is True else set()) | set(current)
-    fresh = [f for key, f in current.items() if key not in told]
+    kept = kept_unread(told, report) | {key for f in wrong for key in told_keys(f)}
+    fresh = [f for f in wrong if not told.issuperset(told_keys(f))]
     if not fresh:
         return None, findings, kept
     unreached = report.get("unreached")

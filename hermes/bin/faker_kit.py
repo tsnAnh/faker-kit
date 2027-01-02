@@ -2526,7 +2526,7 @@ class Kit:
             try:
                 comments = Gh(self.home, caller.name, repo, self.run).pages(f"repos/{repo}/issues/{int(pull['number'])}/comments")
                 stamps = [moment.timestamp() for c in closing_comments(pull, comments, self.acting_login(caller)) if (moment := instant(c.get("created_at"))) is not None]
-            except (Refused, ValueError):
+            except ValueError:
                 return None
             return max(stamps) if stamps else None
         return posted

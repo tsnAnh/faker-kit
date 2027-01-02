@@ -311,6 +311,8 @@ if args[0] == "api":
         wanted = urllib.parse.parse_qs(split.query).get("labels", [""])[0]
         answer([bug for bug in state["bugs"] if bug["state"] == "open" and wanted in bug["labels"]])
     elif route.startswith(prefix + "/issues/") and route.endswith("/comments") and method == "GET":
+        if int(route.split("/")[-2]) in state.get("unreadable_comments", []):
+            fail("gh: Resource not accessible by personal access token (HTTP 403)")
         answer(state.get("pr_comments", {}).get(route.split("/")[-2], []))
     elif route.startswith(prefix + "/issues/") and route.endswith("/events"):
         answer(state["events"].get(route.split("/")[-2], []))
