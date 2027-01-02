@@ -14,6 +14,7 @@ T3_KEY, CLAUDE_KEY = "signin:t3code", "signin:claude"
 WARN_SECONDS = 3 * 86400.0
 CLAUDE_SIGN_IN = "claude auth login"
 T3_SIGN_IN = "in the Pal app under Apps, T3 Code"
+FIRST_RUN_SETUP = "Claude Code's first-run setup"
 
 
 @dataclass(frozen=True)
@@ -79,3 +80,7 @@ def sign_ins(root: Path, status: dict[str, object] | None) -> list[SignIn]:
 
 def needs_sign_in(reason: str) -> bool:
     return CLAUDE_SIGN_IN in reason or T3_SIGN_IN in reason
+
+
+def needs_first_run_setup(reason: str) -> bool:
+    return FIRST_RUN_SETUP in reason

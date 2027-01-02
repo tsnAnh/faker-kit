@@ -23,6 +23,7 @@ from faker_kit_env import CLAUDE_CONFIG_DIR
 from faker_kit_gh import TOKEN_SHAPES
 from faker_kit_guard.t3code import SECRET_SHAPES
 from faker_kit_incidents import redact
+from faker_kit_sign_ins import FIRST_RUN_SETUP
 
 SESSION = re.compile(r"https://claude\.ai/code/[A-Za-z0-9_-]+|\b(?:session|cse)_[A-Za-z0-9]{6,}\b")
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[PX^_][^\x1b]*\x1b\\|\x1b[ -/]*[0-~]")
@@ -32,6 +33,9 @@ STEER_REASON_CHARS = 160
 SENT = re.compile(r"Sent to cloud session", re.I)
 ARCHIVED = re.compile(r"\barchived\b", re.I)
 TRUST_QUESTION = re.compile(r"trust\s*this\s*folder", re.I)
+THEME_HEADING = r"Choose\s*the\s*text\s*style\s*that\s*looks\s*best\s*with\s*your\s*terminal"
+THEME_PICKER = re.compile(rf"{THEME_HEADING}(?:(?!{THEME_HEADING})[\s\S]){{0,600}}?\d\.\s*Light\s*mode")
+THEME_ROWS = (re.compile(r"\u276f\s*\d\."), re.compile(r"\d\.\s*Dark\s*mode"))
 KEEP_SECONDS = 3 * 24 * 3600
 CHECKOUT = "repo"
 CLAUDE_GLOBAL_CONFIG = ".claude.json"
@@ -113,6 +117,11 @@ def acquire_terminal() -> None:
     fcntl.ioctl(1, termios.TIOCSCTTY, 0)
 
 
+def waits_on_theme_picker(text: str, prompt: str) -> bool:
+    quoted = "".join(prompt.split())
+    return any(all(row.search(shown) for row in THEME_ROWS) and "".join(shown.split()) not in quoted for shown in THEME_PICKER.findall(text))
+
+
 def claude_global_config(config_dir: str) -> Path:
     legacy = (Path(config_dir) if config_dir else Path.home() / ".claude") / CLAUDE_LEGACY_CONFIG
     return legacy if legacy.exists() else (Path(config_dir) if config_dir else Path.home()) / CLAUDE_GLOBAL_CONFIG
@@ -175,6 +184,9 @@ def stop(proc: subprocess.Popen[bytes]) -> None:
         os.killpg(proc.pid, signal.SIGTERM)
     except (OSError, AttributeError):
         proc.kill()
+    reap(proc, 5)
+    with contextlib.suppress(OSError, AttributeError):
+        os.killpg(proc.pid, signal.SIGKILL)
     reap(proc, 5)
 
 
@@ -398,6 +410,12 @@ class Cloud:
                         return found.group(0)
                     last = next((line for line in reversed(safe.splitlines()) if line.strip()), "no output")
                     raise CloudError(f"{Path(argv[0]).name} exited {code} before starting a session: {last[:200]}")
+                if waits_on_theme_picker(text, prompt):
+                    stop(proc)
+                    write_log(log, text, prompt)
+                    config = os.environ.get(CLAUDE_CONFIG_DIR)
+                    named = f" with CLAUDE_CONFIG_DIR={config}" if config else ""
+                    raise CloudError(f"{FIRST_RUN_SETUP} is waiting on this machine: a person runs `claude` there once{named}, finishes the setup, then has this unit launched again")
                 if self.clock() >= deadline:
                     stop(proc)
                     write_log(log, clean_terminal_text(raw + read_available(master, 0.05)), prompt)
