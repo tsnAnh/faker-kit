@@ -139,3 +139,43 @@ def draft_ci_scenario(run: Run, hermes: Path, bot: str, chief: str, env: dict[st
              and "build" not in new_steer[0][3].partition("\n\n")[0] and f"CI follow-up: head {sha(91, 1)} " in board.body(key("red-finished-draft")), gates.say(second))
     run.step("draft ci: the repair path marks no draft ready and writes nothing to GitHub",
              not run.gh_now().get("ready_calls") and len(writes(run)) == before_writes, json.dumps(run.gh_now().get("ready_calls")))
+
+    def summary_age(number: int, minutes: float) -> None:
+        run.update_gh(lambda gh: gh["pr_comments"].__setitem__(str(number), [{"user": {"login": author}, "body": SUMMARY, "created_at": ago(minutes)}]))
+
+    def card_lines() -> list[str]:
+        done = gates.tick(BABYSIT)
+        assert done.returncode == 0, done.stderr
+        return [line for line in done.stdout.splitlines() if line.startswith("faker-kit loop check:") and "new card(s)" in line]
+
+    def one_draft(lines: list[str], number: int) -> bool:
+        return len(lines) == 1 and "1 new card(s)" in lines[0] and f"PR #{number} is still a draft" in lines[0]
+
+    card_lines()
+    summary_age(91, 35)
+    first_told = card_lines()
+    aged = []
+    for minutes in (36, 1500):
+        summary_age(91, minutes)
+        aged += card_lines()
+    run.step("card findings: a draft still open after its session finished wakes the gate once, and the same draft stays quiet however long it ages",
+             one_draft(first_told, 91) and aged == [], json.dumps([first_told, aged])[:600])
+    finish("red-open-draft", 92)
+    kit("loop", "reconcile")
+    summary_age(92, 45)
+    second_card = card_lines()
+    run.step("card findings: a second card with the same finding wakes the gate with that card only", one_draft(second_card, 92) and card_lines() == [], json.dumps(second_card)[:600])
+    run.update_gh(lambda gh: (next(p for p in gh["pulls"] if p["number"] == 92).update(head=sha(92, 1)), put(gh, 92, sha(92, 1), [failing(92, "build")])))
+    new_head = card_lines()
+    run.step("card findings: a changed head wakes the gate again, once", one_draft(new_head, 92) and card_lines() == [], json.dumps(new_head)[:600])
+    run.update_gh(lambda gh: gh.update(unreadable_comments=[91]))
+    unread = card_lines()
+    run.update_gh(lambda gh: gh.update(unreadable_comments=[]))
+    restored = card_lines()
+    run.step("card findings: a tick that cannot read one card forgets nothing it told about that card, so the next full read stays quiet",
+             unread == [] and restored == [], json.dumps([unread, restored])[:600])
+    summary_age(91, 5)
+    cleared = card_lines()
+    summary_age(91, 40)
+    returned = card_lines()
+    run.step("card findings: a finding that cleared on a full read and returns wakes the gate again", cleared == [] and one_draft(returned, 91), json.dumps([cleared, returned])[:600])
