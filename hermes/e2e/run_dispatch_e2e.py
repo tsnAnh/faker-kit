@@ -63,6 +63,7 @@ import pickup_scenario
 import prompt_size_scenario
 import ready_scenario
 import refresh_scenario
+import registration_scenario
 import repo_rename_scenario
 import requirements_packet_scenario
 import review_items_scenario
@@ -5377,6 +5378,7 @@ def scenario_guard(c: Ctx) -> None:
 
 
 SCENARIOS: dict[str, Callable[[Ctx], None]] = {
+    "registration": lambda c: registration_scenario.registration_scenario(c.run(), c.root / "registration", Run, guard_scenario.Host, card_merge_scenario.CHIEF, BOOTSTRAP, AGENT_TURN),
     "launch": lambda c: launch_scenario(c.run()),
     "credential": lambda c: credential_scenario(c.run()),
     "webhook": lambda c: webhook_scenario(c.run()),
