@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
+import os
+import re
+import signal
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -27,6 +32,71 @@ SESSION_LINK = "https://claude.ai/code/session_01E2Eabc"
 def unit_body(unit: str, *extra: str) -> str:
     lines = [f"Key: faker-kit:{PROJECT}:{unit}", "Kind: unit", f"Project: {PROJECT}", f"Bot: {BOT}", "Outcome: merged-pr", "State: in-progress", "Added: 1.0", "Updated: 1.0", *extra]
     return "\n".join([f"Unit {unit}", "", FOOTER, *lines])
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def first_run_setup_steps(run: Run, board: Board, project: Callable, spawn: Callable, card: Callable, runs: Callable, field: Callable, again: Callable, told_owner: Callable) -> None:
+    unit = "first-run"
+    assert project("loop", "unit", unit, "--title", "Visitors see the first run")[0] == 0
+    body = re.sub(r"(?m)^\*\*Owner decisions:\*\* .*\n", "", card(unit)["body"]).replace(FOOTER, f"**Owner decisions:** a plain page\n\n{FOOTER}")
+    board.edit_card(f"faker-kit:{PROJECT}:{unit}", body=body)
+    assert project("loop", "unit", "quoted-screen", "--title", "Visitors see the quoted screen")[0] == 0
+    assert run.kit("pickup", "on", bot=CHIEF)[0] == 0
+
+    def picked() -> list[str]:
+        return [row["unit"] for row in json_of(project("pickup", "status", "--no-job")).get("pickup", [])]
+
+    setup = run.root / "claude-needs-setup"
+    setup.write_text("")
+    offered = unit in picked()
+    before = claude_calls(run)
+
+    def attempt() -> tuple[int, str]:
+        code, _, err = project("launch", "--brief-file", str(run.brief(f"{unit}.md", f"/faker-mode\n\nGOAL: {unit}.\n")), env={"E2E_CLAUDE_SETUP": str(setup)})
+        return code, err.strip()
+
+    started = time.monotonic()
+    proc = spawn(unit, env={"E2E_CLAUDE_SETUP": str(setup), "E2E_CLAUDE_SLEEP": "0"})
+    _, err = proc.communicate(timeout=300)
+    first = (proc.returncode, err.strip(), time.monotonic() - started)
+    pids = [int(pid) for pid in Path(f"{setup}.pids").read_text().split()]
+    left = [pid for pid in pids if alive(pid)]
+    for pid in left:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
+    run.step("first-run setup: a launch that meets Claude Code's theme picker fails at once instead of waiting for the timeout, says what a person must do, and leaves no process of it running",
+             first[0] != 0 and "first-run setup" in first[1] and "a person runs `claude`" in first[1] and first[2] < 60 and len(pids) == 2 and not left,
+             json.dumps([first[0], round(first[2]), left, first[1][:300]]))
+    reason = field(unit, "Launch-failed").partition(" ")[2]
+    run.clock += 5 * 3600
+    paused = (offered, unit in picked(), again(unit), told_owner().get(unit, {}))
+    second = attempt()
+    run.step("first-run setup: the unit stays ready with no run and no session, pickup and the launch-again wake stop offering it, the owner hears at once, and another try gives the same reason",
+             paused[0] and not paused[1] and paused[2] == [] and "a person runs `claude`" in paused[3].get("line", "") and "keeps trying" not in paused[3].get("line", "")
+             and second[0] != 0 and field(unit, "Launch-failed").partition(" ")[2] == reason != "" and card(unit)["status"] == "ready" and not runs(unit, True)
+             and "Session: " not in card(unit)["body"] and again(unit) == [] and unit not in picked() and claude_calls(run) == before,
+             json.dumps([paused, second[1][:200], field(unit, "Launch-failed")])[:700])
+    setup.unlink()
+    done = attempt()
+    repeat = attempt()
+    run.step("first-run setup: once the setup is done the same unit launches, and a further launch starts no second session",
+             done[0] == 0 and repeat[0] != 0 and "already has a session" in repeat[1] and claude_calls(run) == before + 1 and card(unit)["status"] == "running"
+             and len(runs(unit, True)) == 1 and field(unit, "Launch-failed") == "" and field(unit, "Launch-waits") == "", json.dumps([done[1][:200], repeat[1][:200]]))
+
+    screen = "Choose the text style that looks best with your terminal\n \u276f 1. Dark mode\n   2. Light mode\n"
+    code, _, err = project("launch", "--brief-file", str(run.brief("quoted-screen.md", f"/faker-mode\n\nGOAL: quoted-screen.\n{screen}")), env={"E2E_CLAUDE_ECHO": "1"})
+    run.step("first-run setup: output that only mentions the picker, or echoes a brief that quotes the whole screen, is not taken for the picker, and the session starts",
+             code == 0 and card("quoted-screen")["status"] == "running", err.strip()[:300])
+    assert run.kit("pickup", "off", bot=CHIEF)[0] == 0
+    for name in (unit, "quoted-screen"):
+        board.edit_card(f"faker-kit:{PROJECT}:{name}", status="archived")
 
 
 def launch_scenario(run: Run) -> None:
@@ -184,6 +254,7 @@ def launch_scenario(run: Run) -> None:
              json.dumps([looked[2], refused_signin[2], asked, silent[2]])[:600])
     board.edit_card(key("waits-first"), status="archived")
     board.edit_card(key("waits-signin"), status="archived")
+    first_run_setup_steps(run, board, project, spawn, card, runs, field, again, told_owner)
     run.clock = clock
 
     held = f"Launch-at: {run.clock - (STALE_MINUTES + 1) * 60}"
