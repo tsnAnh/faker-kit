@@ -15,7 +15,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from . import cards, holds, loaded, t3code, witness
+from . import cards, holds, loaded, registration, t3code, witness
 from .policy import (
     RELAY_STAMP,
     Policy,
@@ -153,6 +153,7 @@ class Guard:
         self._holds: dict[str, dict[str, dict]] = {}
         self._spawns: dict[str, dict[str, dict]] = {}
         self._attributes = False
+        self._origins = registration.Origins(now)
         self._terminal_call: contextvars.ContextVar[dict | None] = contextvars.ContextVar("faker_kit_terminal_call", default=None)
         self._lock = threading.Lock()
         self._pool = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="faker-kit-guard")
@@ -162,7 +163,7 @@ class Guard:
 
     def pre_tool_call(self, tool_name="", args=None, turn_id="", tool_call_id="", session_id="", **_):  # noqa: ANN001, ANN003, ANN201
         try:
-            return self._bounded(lambda: self._judge_call(tool_name, args or {}, str(turn_id), str(tool_call_id), str(session_id or "")))
+            verdict = self._bounded(lambda: self._judge_call(tool_name, args or {}, str(turn_id), str(tool_call_id), str(session_id or "")))
         except concurrent.futures.TimeoutError:
             return block(f"policy check for {tool_name} timed out; blocked")
         except PolicyError as err:
@@ -170,9 +171,13 @@ class Guard:
         except Exception as err:
             logger.exception("faker-kit guard failed")
             return block(f"policy check for {tool_name} failed ({type(err).__name__}); blocked")
+        if (verdict or {}).get("action") != "block":
+            self._note_origin_call(tool_name, args or {}, str(turn_id), str(tool_call_id))
+        return verdict
 
     def post_tool_call(self, args: dict | None = None, turn_id: str = "", tool_call_id: str = "", status: str | None = None, **hook: object) -> None:
         args = args or {}
+        self._note_origin_done(args, str(turn_id), str(tool_call_id), status)
         if hook.get("tool_name") == cards.CARD_TOOL and status not in UNFINISHED_STATUSES:
             self._note_live_answer(str(turn_id), str(tool_call_id), hook.get("result"))
         try:
@@ -196,6 +201,24 @@ class Guard:
             self._bounded(lambda: self._write_note(self._load().home, profile, None, lifted="" if unfinished else call))
         except Exception:
             logger.exception("faker-kit guard could not lift an owner-approval hold; it expires by itself")
+
+    def _note_origin_call(self, tool_name: str, args: dict, turn: str, tool_call_id: str) -> None:
+        if tool_name != "terminal" or args.get("background"):
+            return
+        try:
+            profile = self._profile()
+            if self._origins.watching(profile, turn):
+                self._origins.call(self._bounded(self._load).home, profile, turn, self._call_id(turn, tool_call_id, args), str(args.get("command", "")))
+        except Exception:
+            logger.exception("faker-kit guard could not note a project request; its registration will not be confirmed")
+
+    def _note_origin_done(self, args: dict, turn: str, tool_call_id: str, status: str | None) -> None:
+        try:
+            profile, call = self._profile(), self._call_id(turn, tool_call_id, args)
+            if self._origins.creating(profile, turn, call):
+                self._origins.done(self._bounded(self._load).home, self._message_key, profile, turn, call, status in (None, "ok"))
+        except Exception:
+            logger.exception("faker-kit guard could not record a project request; its registration will not be confirmed")
 
     # Only the turn's in-memory note changes: a command reads the note snapshotted when it was spawned, so only attributed calls can carry a live answer.
     def _note_live_answer(self, turn: str, tool_call_id: str, result: object) -> None:
@@ -438,6 +461,9 @@ class Guard:
                 note["unwitnessed"] = True
             if kind == "bot author":
                 note["shape"] = author_shape(hook.get("turn_author"))
+            if turn and kind == "owner" and bot.role == "chief":
+                typed = hook.get("typed_message") if platform in registration.TYPED_SURFACES else None
+                self._origins.owner_turn(profile, str(hook.get("session_id") or ""), turn, typed if isinstance(typed, str) else None, f"{platform}:{turn}")
             if turn:
                 with self._lock:
                     self._turns[(profile, turn)] = (kind, note)

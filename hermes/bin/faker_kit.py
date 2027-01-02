@@ -132,6 +132,7 @@ from faker_kit_cron_list import cron_copies, cron_jobs
 from faker_kit_env import CLAUDE_CONFIG_DIR, EnvFileError, parse_env_file, set_env, use_bot_env
 from faker_kit_gateway import DRAIN_DEFAULT, DRAIN_MAX, GatewayRestart, last_line, process_listing
 from faker_kit_gh import NAME, Coded, Gh, Refused, Runner, SharedReads, credential_problem, credential_state, fix_git_protocol, run_gh, scrub
+from faker_kit_guard import registration
 from faker_kit_guard.policy import (
     DEFAULT_HEARTBEAT_EVERY,
     INTERVAL,
@@ -429,8 +430,18 @@ OWNER_ONLY = {"install", "runner", "projects", "host"}
 OWNER_SHELL_ONLY = OWNER_ONLY | {"metrics"}
 SECRET_COMMANDS = {"install", "projects", "host"}
 HOST_LOCK = "host-update.lock"
-HOST_ACTIONS = ("status", "update", "reload", "rotate")
+HOST_ACTIONS = ("status", "update", "reload", "rotate", "confirm")
 OWNER_CREDENTIAL_FILE = "host-secret"
+CONFIRM_REFUSALS = {
+    "no_request": "no request from the owner through the chief of staff is recorded for this bot",
+    "already_used": "this registration was already confirmed once",
+    "expired": "the owner's request is more than a day old",
+    "ambiguous_repository": "the owner's words fit more than one repository",
+    "not_registered": "setup has not completed for the repository and project the owner asked for",
+    "registry_mismatch": "the machine's project list no longer matches the request",
+    "instance_mismatch": "the bot's profile is not the one created for the request",
+    "repository_mismatch": "the repository could not be verified as the one that was set up",
+}
 SECRET_STDIN_BYTES = 128
 OWNER_CREDENTIAL_NEEDED = "this command needs the machine owner's credential"
 LISTENER_ENV = "FAKER_KIT_WEBHOOK_LISTENER"
@@ -4284,6 +4295,78 @@ class Kit:
             raise Refused(OWNER_CREDENTIAL_NEEDED)
         return True
 
+    def registration_record(self, bot: str) -> tuple[bytes, dict] | None:
+        try:
+            key = message_key(self.home)
+        except Refused:
+            return None
+        record = registration.read(self.home, key, bot)
+        return None if record is None else (key, record)
+
+    def reopen_registration(self, bot: str) -> None:
+        found = self.registration_record(bot)
+        if found and found[1]["state"] == registration.REGISTERED:
+            registration.write(self.home, found[0], {**found[1], "state": registration.REQUESTED})
+
+    def complete_registration(self, added: dict) -> None:
+        if not added["jobs_active"] or added.get("hook_failures") or added.get("routes_pending") or False in (added.get("webhooks_live"), added.get("public_path_live")):
+            return
+        bot = next((name for name, entry in self.bots_file()["bots"].items() if entry.get("project") == added["project"]), "")
+        found = self.registration_record(bot)
+        if not found:
+            return
+        key, record = found
+        if (record["state"] != registration.REQUESTED or record["project"] != added["project"] or record["repo"].lower() != added["repo"].lower()
+                or not 0 <= self.now() - record["at"] <= registration.EXPIRY_SECONDS):
+            return
+        repository_id = self.repo_id(added["repo"])
+        if repository_id is None or registration.instance(self.profiles.home(bot), record["id"]) != record["instance"]:
+            return
+        try:
+            readable = self.run(["api", "--paginate", "user/repos?per_page=100", "--jq", ".[].full_name"]).split()
+        except Refused:
+            return
+        fitting = {name.lower() for name in readable if any(registration.names_repository(text, name) for text in record["words"])}
+        if fitting == {added["repo"].lower()}:
+            registration.write(self.home, key, {**record, "state": registration.REGISTERED, "repo": added["repo"], "repository_id": repository_id})
+        elif len(fitting) > 1:
+            registration.write(self.home, key, {**record, "state": registration.AMBIGUOUS, "words": []})
+
+    def confirmation_problem(self, bot: str, record: dict) -> str | None:
+        if record["state"] == registration.USED or registration.consumed(self.home, record["id"]):
+            return "already_used"
+        if not 0 <= self.now() - record["at"] <= registration.EXPIRY_SECONDS:
+            return "expired"
+        if record["state"] == registration.AMBIGUOUS:
+            return "ambiguous_repository"
+        if record["state"] != registration.REGISTERED:
+            return "not_registered"
+        entry = self.bots_file()["bots"].get(bot) or {}
+        if (entry.get("role"), entry.get("project"), str(entry.get("repo", "")).lower()) != ("project", record["project"], record["repo"].lower()):
+            return "registry_mismatch"
+        if registration.instance(self.profiles.home(bot), record["id"]) != record["instance"]:
+            return "instance_mismatch"
+        return None if self.repo_id(record["repo"]) == record["repository_id"] else "repository_mismatch"
+
+    def host_confirm(self, bot: str) -> dict:
+        found = self.registration_record(bot)
+        if found is None:
+            return self.confirmation_refused("no_request")
+        key, record = found
+        problem = self.confirmation_problem(bot, record)
+        if problem is None and not registration.consume(self.home, record["id"]):
+            problem = "already_used"
+        if problem:
+            return self.confirmation_refused(problem)
+        registration.write(self.home, key, {**record, "state": registration.USED, "words": []})
+        return envelope("ok", "Registration confirmed.", {
+            "confirmed": True, "id": record["id"], "bot": bot, "project": record["project"], "repo": record["repo"], "repository_id": record["repository_id"],
+            "purpose": "coding", "instance": record["instance"], "requested": {"source": record["source"], "at": record["at"]}})
+
+    @staticmethod
+    def confirmation_refused(problem: str) -> dict:
+        return envelope("request_refused", f"No confirmed registration: {CONFIRM_REFUSALS[problem]}.", {"confirmed": False, "reason": problem})
+
     def host_rotate(self) -> dict:
         if self.host_secret() is None:
             raise Refused("there is no owner credential to rotate yet; run host update first")
@@ -4858,6 +4941,7 @@ def parser() -> argparse.ArgumentParser:
     cmd.add_argument("--json", action="store_true")
     cmd = sub.add_parser("host")
     cmd.add_argument("action", choices=HOST_ACTIONS)
+    cmd.add_argument("bot", nargs="?", default="", help="confirm only: the new project bot to confirm, once")
     cmd.add_argument("--json", action="store_true", default=True, help="accepted and always on: host prints one JSON envelope for the Pal app")
     secret_flag(cmd)
     cmd = sub.add_parser("projects")
@@ -5042,6 +5126,10 @@ def run_command(args: argparse.Namespace, kit: Kit, who: str, stdin: IO[bytes]) 
     owner_install = args.command == "install" and args.owner_approved
     if owner_install:
         kit.owner_install_gate(who, args)
+    elif args.command == "host" and args.action == "confirm":
+        if not kit.authorize_owner(who, args.secret_stdin, stdin):
+            raise Refused(OWNER_CREDENTIAL_NEEDED)
+        who = "default"
     elif args.command == "host" and who != "default" and kit.policy().bot(who).role in HOST_BOT_ROLES:
         pass
     elif args.command in SECRET_COMMANDS or (args.command == "runner" and args.step != "slot"):
@@ -5092,11 +5180,18 @@ def run_command(args: argparse.Namespace, kit: Kit, who: str, stdin: IO[bytes]) 
         if args.action == "tick" and caller is not None and caller.role != "chief":
             raise Refused("canary tick runs in the chief of staff's job")
         return kit.canary_command(args.action, args.json)
+    if args.command == "host" and args.action == "confirm":
+        return kit.host_confirm(args.bot)
     if args.command == "host":
         return {"status": kit.host_status, "update": kit.host_update, "reload": kit.host_reload, "rotate": kit.host_rotate}[args.action]()
     if args.command == "add-project":
         intervals = {key: getattr(args, key) for key in SCHEDULE_DEFAULTS}
+        target = args.bot or args.project or slugify(args.repo.rpartition("/")[2])
+        if not args.check:
+            kit.reopen_registration(target)
         added = kit.add_project(args.repo, args.bot, args.project, args.model, intervals, args.claude_subscription or None, provider=args.provider, check=args.check, reload_gateway=caller is None)
+        if not args.check:
+            kit.complete_registration(added)
         return kit.add_project_envelope(added) if args.json else added
     if args.command == "launch":
         return kit.launch(caller, args.project, args.brief_file, args.model, args.effort, args.check, args.show_prompt, args.backend, args.origin, args.instance)
