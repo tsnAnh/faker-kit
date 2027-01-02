@@ -542,11 +542,13 @@ if len(args) == 2 and args[0] == "--cloud":
     setup = os.environ.get("E2E_CLAUDE_SETUP", "")
     if os.path.exists(setup):
         import subprocess
+        alone = open(setup).read() == "alone"
         stubborn = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); signal.signal(signal.SIGHUP, signal.SIG_IGN); print(flush=True); time.sleep(300)"
-        helper = subprocess.Popen([sys.executable, "-c", stubborn], stdout=subprocess.PIPE)
-        helper.stdout.readline()
-        with open(setup + ".pids", "a") as out:
-            out.write(f"{os.getpid()} {helper.pid}\n")
+        if not alone:
+            helper = subprocess.Popen([sys.executable, "-c", stubborn], stdout=subprocess.PIPE)
+            helper.stdout.readline()
+            with open(setup + ".pids", "a") as out:
+                out.write(f"{os.getpid()} {helper.pid}\n")
         print("\x1b[1mWelcome to Claude Code v2.1.358\x1b[0m\n\n Let's get started.\n\n Choose\x1b[1Cthe\x1b[1Ctext\x1b[1Cstyle that looks best with your terminal\n"
               " To change this later, run /theme\n\n \u276f 1. Auto (match terminal)\n   2.\x1b[1CDark\x1b[1Cmode\n   3. Light mode\n", flush=True)
         time.sleep(300)
