@@ -436,6 +436,7 @@ CONFIRM_REFUSALS = {
     "no_request": "no request from the owner through the chief of staff is recorded for this bot",
     "already_used": "this registration was already confirmed once",
     "expired": "the owner's request is more than a day old",
+    "ambiguous_repository": "the owner's words fit more than one repository",
     "not_registered": "setup has not completed for the repository and project the owner asked for",
     "registry_mismatch": "the machine's project list no longer matches the request",
     "instance_mismatch": "the bot's profile is not the one created for the request",
@@ -4319,14 +4320,25 @@ class Kit:
                 or not 0 <= self.now() - record["at"] <= registration.EXPIRY_SECONDS):
             return
         repository_id = self.repo_id(added["repo"])
-        if repository_id is not None and registration.instance(self.profiles.home(bot), record["id"]) == record["instance"]:
+        if repository_id is None or registration.instance(self.profiles.home(bot), record["id"]) != record["instance"]:
+            return
+        try:
+            readable = self.run(["api", "--paginate", "user/repos?per_page=100", "--jq", ".[].full_name"]).split()
+        except Refused:
+            return
+        fitting = {name.lower() for name in readable if any(registration.names_repository(text, name) for text in record["words"])}
+        if fitting == {added["repo"].lower()}:
             registration.write(self.home, key, {**record, "state": registration.REGISTERED, "repo": added["repo"], "repository_id": repository_id})
+        elif len(fitting) > 1:
+            registration.write(self.home, key, {**record, "state": registration.AMBIGUOUS, "words": []})
 
     def confirmation_problem(self, bot: str, record: dict) -> str | None:
         if record["state"] == registration.USED or registration.consumed(self.home, record["id"]):
             return "already_used"
         if not 0 <= self.now() - record["at"] <= registration.EXPIRY_SECONDS:
             return "expired"
+        if record["state"] == registration.AMBIGUOUS:
+            return "ambiguous_repository"
         if record["state"] != registration.REGISTERED:
             return "not_registered"
         entry = self.bots_file()["bots"].get(bot) or {}
@@ -4346,7 +4358,7 @@ class Kit:
             problem = "already_used"
         if problem:
             return self.confirmation_refused(problem)
-        registration.write(self.home, key, {**record, "state": registration.USED})
+        registration.write(self.home, key, {**record, "state": registration.USED, "words": []})
         return envelope("ok", "Registration confirmed.", {
             "confirmed": True, "id": record["id"], "bot": bot, "project": record["project"], "repo": record["repo"], "repository_id": record["repository_id"],
             "purpose": "coding", "instance": record["instance"], "requested": {"source": record["source"], "at": record["at"]}})

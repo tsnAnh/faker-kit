@@ -462,7 +462,8 @@ class Guard:
             if kind == "bot author":
                 note["shape"] = author_shape(hook.get("turn_author"))
             if turn and kind == "owner" and bot.role == "chief":
-                self._origins.owner_turn(profile, turn, text, f"{platform}:{turn}")
+                typed = hook.get("typed_message") if platform in registration.TYPED_SURFACES else None
+                self._origins.owner_turn(profile, str(hook.get("session_id") or ""), turn, typed if isinstance(typed, str) else None, f"{platform}:{turn}")
             if turn:
                 with self._lock:
                     self._turns[(profile, turn)] = (kind, note)

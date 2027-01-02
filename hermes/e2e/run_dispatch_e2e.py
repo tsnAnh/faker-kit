@@ -294,6 +294,10 @@ if args[0] == "api":
         state.setdefault("ready_calls", []).append(pull["number"])
         save()
         answer({"data": {"markPullRequestReadyForReview": {"pullRequest": {"isDraft": False}}}})
+    elif route == "user/repos" and "--paginate" in args and ".[].full_name" in args:
+        if state.get("repos_unlisted"):
+            fail("gh: Server Error (HTTP 500)")
+        print("\n".join(state.get("account_repos", [state["repo"]])))
     elif route == "user":
         if state.get("login_unreadable"):
             fail("gh: Bad credentials (HTTP 401)")

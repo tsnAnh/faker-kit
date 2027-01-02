@@ -19,7 +19,10 @@ USED_DIR = "used"
 INSTANCE_MARKER = ".faker-kit-instance"
 EXPIRY_SECONDS = 24 * 3600
 REMEMBERED_TURNS = 256
-REQUESTED, REGISTERED, USED = "requested", "registered", "used"
+REMEMBERED_CHATS = 64
+WINDOW_CHARS = 100_000
+TYPED_SURFACES = frozenset({"desktop", "ios", "tui", "cli"})
+REQUESTED, REGISTERED, USED, AMBIGUOUS = "requested", "registered", "used", "ambiguous"
 NAME = r"[a-z0-9][a-z0-9_-]*"
 REPO = r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+"
 CHECK = re.compile(rf"{FAKER_KIT_LAUNCHER} +add-project +(?P<repo>{REPO})(?P<flags>(?: +--(?:bot|project) +{NAME}| +--json| +--check)+)")
@@ -78,7 +81,17 @@ def consumed(home: Path, nonce: str) -> bool:
 
 
 def names_repository(words: str, repo: str) -> bool:
-    return re.search(rf"(?<![\w.-]){re.escape(repo.casefold())}(?:\.git)?(?![\w-]|\.\w)", words.casefold()) is not None
+    text, slug = words.casefold(), repo.casefold()
+    forms = [rf"(?<![\w.-]){re.escape(slug)}"]
+    name = [part for part in re.split(r"[-_]+", slug.partition("/")[2]) if part]
+    if len(name) > 1:
+        forms.append(r"(?<![\w/.-])" + r"[\s_-]+".join(map(re.escape, name)))
+    return any(re.search(rf"{form}(?:\.git)?(?![\w-]|\.\w)", text) for form in forms)
+
+
+def unquoted(words: str) -> str:
+    outside = re.sub(r"(?ms)^[ \t]*```.*?(?:^[ \t]*```[^\n]*$|\Z)", "\n", words)
+    return "\n".join(line for line in outside.splitlines() if not line.lstrip().startswith(">"))
 
 
 class Origins:
@@ -86,11 +99,22 @@ class Origins:
         self._now = now
         self._turns: collections.OrderedDict[tuple[str, str], dict] = collections.OrderedDict()
         self._creating: dict[tuple[str, str, str], dict] = {}
+        self._chats: collections.OrderedDict[tuple[str, str], list[tuple[float, str]]] = collections.OrderedDict()
         self._lock = threading.Lock()
 
-    def owner_turn(self, profile: str, turn: str, words: str, source: str) -> None:
+    def _recent(self, chat: tuple[str, str]) -> list[tuple[float, str]]:
+        now = self._now()
+        return [(at, text) for at, text in self._chats.get(chat, []) if 0 <= now - at <= EXPIRY_SECONDS]
+
+    def owner_turn(self, profile: str, session: str, turn: str, typed: str | None, source: str) -> None:
         with self._lock:
-            self._turns.setdefault((profile, turn), {"words": words, "source": source, "checks": {}})
+            if typed and session:
+                chat = (profile, session)
+                self._chats[chat] = [*self._recent(chat), (self._now(), unquoted(typed))]
+                self._chats.move_to_end(chat)
+                while len(self._chats) > REMEMBERED_CHATS:
+                    self._chats.popitem(last=False)
+            self._turns.setdefault((profile, turn), {"session": session, "source": source, "checks": {}})
             while len(self._turns) > REMEMBERED_TURNS:
                 self._turns.popitem(last=False)
 
@@ -120,8 +144,11 @@ class Origins:
                 return
             create = CREATE.fullmatch(command)
             wanted = checks.get(create["bot"]) if create else None
-            if create and wanted and names_repository(found["words"], wanted[0]) and not os.path.lexists(home.parent / "profiles" / create["bot"]):
-                self._creating[(profile, turn, call)] = {"bot": create["bot"], "repo": wanted[0], "project": wanted[1], "source": found["source"], "at": self._now()}
+            if not create or not wanted or os.path.lexists(home.parent / "profiles" / create["bot"]):
+                return
+            words = [text for _, text in self._recent((profile, found["session"]))]
+            if sum(map(len, words)) <= WINDOW_CHARS and any(names_repository(text, wanted[0]) for text in words):
+                self._creating[(profile, turn, call)] = {"bot": create["bot"], "repo": wanted[0], "project": wanted[1], "words": words, "source": found["source"], "at": self._now()}
 
     def done(self, home: Path, key: Callable[[Path], bytes], profile: str, turn: str, call: str, succeeded: bool) -> None:
         with self._lock:
