@@ -77,7 +77,20 @@ def first_run_setup_steps(run: Run, board: Board, project: Callable, spawn: Call
     reason = field(unit, "Launch-failed").partition(" ")[2]
     run.clock += 5 * 3600
     paused = (offered, unit in picked(), again(unit), told_owner().get(unit, {}))
-    second = attempt()
+    signalled: list[tuple[int, bool]] = []
+    killpg = os.killpg
+
+    def watched(group: int, sent: int) -> None:
+        signalled.append((sent, alive(group)))
+        killpg(group, sent)
+
+    os.killpg = watched
+    try:
+        second = attempt()
+    finally:
+        os.killpg = killpg
+    run.step("first-run setup: stopping a launch signals its process group only while the launch's own process is not yet reaped, so the group id cannot belong to anyone else",
+             [sent for sent, _ in signalled] == [signal.SIGTERM, signal.SIGKILL] and all(held for _, held in signalled), json.dumps(signalled))
     run.step("first-run setup: the unit stays ready with no run and no session, pickup and the launch-again wake stop offering it, the owner hears at once, and another try gives the same reason",
              paused[0] and not paused[1] and paused[2] == [] and "a person runs `claude`" in paused[3].get("line", "") and "keeps trying" not in paused[3].get("line", "")
              and second[0] != 0 and field(unit, "Launch-failed").partition(" ")[2] == reason != "" and card(unit)["status"] == "ready" and not runs(unit, True)
