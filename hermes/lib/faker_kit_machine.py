@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import TypedDict
 
 import yaml
+from faker_kit_acp_agents import Agent, parse_agents
 from faker_kit_github_events import EVENT_TEXT, EVERY_EVENT, PR_EVENTS, WAKING_EVENTS, EventRule
 from faker_kit_guard.policy import PolicyError, parse_ssh_allow
 from faker_kit_incidents import SETTINGS as INCIDENT_SETTING_KEYS
@@ -155,6 +156,7 @@ class Machine:
     platform_checks: dict[str, list[dict[str, object]]] = field(default_factory=dict)
     ssh_allow: list[dict[str, str]] = field(default_factory=list)
     canary: CanarySetting | None = None
+    acp_agents: tuple[Agent, ...] = ()
 
 
 def _mapping(value: object, where: str) -> dict[str, object]:
@@ -250,6 +252,10 @@ def parse_machine(data: object) -> Machine:
         ssh_allow = [{"key": grant.key, "host": grant.host, "user": grant.user} for grant in parse_ssh_allow(guard.get("ssh_allow"))]
     except PolicyError as err:
         raise MachineError(str(err).replace("guard.yaml ssh_allow", "guard.ssh_allow")) from err
+    try:
+        acp_agents = parse_agents(top.get("acp_agents"))
+    except (TypeError, ValueError) as err:
+        raise MachineError(str(err)) from err
     subscription = top.get("claude_subscription", False)
     if not isinstance(subscription, bool):
         raise MachineError("claude_subscription must be true or false")
@@ -326,7 +332,7 @@ def parse_machine(data: object) -> Machine:
                    chief_model=chief_model, chief_provider=chief_provider, bootstrap_model=bootstrap_model,
                    bootstrap_provider=bootstrap_provider, webhook_url=url, tunnel=tunnel, tunnel_config=tunnel_config, tunnel_unit=tunnel_unit, slack=slack, kit_ref=kit_ref,
                    skills=tuple(dict.fromkeys(skills)), ci_runners=tuple(runners), max_in_flight_per_project=per_project, max_in_flight_t3code=t3_cap,
-                   t3code_projects=t3_projects, incident_settings=incident_settings, platform_checks=platform_checks, ssh_allow=ssh_allow, canary=canary)
+                   t3code_projects=t3_projects, incident_settings=incident_settings, platform_checks=platform_checks, ssh_allow=ssh_allow, canary=canary, acp_agents=acp_agents)
 
 
 def read_machine_text(path: Path) -> str:

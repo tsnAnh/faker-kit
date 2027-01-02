@@ -338,6 +338,14 @@ class Gh:
     def comment(self, number: int, body: str) -> None:
         self.run(["api", "-X", "POST", f"repos/{self.repo}/issues/{int(number)}/comments", "--input", "-"], input=json.dumps({"body": body}))
 
+    def create_draft(self, branch: str, base: str, title: str, body: str) -> int:
+        answer = self.run(["api", "-X", "POST", f"repos/{self.repo}/pulls", "--input", "-"],
+                          input=json.dumps({"head": branch, "base": base, "title": title, "body": body, "draft": True}))
+        try:
+            return int(json.loads(answer)["number"])
+        except (ValueError, TypeError, KeyError):
+            raise Refused("GitHub did not confirm the pull request") from None
+
     def add_label(self, number: int, label: str) -> None:
         self.run(["api", "-X", "POST", f"repos/{self.repo}/issues/{int(number)}/labels", "-f", f"labels[]={label}"])
 

@@ -21,7 +21,9 @@ DEFAULT_PER_PROJECT = 50
 DEFAULT_TOTAL = 500
 DEFAULT_T3CODE = 4
 T3CODE_BACKEND = "t3code"
+ACP_BACKEND = "acp"
 BACKEND_FIELD = "Backend"
+AGENT_FIELD = "Agent"
 STEER_GRACE_SECONDS = 3600
 STAMP = "%Y-%m-%dT%H:%M:%SZ"
 
@@ -102,9 +104,13 @@ def on_t3code(card: Card) -> bool:
     return fields_of(card).get(BACKEND_FIELD) == T3CODE_BACKEND
 
 
+def on_acp(card: Card) -> bool:
+    return fields_of(card).get(BACKEND_FIELD) == ACP_BACKEND
+
+
 def running_units(cards: list[Card], project: str | None = None, t3code: bool = False) -> list[Card]:
     return [c for c in cards if c.status == "running" and not c.archived and fields_of(c).get("Kind") == "unit" and fields_of(c).get("State") not in CLOSED
-            and on_t3code(c) is t3code and (project is None or fields_of(c).get("Project") == project)]
+            and not on_acp(c) and on_t3code(c) is t3code and (project is None or fields_of(c).get("Project") == project)]
 
 
 @dataclass(frozen=True)

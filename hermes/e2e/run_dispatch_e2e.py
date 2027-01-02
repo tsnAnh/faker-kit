@@ -30,6 +30,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import acp_scenario
 import card_merge_scenario
 import card_prefix_scenario
 import card_refs_scenario
@@ -229,6 +230,15 @@ if args[0] == "api":
         state.setdefault("body_patches", []).append(int(route.rsplit("/", 1)[-1]))
         save()
         print("{}")
+    elif method == "POST" and route == prefix + "/pulls":
+        import subprocess
+        asked = json.loads(sys.stdin.read())
+        number = max([p["number"] for p in state["pulls"]], default=0) + 1
+        head = subprocess.run(["git", "-C", os.environ["E2E_ORIGIN"], "rev-parse", "refs/heads/" + asked["head"]], capture_output=True, text=True, check=True).stdout.strip()
+        state["pulls"].append({"number": number, "head": head, "branch": asked["head"], "base": asked["base"], "author": state.get("login", "Codertocat"), "state": "open", "mergeable": True,
+                               "labels": [], "title": asked["title"], "body": asked["body"], "draft": asked.get("draft", False)})
+        save()
+        answer({"number": number})
     elif method == "PUT" and route.startswith(prefix + "/pulls/") and route.endswith("/merge"):
         number = int(route.split("/")[-2])
         pull = next(p for p in state["pulls"] if p["number"] == number)
@@ -5412,6 +5422,7 @@ SCENARIOS: dict[str, Callable[[Ctx], None]] = {
     "playbook-paths": lambda c: tooling_scenario.playbook_paths_scenario(c.root / "playbook-paths", c.recorder().step),
     "guard": scenario_guard,
     "t3code": lambda c: t3code_scenario.t3code_scenario(c.run(), BOT),
+    "acp": lambda c: acp_scenario.acp_scenario(c.run(), MACHINE_YAML),
     "t3-latest": lambda c: t3_latest_scenario.t3_latest_scenario(c.run(), BOT),
     "import": lambda c: import_scenario.import_scenario(c.run()),
     "owner-merge": scenario_owner_merge,

@@ -37,6 +37,13 @@ MOCKUP_ANDON_FOOTER = (
     "if not 0, build nothing, say so and end.\n"
     "Never read or print a secret or merge. Subagents: Sonnet at medium, never xhigh, max or Opus.\n"
 )
+LOCAL_RULE = (
+    "Local session rule, which wins over any other line here: you run on the owner's machine, in your own clone of {repo}, on the unit's branch. Work only in this folder. "
+    "You have no GitHub access: commit on this branch and end your turn, and the kit checks the commits, pushes them and opens the one draft pull request. "
+    "Never push, merge, open a pull request or read or print a secret. Before your last commit run what the pull request workflows run, format check included. "
+    "Nobody answers questions: take the safest default. End with one message: first a line `Title: <pull request title>`, then what changed and why, "
+    "then `Closing summary:` with Done, Skipped, Defaults taken, Owner decisions, Blockers; a check you could not run starts Blockers: `local checks not run: <check>, <why>`.\n\n"
+)
 SCOPE_FOOTER = (
     "\nScope rule: implement and verify the declared repository change only. No standalone mockups, reports or ops. "
     "If there is no repo change or a required approval is missing, report it to the project bot. Make no edits and open no PR.\n"
@@ -87,7 +94,7 @@ def placeholder_status(url: str, unit: str, mockup: bool = False, mac_bot: str |
     return status_footer(url, unit, **STATUS_PLACEHOLDERS, mockup=mockup, mac_bot=mac_bot)
 
 
-def parts_of(brief: str, repo: str, unit: str | None = None, previous: str | None = None, status: str = "", refs: str = "", mockup: bool = False) -> list[Part]:
+def parts_of(brief: str, repo: str, unit: str | None = None, previous: str | None = None, status: str = "", refs: str = "", mockup: bool = False, local: bool = False) -> list[Part]:
     def named(text: str) -> str:
         return text.replace(UNIT_PLACEHOLDER, unit) if unit else text
 
@@ -100,11 +107,12 @@ def parts_of(brief: str, repo: str, unit: str | None = None, previous: str | Non
         ("faker-mode rule", FAKER_RULE, FAKER_FOOTER),
         ("coding rule", SESSION_CODING_RULE, SESSION_CODING_FOOTER),
     )
-    parts = [Part("brief", brief), *([Part("previous attempt", previous)] if previous else []),
-             Part("andon", (MOCKUP_ANDON_FOOTER if mockup else ANDON_FOOTER).format(repo=repo))]
+    asked = [Part("brief", brief), *([Part("previous attempt", previous)] if previous else [])]
+    parts = ([Part("local session", LOCAL_RULE.format(repo=repo)), *asked] if local
+             else [*asked, Part("andon", (MOCKUP_ANDON_FOOTER if mockup else ANDON_FOOTER).format(repo=repo))])
     if not mockup:
         parts.append(Part("scope", SCOPE_FOOTER))
-    for name, rule, footer in footers:
+    for name, rule, footer in footers[2:] if local else footers:
         held = re.search(re.escape(rule).replace(re.escape(UNIT_PLACEHOLDER), ANY_UNIT), brief) is not None
         parts.append(Part(name, "" if held else named(footer), held))
     if mockup:
@@ -113,16 +121,16 @@ def parts_of(brief: str, repo: str, unit: str | None = None, previous: str | Non
     return [*parts, Part("status", status)] if status else parts
 
 
-def prompt_of(brief: str, repo: str, unit: str | None = None, previous: str | None = None, status: str = "", refs: str = "", mockup: bool = False) -> str:
-    return "".join(part.text for part in parts_of(brief, repo, unit, previous, status, refs, mockup))
+def prompt_of(brief: str, repo: str, unit: str | None = None, previous: str | None = None, status: str = "", refs: str = "", mockup: bool = False, local: bool = False) -> str:
+    return "".join(part.text for part in parts_of(brief, repo, unit, previous, status, refs, mockup, local))
 
 
 def tokens_of(chars: int) -> int:
     return -(-chars // CHARS_PER_TOKEN)
 
 
-def describe(brief: str, repo: str, unit: str | None = None, previous: str | None = None, status: str = "", refs: str = "", mockup: bool = False) -> dict[str, object]:
-    parts = parts_of(brief, repo, unit, previous, status, refs, mockup)
+def describe(brief: str, repo: str, unit: str | None = None, previous: str | None = None, status: str = "", refs: str = "", mockup: bool = False, local: bool = False) -> dict[str, object]:
+    parts = parts_of(brief, repo, unit, previous, status, refs, mockup, local)
     total = sum(len(part.text) for part in parts)
     return {
         "prompt": "".join(part.text for part in parts),

@@ -39,6 +39,8 @@ import faker_kit_guard_versions as guard_versions
 import faker_kit_main_red as main_red
 import faker_kit_told as told_store
 import yaml
+from faker_kit_acp import CAP, AcpLauncher, LocalSlots, check_acp_backend, find_agent, full_refusal
+from faker_kit_acp_agents import Agent
 from faker_kit_aftermath_watch import Aftermath, Hooks
 from faker_kit_andon import LABEL, MACHINE, Andon, AndonError, Cord, clean_reason, issue_body
 from faker_kit_asks import finished_units, owner_asks
@@ -267,7 +269,22 @@ from faker_kit_migrate import chief_parts, migrate_chief, migrate_project, read_
 from faker_kit_mockup import MOCKUP_HANDOFF, changes_notice, delivered, is_mockup_brief, mockup_problem, with_surface
 from faker_kit_packet import PacketError, answered, keeps_off_mac, owner_decisions_line, packet_of, parse_packet, with_answer
 from faker_kit_passes import CLAIMS_SHARE, WATCH_SHARE, Budget, Checkpoint, out_of_time
-from faker_kit_pickup import BACKEND_FIELD, DEFAULT_T3CODE, T3CODE_BACKEND, Slots, abandoned_after_steer, pickup_candidates, read_pickup, running_units, slots, t3code_slots, write_pickup
+from faker_kit_pickup import (
+    ACP_BACKEND,
+    AGENT_FIELD,
+    BACKEND_FIELD,
+    DEFAULT_T3CODE,
+    T3CODE_BACKEND,
+    Slots,
+    abandoned_after_steer,
+    on_acp,
+    pickup_candidates,
+    read_pickup,
+    running_units,
+    slots,
+    t3code_slots,
+    write_pickup,
+)
 from faker_kit_profiles import PLUGIN, Profiles
 from faker_kit_prompt import brief_notice, ci_wait_notice, describe, placeholder_status, prompt_of, status_footer
 from faker_kit_public_path import Redirected, diagnose
@@ -303,7 +320,7 @@ from faker_kit_reports import (
     MAX_PAYLOAD_BYTES as REPORT_STDIN_BYTES,
 )
 from faker_kit_review import REVIEW_HANDOFF, REVIEW_KIND, Review, review_of, review_problem
-from faker_kit_routing import CHANGES_LINE, OWNER_DECISIONS_LINE, REPOSITORY_CHANGE, is_review_brief, route_brief
+from faker_kit_routing import CHANGES_LINE, LOCAL_AGENT_FORMAT, OWNER_DECISIONS_LINE, REPOSITORY_CHANGE, is_review_brief, local_agent_problem, route_brief
 from faker_kit_runner import RunnerError, Services, Slot, build_image, check_slot, up
 from faker_kit_session_card import (
     ci_followups,
@@ -660,6 +677,9 @@ class Kit:
         target = checks.run(lambda: self.launch_target(caller, project))
         if target is None:
             return checks.report()
+        if backend == ACP_BACKEND:
+            checks.run(partial(self.refuse, f"--backend {ACP_BACKEND} names no agent, so nothing was launched: {LOCAL_AGENT_FORMAT}"))
+            return checks.report()
         backend = self.launch_override(caller, project, target, backend, checks)
         brief_owner = target.name if caller is not None and caller.role == "chief" else caller.name if caller else "default"
         text = checks.run(lambda: self.brief_text(brief_owner, brief_file))
@@ -684,10 +704,17 @@ class Kit:
             for note in route.notices:
                 checks.note(note)
         mockup = text is not None and is_mockup_brief(text)
-        if route is None or route.backend != T3CODE_BACKEND:
+        local = route is not None and route.backend == ACP_BACKEND
+        if route is not None and local:
+            if mockup:
+                checks.run(partial(self.refuse, "a local agent makes one repository change, never a mockup; leave LOCAL-AGENT out of a mockup brief"))
+            if model is not None or effort is not None:
+                checks.run(partial(self.refuse, f"--model and --effort pick a Claude Code cloud model; the local agent {route.agent} uses the model of its own settings, so leave both out"))
+            checks.run(partial(self.hold_for_agent, caller, target, brief_file, route.agent, checks.collect))
+        elif route is None or route.backend != T3CODE_BACKEND:
             self.launch_options(model, effort, checks)
-            if instance is not None:
-                checks.run(partial(self.refuse, "--instance picks a T3 Code provider instance and the cloud backend has none, so it cannot be honored: drop it, or use a brief that runs on T3 Code"))
+        if instance is not None and (route is None or route.backend != T3CODE_BACKEND):
+            checks.run(partial(self.refuse, "--instance picks a T3 Code provider instance and the cloud backend has none, so it cannot be honored: drop it, or use a brief that runs on T3 Code"))
         touches: tuple[str, ...] = ()
         if text is not None and not review:
             touches, touch_notes = parse_touches(text)
@@ -696,7 +723,7 @@ class Kit:
         repo = str(target.repo)
         checks.run(lambda: self.refuse_cord(target.name))
         ready = checks.run(lambda: self.launch_credentials(target))
-        dispatch = checks.run(lambda: self.dispatch(target.name, repo, route.backend)) if ready is not None and route is not None else None
+        dispatch = checks.run(lambda: self.dispatch(target.name, repo, route.backend, route.agent)) if ready is not None and route is not None else None
         spec = review_of(text) if review and text is not None else None
         if dispatch is not None:
             for note in dispatch.notices:
@@ -726,7 +753,7 @@ class Kit:
         files = self.unit_attachments(unit_card_found)
         refs = (thread_text(files) if dispatch is not None and dispatch.backend == T3CODE_BACKEND else cloud_text(str(session_unit), files)) if files and session_unit else ""
         on_mac = route is not None and route.backend == T3CODE_BACKEND
-        reporting = None if review else self.mac_reporting(target) if on_mac else self.reporting(target)
+        reporting = None if review or local else self.mac_reporting(target) if on_mac else self.reporting(target)
         if check or show_prompt or text is None or dispatch is None or route is None:
             report = checks.report()
             if route is not None:
@@ -734,22 +761,22 @@ class Kit:
             if show_prompt and text is not None:
                 report.setdefault("backend", None)
                 status = placeholder_status(reporting.url, session_unit, mockup, reporting.mac_bot) if reporting is not None and session_unit and unit_card_found is not None else ""
-                report.update(describe(text, repo, session_unit, history.paragraph if history else None, status, refs, mockup))
+                report.update(describe(text, repo, session_unit, history.paragraph if history else None, status, refs, mockup, local))
             if history is not None and history.previous:
                 report["previous"] = list(history.previous)
             if refs:
                 report["attachments"] = [item.row() for item in files]
             return report
-        launcher = pick_factory(dispatch, self.backends(caller.name if caller else "default", brief_file, instance, spec))(dispatch)
-        nonce = self.launch_nonce(held, reporting, session_unit, unit_card_found is not None)
+        nonce = new_nonce() if local else self.launch_nonce(held, reporting, session_unit, unit_card_found is not None)
+        launcher = pick_factory(dispatch, self.backends(caller.name if caller else "default", brief_file, instance, spec, nonce))(dispatch)
         status = (status_footer(reporting.url, str(session_unit), reporting.token, nonce, reporting.key(str(session_unit), nonce), mockup, reporting.mac_bot)
                   if nonce and reporting is not None else "")
-        prompt = prompt_of(text, repo, session_unit, history.paragraph if history else None, status, refs, mockup)
+        prompt = prompt_of(text, repo, session_unit, history.paragraph if history else None, status, refs, mockup, local)
         digest = hashlib.sha256(prompt.encode()).hexdigest()[:8]
         owner, name = repo.split("/")
         workdir = self.home / "checkouts" / f"{owner}__{name}" / f"launch-{int(self.now())}-{digest}"
         unit = Path(brief_file).name.removesuffix(".md")
-        extra = {BACKEND_FIELD: dispatch.backend if dispatch.backend == T3CODE_BACKEND else None, TOUCHES_FIELD: ", ".join(touches or ()) or None,
+        extra = {BACKEND_FIELD: dispatch.backend if on_mac or local else None, TOUCHES_FIELD: ", ".join(touches or ()) or None,
                  NONCE_FIELD: nonce or None, OPS_FIELD: MOCKUP_KIND if mockup else REVIEW_KIND if review else None, STATE_FIELD: None, NOTE_FIELD: None, WRITES_FIELD: ",".join(branches) or None}
         if origin and unit_card_found is not None:
             self.record_origin(unit_card_found[0], unit_card_found[1], origin, repo)
@@ -788,6 +815,17 @@ class Kit:
                 out["notice"] = self.joined(out.get("notice"), f"{running} unit cards of {target.project} are running; each babysit tick reads GitHub about ten times per open pull request, "
                                             f"so above {BUSY_NOTICE_UNITS} running units the hourly GitHub request limit can run out")
         return out
+
+    def hold_for_agent(self, caller: Bot | None, target: Bot, brief_file: str, agent: str, looks_only: bool) -> None:
+        if caller is None or caller.role != "project" or not cutover(self.home):
+            raise Refused("a local agent runs only for a project bot that launches its own unit card, so nothing was launched")
+        kanban = self.kanban(target)
+        card = kanban.find_card(unit_key(str(target.project), unit_id(Path(brief_file).name)))
+        if (looks_only or card is None or card.header is None or card.status != "ready" or card.header.fields.get(AGENT_FIELD)
+                or all(known.name != agent for known in self.acp_agents())):
+            return
+        with Loop(self.home, target.name).locked():
+            kanban.edit_body_if_changed(card.id, refresh_text(card.header.with_fields({AGENT_FIELD: agent}), card.title, str(target.repo)), card.header)
 
     def launch_preflight(self, caller: Bot | None, target: Bot, dispatch: Dispatch, brief_file: str, looks_only: bool) -> None:
         try:
@@ -1007,6 +1045,8 @@ class Kit:
                 found.append(problem)
         elif len(declared) != 1 or REPOSITORY_CHANGE.match(declared[0]) is None:
             found.append(f"{NOT_A_CHANGE}. {CHANGES_FORMAT} (found {len(declared)} CHANGES lines)")
+        if problem := local_agent_problem(text):
+            found.append(problem)
         if len(text) > MAX_BRIEF_CHARS:
             found.append(f"the brief is longer than {MAX_BRIEF_CHARS} characters; write the detail into a file in the repository and point to it")
         if SECRET_SHAPES.search(text):
@@ -1034,8 +1074,14 @@ class Kit:
         card = kanban.find_card(unit_key(str(target.project), unit))
         checks.run(lambda: self.require_ready_card(target, unit, card))
         project = str(target.project)
+        asked = card.header.fields.get(AGENT_FIELD, "") if card is not None and card.header is not None else ""
+        if dispatch is not None and asked and asked != dispatch.agent:
+            checks.run(partial(self.refuse, f"unit {unit} was asked for on the local agent {asked} and this brief does not name it, so nothing was launched anywhere else: "
+                                            f"put `LOCAL-AGENT: {asked}` in the brief, or give other work a new unit"))
+        if dispatch is not None and dispatch.backend == ACP_BACKEND and len(LocalSlots(self.home).live()) >= CAP:
+            checks.run(partial(self.refuse, full_refusal(unit)))
         on_t3code = dispatch is not None and dispatch.backend == T3CODE_BACKEND
-        limited = on_t3code or (dispatch is not None and read_pickup(self.home).enabled)
+        limited = on_t3code or (dispatch is not None and dispatch.backend != ACP_BACKEND and read_pickup(self.home).enabled)
         cards = kanban.cards(False) if limited or touches else []
         refusals = [t3code_slots(cards, project, self.policy().max_in_flight_t3code).refusal(unit) if on_t3code else self.slots_for(cards, project).refusal(unit)] if limited else []
         if touches:
@@ -1208,12 +1254,12 @@ class Kit:
         except ImportRefused as err:
             raise Refused(f"{err.code}: {err}") from None
 
-    def dispatch(self, bot: str, repo: str, backend: str) -> Dispatch:
+    def dispatch(self, bot: str, repo: str, backend: str, agent: str = "") -> Dispatch:
         gh = Gh(self.home, bot, repo, self.run)
         default = gh.default_branch()
         if not default:
             raise Refused(f"cannot read the default branch of {repo}; check this machine is signed in to GitHub in the Pal app and can read it, then run the command again")
-        found = replace(read_dispatch(gh.file_text(DISPATCH_FILE, default), default), backend=backend)
+        found = replace(read_dispatch(gh.file_text(DISPATCH_FILE, default), default), backend=backend, agent=agent)
         if backend != T3CODE_BACKEND:
             return found
         section, note = held_t3code(found.t3code, repo, self.policy().t3code_projects)
@@ -1223,12 +1269,22 @@ class Kit:
         return {
             "claude": check_claude_backend(self.claude_state),
             "t3code": lambda dispatch: check_t3code_backend(dispatch, Path(brief_file).name, t3_ends(self.root, bot), self.now()),
+            ACP_BACKEND: check_acp_backend(self.home, self.acp_agents),
         }
 
-    def backends(self, owner: str, brief_file: str, instance: str | None = None, review: Review | None = None) -> dict[str, Factory]:
+    def acp_agents(self) -> tuple[Agent, ...]:
+        try:
+            machine = self.kept_machine()
+        except (MachineError, OSError, yaml.YAMLError) as err:
+            raise Refused(f"~/.hermes/faker-kit/machine.yaml cannot be read, so the kit knows no local agent: {err}") from None
+        return machine.acp_agents if machine is not None else ()
+
+    def backends(self, owner: str, brief_file: str, instance: str | None = None, review: Review | None = None, nonce: str = "") -> dict[str, Factory]:
         return {
             "claude": lambda _dispatch: ClaudeLauncher(self.cloud, self.run, self.prompt_unit(brief_file) or ""),
             "t3code": lambda dispatch: T3CodeLauncher(parse_settings(dispatch.t3code, dispatch.default_branch), self.home, owner, unit_id(Path(brief_file).name), self.now, instance, review),
+            ACP_BACKEND: lambda dispatch: AcpLauncher(self.cloud, self.run, self.home, find_agent(self.acp_agents(), dispatch.agent), owner, unit_id(Path(brief_file).name), nonce,
+                                                      dispatch.default_branch, self.now),
         }
 
     def evidence(self, gh: Gh, pr: int, head: str, default: str, pull: dict, platforms: tuple[PlatformRule, ...] = ()) -> Evidence:
@@ -2627,7 +2683,7 @@ class Kit:
         out["steered"].append({**row, "session": session})
 
     def mac_can_take(self, caller: Bot, kanban: Kanban, card: Card) -> bool:
-        if card.header is None or card.header.fields.get(BACKEND_FIELD) == T3CODE_BACKEND or card.slug.endswith(red.REPLACEMENT_SUFFIX):
+        if card.header is None or card.header.fields.get(BACKEND_FIELD) in (T3CODE_BACKEND, ACP_BACKEND) or card.slug.endswith(red.REPLACEMENT_SUFFIX):
             return False
         part = card.header.fields.get("Part", "")
         parent = kanban.find_card(part_key(int(part)), archived=True) if part.isdigit() else None
@@ -2858,7 +2914,8 @@ class Kit:
         gh = Gh(self.home, caller.name, str(caller.repo), self.run)
         scan = Pass(kanban, gh, str(caller.project), caller.name, str(caller.repo), self.now(), pulls, taken, lambda: self.acting_login(caller),
                     lambda: Loop(self.home, caller.name).locked(), budget.spent,
-                    not read_pickup(self.home).enabled, Checkpoint(self.home, caller.name, "watch"), SessionReports(self.home, caller.name, self.now), self.idle_steer(caller, kanban))
+                    not read_pickup(self.home).enabled, Checkpoint(self.home, caller.name, "watch"), SessionReports(self.home, caller.name, self.now), self.idle_steer(caller, kanban),
+                    local_live=LocalSlots(self.home).live)
         return watch_sessions(scan, [c for c in cards if not c.archived])
 
     def unit_heads(self, bot: Bot, cards: list[Card]) -> dict[int, str]:
@@ -3066,9 +3123,11 @@ class Kit:
             out["running"], out["running_total"] = {name: len(row.in_project) for name, row in limits.items()}, len(running_units(cards))
             out["t3code_cap"] = self.policy().max_in_flight_t3code or DEFAULT_T3CODE
             out["running_t3code"], out["running_t3code_total"] = {name: len(row.in_project) for name, row in t3.items()}, len(running_units(cards, None, True))
+        out["running_local_agents"], out["local_agent_cap"] = len(LocalSlots(self.home).live()), CAP
         if not ready:
             return {**out, "candidates": {}, "pickup": []}
-        found = {str(b.project): pickup_candidates(cards, b.name, str(b.project)) for b in bots}
+        waiting = out["running_local_agents"] >= CAP
+        found = {str(b.project): [c for c in pickup_candidates(cards, b.name, str(b.project)) if not (waiting and c.header is not None and c.header.fields.get(AGENT_FIELD))] for b in bots}
         out["candidates"] = {project: len(rows) for project, rows in found.items()}
         listed: list[dict] = []
         if state.enabled and caller is not None and caller.role == "project":
@@ -3313,7 +3372,14 @@ class Kit:
         kanban, found = self.unit_card(caller, unit)
         if found is None or found.header is None:
             raise Refused(f"no unit card for {unit} in {caller.project}; faker-kit loop unit {unit} creates it")
+        self.refuse_local(found)
         return self.steer_card(caller, kanban, found, session, unit)
+
+    @staticmethod
+    def refuse_local(card: Card) -> None:
+        if on_acp(card):
+            raise Refused(f"unit {card.slug} runs on a local agent, which takes no message after its launch, so nothing was sent; "
+                          "put the missing work in a new unit whose brief says FOLLOW-UP-TO: #<its pull request>")
 
     def steer_session(self, caller: Bot, session: str, message: str) -> None:
         problem = self.steer_problem(caller, session)
@@ -3394,6 +3460,7 @@ class Kit:
         fields = card.header.fields
         reports = SessionReports(self.home, caller.name, self.now)
         report = reports.read(unit)
+        self.refuse_local(card)
         if report is None or report.nonce != fields.get(NONCE_FIELD):
             raise Refused(f"unit {unit} has no session report, so there is nothing to answer")
         t3 = fields.get(BACKEND_FIELD) == T3CODE_BACKEND
@@ -3427,6 +3494,7 @@ class Kit:
         if card is None or card.header is None or not open_card(card):
             raise Refused(f"no open unit card for {unit} in {caller.project}; a finished unit gets a new unit, not a follow-up")
         fields = card.header.fields
+        self.refuse_local(card)
         if fields.get(OPS_FIELD):
             raise Refused("this is an existing ops unit, not a repository change; keep further work outside coding sessions and close the existing unit on its report")
         reports = SessionReports(self.home, caller.name, self.now)
@@ -3511,8 +3579,9 @@ class Kit:
             return row
         session = next((s for s in (session_of(card.header) if card.header else None, *(card.header.lines("Session") if card.header else [])) if s and SESSION_ID.fullmatch(s)), None)
         t3 = card.header is not None and card.header.fields.get(BACKEND_FIELD) == T3CODE_BACKEND
+        local = on_acp(card)
         thread = card.header.fields.get("Thread") if t3 and card.header is not None else None
-        next_unit = None if card.slug.endswith(red.REPLACEMENT_SUFFIX) else red.successor(card.slug, fact.number)
+        next_unit = None if local or card.slug.endswith(red.REPLACEMENT_SUFFIX) else red.successor(card.slug, fact.number)
         if not (thread if t3 else session) and next_unit is None:
             return {**row, "action": TELL_OWNER, "line": owner_line(fact, base, "no-session")}
         if dry_run:

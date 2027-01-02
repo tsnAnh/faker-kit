@@ -66,6 +66,8 @@ faker-kit launch --brief-file ~/.hermes/faker-kit/briefs/<bot>/<unit-id>.md --mo
 
 Record the printed `session` in `units.tsv`. If it refuses, read the message: a pulled andon cord stops every launch until the owner clears it, and the kit marks the launch checkout trusted itself. A refusal that names its fix is yours to fix and run again; never retry around a pulled andon cord.
 
+Only when the owner asks for a local coding agent, add the line `LOCAL-AGENT: <name>` to the brief (`codex`, `claude`, or another name under `acp_agents` in `~/.hermes/faker-kit/machine.yaml`) and launch without `--model` or `--effort`. The unit runs on this machine, at most 2 at once, and the kit opens its draft pull request; it takes no follow-up. Cloud stays the default, and `NEEDS-MAC-TEST: yes` stays on T3 Code. The card keeps the agent in its `Agent:` field: write the same line in every later brief for that card. A refusal or a failed session goes to the owner with its reason; never move the unit to another agent, the cloud or T3 Code yourself.
+
 To steer a session within its declared repository change or hand it a finding, write the text into `~/.hermes/faker-kit/briefs/<bot>/followup-<unit-id>.md` and run `faker-kit session followup <unit-id> --text-file <that file>`. It works before and after the pull request opens, for cloud and T3 units, and the session's full closing message comes back to you. Never send a session a message any other way, never put a secret in it, and never start a new unit for work the open unit's session can do.
 
 ## Chat thread origin

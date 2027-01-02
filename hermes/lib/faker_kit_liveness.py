@@ -158,7 +158,13 @@ def flag_of(fields: dict[str, str], steer_at: float | None, now: float, open_pr:
     return Flag(cls, age, pushed, now - max(pushed or launched, launched) >= STUCK_LONG_SECONDS)
 
 
-def fix_text(flag: Flag, unit: str, session: str, steered: bool, has_pr: bool = False, t3code: bool = False, ops: bool = False) -> str:
+def fix_text(flag: Flag, unit: str, session: str, steered: bool, has_pr: bool = False, t3code: bool = False, ops: bool = False, local: bool = False) -> str:
+    if local and flag.cls == PARKED:
+        return (f"its session is over and a local agent takes no message: run faker-kit loop land --dry-run and faker-kit item list; what is still to do on unit {unit} goes in a new unit "
+                "whose brief says FOLLOW-UP-TO: #<its pull request>; when only the owner can unblock it, say so to the chief once")
+    if local and flag.cls != FINISHED_NO_OUTPUT:
+        return (f"a local agent takes no message: give it time, or stop it with faker-kit loop close {unit} --as superseded --reason TEXT, which ends its session within a minute or two, "
+                "then launch a fresh brief as a new unit; never move it to another agent, the cloud or T3 Code without the owner's word")
     if ops and flag.cls == SILENT:
         return (f"an ops, mockup or review unit has no pull request to wait for: read its session ({session}); when it finished, record "
                 f"faker-kit loop thread {unit} --state completed, then close it with "

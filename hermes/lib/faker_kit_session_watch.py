@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import contextlib
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 
-from faker_kit_card_watch import ENDED_THREADS, open_card, session_of, unit_card
+from faker_kit_card_watch import ENDED_THREADS, launching, open_card, session_of, unit_card
 from faker_kit_cloud import SESSION_ID
 from faker_kit_gh import Gh, Refused, scrub
 from faker_kit_items import by_unit, quoted
@@ -26,7 +26,23 @@ from faker_kit_liveness import (
     stamp_time,
 )
 from faker_kit_passes import Checkpoint
-from faker_kit_reports import BLOCKED, DONE, FAILED, IDLE, IDLE_SECONDS, NONCE_FIELD, NOTE_FIELD, OPS_FIELD, STATE_FIELD, SessionReports
+from faker_kit_pickup import ACP_BACKEND, T3CODE_BACKEND, on_acp
+from faker_kit_reports import (
+    BLOCKED,
+    DONE,
+    FAILED,
+    IDLE,
+    IDLE_SECONDS,
+    LAUNCHED,
+    NONCE_FIELD,
+    NOTE_FIELD,
+    OPS_FIELD,
+    SILENT,
+    STATE_FIELD,
+    STOPPED,
+    WORKING,
+    SessionReports,
+)
 from faker_kit_reviews import instant
 from faker_kit_session_card import steered, steered_at
 from faker_kit_session_summary import closing_comments
@@ -40,6 +56,7 @@ ARTIFACTS = 5
 ARTIFACT = re.compile(r"(?:\A|/)(?:artifacts|dist|build)/|\.(?:zip|apk|ipa|dmg|tgz|whl|jar|mp4)\Z", re.I)
 NO_OUTPUT_HOW = "no push, branch commit, pull request or summary after the timebox and the steer window (inferred from GitHub and the session's own reports)"
 SUMMARY_HOW = "closing summary comment (inferred from GitHub)"
+STOPPED_NOTE = "the local session ended without a report: its process or this machine was stopped"
 REPORTED_HOW = "the session reported {state} and no push, branch commit or pull request exists on GitHub (its own report, not proof)"
 
 
@@ -61,6 +78,7 @@ class Pass:
     reports: SessionReports | None = None
     steer: Callable[[Card, str], bool] | None = None
     rows: list[dict] = field(default_factory=list)
+    local_live: Callable[[], Collection[str]] = frozenset
 
 
 def commit_time(gh: Gh, sha: str) -> float | None:
@@ -155,6 +173,20 @@ def reported_changes(p: Pass, fields: dict[str, str], unit: str) -> tuple[dict[s
     return {STATE_FIELD: f"{state} {stamp_of(at)}", NOTE_FIELD: quoted(note) if state in (BLOCKED, FAILED) and note else None}, state, at
 
 
+def local_changes(p: Pass, card: Card) -> tuple[dict[str, str | None], str | None, float | None]:
+    fields = card.header.fields if card.header else {}
+    nonce = fields.get(NONCE_FIELD)
+    live = nonce in p.local_live()
+    report = p.reports.read(card.slug) if p.reports is not None else None
+    if report is None or report.nonce != nonce or report.state not in (LAUNCHED, WORKING) or launching(card):
+        return reported_changes(p, fields, card.slug)
+    quiet = report.quiet_since(p.now)
+    if live and quiet is None:
+        return reported_changes(p, fields, card.slug)
+    state, at = (SILENT, quiet) if live and quiet is not None else (STOPPED, report.heard_at)
+    return {STATE_FIELD: f"{state} {stamp_of(at)}", NOTE_FIELD: STOPPED_NOTE if state == STOPPED else None}, state, at
+
+
 def watch_card(p: Pass, card: Card, cards: list[Card], branches: tuple[dict, set[str], bool]) -> dict:
     assert card.header is not None
     fields = card.header.fields
@@ -170,7 +202,7 @@ def watch_card(p: Pass, card: Card, cards: list[Card], branches: tuple[dict, set
         if not detail.get("merged_at") and (detail.get("state") or "open") == "open":
             pull = detail
     changes: dict[str, str | None] = {}
-    reported, report_state, report_at = reported_changes(p, fields, unit)
+    reported, report_state, report_at = local_changes(p, card) if on_acp(card) else reported_changes(p, fields, unit)
     pushed = number(fields, "Pushed")
     said: dict | None = None
     state = None
@@ -184,7 +216,7 @@ def watch_card(p: Pass, card: Card, cards: list[Card], branches: tuple[dict, set
         state = "open"
     elif pr is not None:
         state = "merged" if detail.get("merged_at") else str(detail.get("state") or "open")
-    elif fields.get("Backend") != "t3code" and launched_at(fields) is not None:
+    elif fields.get("Backend") not in (T3CODE_BACKEND, ACP_BACKEND) and launched_at(fields) is not None:
         mine, ambiguous, readable = branches
         if not readable:
             changes["Branch"] = UNREADABLE
@@ -215,7 +247,7 @@ def watch_card(p: Pass, card: Card, cards: list[Card], branches: tuple[dict, set
         how = SUMMARY_HOW
     elif state in ("merged", "closed"):
         how = f"pull request {state}"
-    elif report_state in (DONE, FAILED) and pr is None and not moved_branch and changes.get("Branch") not in (UNATTRIBUTED, UNREADABLE):
+    elif report_state in (DONE, FAILED, STOPPED) and pr is None and not moved_branch and changes.get("Branch") not in (UNATTRIBUTED, UNREADABLE):
         how = REPORTED_HOW.format(state=report_state)
     elif (pr is None and not moved_branch and changes.get("Branch") not in (UNATTRIBUTED, UNREADABLE) and steer_at is not None and launched is not None
           and p.now - steer_at >= STEER_WINDOW_SECONDS and p.now - launched >= TIMEBOX_SECONDS + STEER_WINDOW_SECONDS):
@@ -241,7 +273,7 @@ def watch_card(p: Pass, card: Card, cards: list[Card], branches: tuple[dict, set
 def watch_sessions(p: Pass, cards: list[Card]) -> list[dict]:
     todo = [c for c in cards if watched(c, p.project, p.bot, p.open_pulls)]
     waiting = {c.slug: float(launched_at(c.header.fields) or 0) for c in todo if c.header and c.slug not in p.open_pulls and not c.header.fields.get("PRs")
-               and c.header.fields.get("Backend") != "t3code" and launched_at(c.header.fields) is not None}
+               and c.header.fields.get("Backend") not in (T3CODE_BACKEND, ACP_BACKEND) and launched_at(c.header.fields) is not None}
     branches = attribute(p, waiting)
     order = p.checkpoint.order(todo)
     p.checkpoint.keep_only(todo)
