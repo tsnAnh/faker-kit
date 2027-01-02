@@ -36,6 +36,7 @@ TRUST_QUESTION = re.compile(r"trust\s*this\s*folder", re.I)
 THEME_HEADING = r"Choose\s*the\s*text\s*style\s*that\s*looks\s*best\s*with\s*your\s*terminal"
 THEME_PICKER = re.compile(rf"{THEME_HEADING}(?:(?!{THEME_HEADING})[\s\S]){{0,600}}?\d\.\s*Light\s*mode")
 THEME_ROWS = (re.compile(r"\u276f\s*\d\."), re.compile(r"\d\.\s*Dark\s*mode"))
+STOP_GRACE_SECONDS = 1.0
 KEEP_SECONDS = 3 * 24 * 3600
 CHECKOUT = "repo"
 CLAUDE_GLOBAL_CONFIG = ".claude.json"
@@ -180,13 +181,11 @@ def drain(fd: int, proc: subprocess.Popen[bytes]) -> None:
 
 
 def stop(proc: subprocess.Popen[bytes]) -> None:
-    try:
+    with contextlib.suppress(OSError):
         os.killpg(proc.pid, signal.SIGTERM)
-    except (OSError, AttributeError):
-        proc.kill()
-    reap(proc, 5)
-    with contextlib.suppress(OSError, AttributeError):
+        time.sleep(STOP_GRACE_SECONDS)
         os.killpg(proc.pid, signal.SIGKILL)
+    proc.kill()
     reap(proc, 5)
 
 
