@@ -37,6 +37,7 @@ THEME_HEADING = r"Choose\s*the\s*text\s*style\s*that\s*looks\s*best\s*with\s*you
 THEME_PICKER = re.compile(rf"{THEME_HEADING}(?:(?!{THEME_HEADING})[\s\S]){{0,600}}?\d\.\s*Light\s*mode")
 THEME_ROWS = (re.compile(r"\u276f\s*\d\."), re.compile(r"\d\.\s*Dark\s*mode"))
 STOP_GRACE_SECONDS = 1.0
+STOP_POLL_SECONDS = 0.05
 KEEP_SECONDS = 3 * 24 * 3600
 CHECKOUT = "repo"
 CLAUDE_GLOBAL_CONFIG = ".claude.json"
@@ -180,10 +181,21 @@ def drain(fd: int, proc: subprocess.Popen[bytes]) -> None:
         reap(proc)
 
 
+def group_alive(group: int) -> bool:
+    try:
+        done = subprocess.run(["ps", "-A", "-o", "pgid=,stat="], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return True
+    rows = (line.split() for line in done.stdout.splitlines())
+    return done.returncode != 0 or any(len(row) == 2 and row[0] == str(group) and not row[1].startswith("Z") for row in rows)
+
+
 def stop(proc: subprocess.Popen[bytes]) -> None:
     with contextlib.suppress(OSError):
         os.killpg(proc.pid, signal.SIGTERM)
-        time.sleep(STOP_GRACE_SECONDS)
+        deadline = time.monotonic() + STOP_GRACE_SECONDS
+        while time.monotonic() < deadline and group_alive(proc.pid):
+            time.sleep(STOP_POLL_SECONDS)
         os.killpg(proc.pid, signal.SIGKILL)
     proc.kill()
     reap(proc, 5)
