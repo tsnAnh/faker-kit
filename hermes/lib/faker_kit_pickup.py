@@ -11,6 +11,7 @@ from pathlib import Path
 from faker_kit_kanban import Card
 from faker_kit_loop import CLOSED
 from faker_kit_session_card import steered, steered_at
+from faker_kit_sign_ins import needs_first_run_setup
 from faker_kit_text import kept_decisions, pull_numbers, summary_of
 
 KIT_OWNED = True
@@ -89,7 +90,7 @@ def added_at(card: Card) -> float:
 
 def pickup_candidates(cards: list[Card], bot: str, project: str) -> list[Card]:
     found = [c for c in cards if c.assignee == bot and project_unit(c, project) and c.status == "ready" and not started(c) and c.header is not None
-             and not steered(c.header) and workable(c)]
+             and not steered(c.header) and workable(c) and not needs_first_run_setup(c.header.fields.get("Launch-failed", ""))]
     return sorted(found, key=lambda c: (added_at(c), c.id))
 
 

@@ -539,6 +539,22 @@ if len(args) == 2 and args[0] == "--cloud":
             print("Do you trust this folder? 1. Yes, proceed 2. No, exit", flush=True)
             sys.exit(1)
     import time
+    setup = os.environ.get("E2E_CLAUDE_SETUP", "")
+    if os.path.exists(setup):
+        import subprocess
+        alone = open(setup).read() == "alone"
+        stubborn = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); signal.signal(signal.SIGHUP, signal.SIG_IGN); print(flush=True); time.sleep(300)"
+        if not alone:
+            helper = subprocess.Popen([sys.executable, "-c", stubborn], stdout=subprocess.PIPE)
+            helper.stdout.readline()
+            with open(setup + ".pids", "a") as out:
+                out.write(f"{os.getpid()} {helper.pid}\n")
+        print("\x1b[1mWelcome to Claude Code v2.1.358\x1b[0m\n\n Let's get started.\n\n Choose\x1b[1Cthe\x1b[1Ctext\x1b[1Cstyle that looks best with your terminal\n"
+              " To change this later, run /theme\n\n \u276f 1. Auto (match terminal)\n   2.\x1b[1CDark\x1b[1Cmode\n   3. Light mode\n", flush=True)
+        time.sleep(300)
+    if os.environ.get("E2E_CLAUDE_ECHO"):
+        print("log: the last run stopped at 'Choose the text style that looks best with your terminal' (Dark mode, Light mode)\n" + args[1], flush=True)
+        time.sleep(1.5)
     time.sleep(float(os.environ.get("E2E_CLAUDE_SLEEP", "0")))
     if os.path.exists(os.environ.get("E2E_CLAUDE_FAIL", "/nonexistent")):
         print(open(os.environ["E2E_CLAUDE_FAIL"]).read().strip() or "Error: could not create the cloud session", flush=True)

@@ -161,8 +161,9 @@ def waiting_launches(cards: list[Card], repos: dict[str, str], held_back: Callab
         work.held.add(key)
         if not failed.owner_hears(now) or held_back(card.assignee or ""):
             continue
-        so_far = "cannot start" if failed.needs_sign_in else f"has waited {span(now - failed.since)} to start"
-        then = "it starts by itself once that is signed in again" if failed.needs_sign_in else "the kit keeps trying and it starts by itself"
+        so_far = "cannot start" if failed.paused or failed.needs_sign_in else f"has waited {span(now - failed.since)} to start"
+        then = ("the kit does not retry until a person asks for it" if failed.paused
+                else "it starts by itself once that is signed in again" if failed.needs_sign_in else "the kit keeps trying and it starts by itself")
         work.rows.append({"project": project, "unit": card.slug, "title": card.title, "waited": span(now - failed.since), "tries": failed.tries, "needs_sign_in": failed.needs_sign_in,
                           "line": f"{card.title} of {project} {so_far}: {failed.reason}; {then}", "events": [LAUNCH_WAITS], "keys": [key]})
     return work
