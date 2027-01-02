@@ -21,7 +21,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Python lint and type tools
-        run: pip install ruff mypy types-PyYAML pyyaml
+        run: pip install ruff mypy types-PyYAML pyyaml agent-client-protocol==1.2.0
       - name: Install Claude Code
         run: |
           npm i --prefix "$RUNNER_TEMP/agents" @anthropic-ai/claude-code
@@ -65,6 +65,13 @@ jobs:
           python-version: "3.12"
       - name: Python end-to-end tools
         run: pip install pyyaml
+      - name: Sandbox tools for the local agent steps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bubblewrap socat ripgrep
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0  # ubuntu 24.04 blocks bubblewrap's user namespace
+          profile=/etc/apparmor.d/bwrap-userns-restrict  # ubuntu 26.04 strips the capabilities the sandbox needs from bubblewrap's children
+          if [ -e "$profile" ]; then sudo apparmor_parser -R "$profile"; fi
       - name: Hermes end-to-end
         run: python3 hermes/e2e/run_dispatch_e2e.py --shard ${{ matrix.shard }}/4 --budget-scale 2 --artifact artifacts/hermes-e2e-${{ matrix.shard }}.json
       - name: End-to-end transcripts

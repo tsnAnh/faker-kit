@@ -62,6 +62,25 @@ projects:
 #   - repo: CHANGE-ME/repo
 #     slots: 2
 
+# Optional: coding agents on this machine that a unit may run on over ACP, when its brief says `LOCAL-AGENT: <name>`.
+# At most 2 run at once. They use the plan you signed in to with `codex login` or Claude Code, never an API key. First run
+# `bash ~/.hermes/faker-kit/kit/hermes/acp/setup.sh`. Any other ACP agent works too: give its command (a program name or
+# an absolute path), and plan, the first words of the account it reports when signed in on a plan. hosts are the
+# only hosts it may reach, and state the folders under ~ it keeps its own sign-in in.
+# acp_agents:
+#   - name: codex
+#     command: codex-acp
+#     args: []
+#   - name: claude
+#     command: claude-agent-acp
+#     args: []
+#   - name: other
+#     command: /opt/other/bin/agent
+#     args: [acp]
+#     plan: Other Pro
+#     hosts: [api.other.example]
+#     state: [~/.other]
+
 # Optional: the chief of staff across all projects.
 chief:
   bot: chief

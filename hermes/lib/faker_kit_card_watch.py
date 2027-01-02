@@ -15,7 +15,7 @@ from faker_kit_launch_retry import FAILED_FIELD, WAITS_FIELD, failed_launch, wai
 from faker_kit_liveness import compact_output, fix_text, flag_of, last_message_at, saw_text, stamp_time
 from faker_kit_loop import CLOSED, Loop
 from faker_kit_passes import Budget, Checkpoint, Reach, out_of_time
-from faker_kit_pickup import needs_brief
+from faker_kit_pickup import needs_brief, on_acp
 from faker_kit_reports import OPS_FIELD, Report
 from faker_kit_session_card import owner_hold, steered, steered_at
 from faker_kit_text import refresh
@@ -297,7 +297,7 @@ def check(kanban: Kanban, role: str, project: str | None, open_units: dict[tuple
                 session = session_label(card.header)
                 said = f"{saw_text(flag, str(session))}; finished: {fields['Finished']}; output: {compact_output(fields)}" if fields.get("Finished") else saw_text(flag, str(session))
                 report(flag.cls, card, subject, said, as_bot(card, fix_text(flag, card.slug, str(session), steered(card.header), bool(fields.get("PRs")) or bool(live and live.get("pr")),
-                                                                                fields.get("Backend") == "t3code", bool(fields.get(OPS_FIELD))), role),
+                                                                                fields.get("Backend") == "t3code", bool(fields.get(OPS_FIELD)), on_acp(card)), role),
                        extra={"unit": card.slug, "session": str(session), "wake_key": f"{card.slug}|{session}|{flag.cls}" + (f"|{int(flag.quiet_since)}" if flag.quiet_since is not None else ""),
                               "daily": flag.cls != "finished_no_output" and flag.quiet_since is None})
             draft = live.get("pr") if live else None

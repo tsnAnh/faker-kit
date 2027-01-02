@@ -109,6 +109,10 @@ def card_text(header: Header, goal: str, repo: str | None, decisions: str | None
         status.append(f"waits on {one_line(waits)}")
     if pulls:
         status.append(f"pull request: {pulls}")
+    if fields.get("Backend") == "acp":
+        session = fields.get("Session-state", "").partition(" ")[0]
+        note = one_line(fields.get("Session-note", ""))
+        status.append(f"local agent {one_line(fields.get('Agent', ''))}: {'running' if session in ('', 'working') else one_line(session)}{f' ({note})' if note else ''}")
     closed = closed_line(header)
     if closed:
         status.append(closed)

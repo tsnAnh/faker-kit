@@ -66,6 +66,7 @@ class Dispatch:
     t3code: object
     ignored_limits: tuple[str, ...] = ()
     notices: tuple[str, ...] = ()
+    agent: str = ""
 
 
 class Launcher(Protocol):
