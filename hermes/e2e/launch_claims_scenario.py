@@ -26,6 +26,7 @@ if TYPE_CHECKING:
 HERMES = Path(__file__).resolve().parent.parent
 FOOTER = "---- faker-kit machine fields (read by the kit, do not edit) ----"
 STALE_MINUTES = 30
+UNREACHED_GRACE_SECONDS = 60.0
 SESSION_LINK = "https://claude.ai/code/session_01E2Eabc"
 
 
@@ -43,6 +44,7 @@ def alive(pid: int) -> bool:
 
 
 def first_run_setup_steps(run: Run, board: Board, project: Callable, spawn: Callable, card: Callable, runs: Callable, field: Callable, again: Callable, told_owner: Callable) -> None:
+    faker_kit_cloud = sys.modules["faker_kit_cloud"]
     unit = "first-run"
     assert project("loop", "unit", unit, "--title", "Visitors see the first run")[0] == 0
     body = re.sub(r"(?m)^\*\*Owner decisions:\*\* .*\n", "", card(unit)["body"]).replace(FOOTER, f"**Owner decisions:** a plain page\n\n{FOOTER}")
@@ -86,14 +88,15 @@ def first_run_setup_steps(run: Run, board: Board, project: Callable, spawn: Call
         killpg(group, sent)
 
     os.killpg = watched
+    grace, faker_kit_cloud.STOP_GRACE_SECONDS = faker_kit_cloud.STOP_GRACE_SECONDS, UNREACHED_GRACE_SECONDS
     try:
         second = attempt()
     finally:
-        os.killpg = killpg
+        os.killpg, faker_kit_cloud.STOP_GRACE_SECONDS = killpg, grace
     run.step("first-run setup: stopping a launch signals its process group only while the launch's own process is not yet reaped, so the group id cannot belong to anyone else",
              [sent for sent, _, _ in signalled] == [signal.SIGTERM, signal.SIGKILL] and all(held for _, held, _ in signalled), json.dumps(signalled))
     waited = signalled[-1][2] - signalled[0][2]
-    run.step("first-run setup: a process group that is gone after SIGTERM is not waited out for the whole grace", waited < 0.9, f"{waited:.2f}s")
+    run.step("first-run setup: stopping ends because the process group is gone, not because the grace ran out", waited < UNREACHED_GRACE_SECONDS / 2, f"{waited:.2f}s")
     run.step("first-run setup: the unit stays ready with no run and no session, pickup and the launch-again wake stop offering it, the owner hears at once, and another try gives the same reason",
              paused[0] and not paused[1] and paused[2] == [] and "a person runs `claude`" in paused[3].get("line", "") and "keeps trying" not in paused[3].get("line", "")
              and second[0] != 0 and field(unit, "Launch-failed").partition(" ")[2] == reason != "" and card(unit)["status"] == "ready" and not runs(unit, True)
