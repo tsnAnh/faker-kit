@@ -118,8 +118,11 @@ def registration_scenario(run: Run, work: Path, make: Callable[[Path], Run], hos
     again = w.confirm()
     rerun = w.set_up()
     after = w.confirm()
-    run.step("registration 2: a confirmation is used once, also after add-project runs again", refused(again, "already_used") and rerun[0] == 0 and refused(after, "already_used"),
-             json.dumps([again.get("data"), after.get("data")]))
+    shutil.rmtree(w.h.team / "registrations" / "used", ignore_errors=True)
+    unmarked = w.confirm()
+    run.step("registration 2: a confirmation is used once, also after add-project runs again and after its used mark is deleted",
+             refused(again, "already_used") and rerun[0] == 0 and refused(after, "already_used") and refused(unmarked, "already_used"),
+             json.dumps([again.get("data"), after.get("data"), unmarked.get("data")]))
 
     w = world()
     w.ask()

@@ -19,7 +19,7 @@ USED_DIR = "used"
 INSTANCE_MARKER = ".faker-kit-instance"
 EXPIRY_SECONDS = 24 * 3600
 REMEMBERED_TURNS = 256
-REQUESTED, REGISTERED = "requested", "registered"
+REQUESTED, REGISTERED, USED = "requested", "registered", "used"
 NAME = r"[a-z0-9][a-z0-9_-]*"
 REPO = r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+"
 CHECK = re.compile(rf"{FAKER_KIT_LAUNCHER} +add-project +(?P<repo>{REPO})(?P<flags>(?: +--(?:bot|project) +{NAME}| +--json| +--check)+)")
@@ -81,7 +81,6 @@ def names_repository(words: str, repo: str) -> bool:
     return re.search(rf"(?<![\w.-]){re.escape(repo.casefold())}(?:\.git)?(?![\w-]|\.\w)", words.casefold()) is not None
 
 
-# Kept in memory only: an origin is an owner's turn this gateway saw, followed by that turn's own tool calls.
 class Origins:
     def __init__(self, now: Callable[[], float]) -> None:
         self._now = now

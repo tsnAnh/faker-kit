@@ -4323,7 +4323,7 @@ class Kit:
             registration.write(self.home, key, {**record, "state": registration.REGISTERED, "repo": added["repo"], "repository_id": repository_id})
 
     def confirmation_problem(self, bot: str, record: dict) -> str | None:
-        if registration.consumed(self.home, record["id"]):
+        if record["state"] == registration.USED or registration.consumed(self.home, record["id"]):
             return "already_used"
         if not 0 <= self.now() - record["at"] <= registration.EXPIRY_SECONDS:
             return "expired"
@@ -4338,15 +4338,22 @@ class Kit:
 
     def host_confirm(self, bot: str) -> dict:
         found = self.registration_record(bot)
-        record = found[1] if found else {}
-        problem = self.confirmation_problem(bot, record) if found else "no_request"
+        if found is None:
+            return self.confirmation_refused("no_request")
+        key, record = found
+        problem = self.confirmation_problem(bot, record)
         if problem is None and not registration.consume(self.home, record["id"]):
             problem = "already_used"
         if problem:
-            return envelope("request_refused", f"No confirmed registration: {CONFIRM_REFUSALS[problem]}.", {"confirmed": False, "reason": problem})
+            return self.confirmation_refused(problem)
+        registration.write(self.home, key, {**record, "state": registration.USED})
         return envelope("ok", "Registration confirmed.", {
             "confirmed": True, "id": record["id"], "bot": bot, "project": record["project"], "repo": record["repo"], "repository_id": record["repository_id"],
             "purpose": "coding", "instance": record["instance"], "requested": {"source": record["source"], "at": record["at"]}})
+
+    @staticmethod
+    def confirmation_refused(problem: str) -> dict:
+        return envelope("request_refused", f"No confirmed registration: {CONFIRM_REFUSALS[problem]}.", {"confirmed": False, "reason": problem})
 
     def host_rotate(self) -> dict:
         if self.host_secret() is None:
