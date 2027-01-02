@@ -70,6 +70,8 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq bubblewrap socat ripgrep
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0  # ubuntu 24.04 blocks bubblewrap's user namespace
+          profile=/etc/apparmor.d/bwrap-userns-restrict  # ubuntu 26.04 strips the capabilities the sandbox needs from bubblewrap's children
+          if [ -e "$profile" ]; then sudo apparmor_parser -R "$profile"; fi
       - name: Hermes end-to-end
         run: python3 hermes/e2e/run_dispatch_e2e.py --shard ${{ matrix.shard }}/4 --budget-scale 2 --artifact artifacts/hermes-e2e-${{ matrix.shard }}.json
       - name: End-to-end transcripts
