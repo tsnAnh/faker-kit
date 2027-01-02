@@ -302,11 +302,12 @@ def registration_scenario(run: Run, work: Path, make: Callable[[Path], Run], hos
         "OWNER/REPO in an earlier message, then a short go-ahead": over_chat(typed(ASK), repo=REPO),
         "a spaced name with other case, beside a link to another service": over_chat(typed(spaced)),
         "the spaced name in the turn itself": over_chat((), say="create gesture meme live"),
+        "the repository's GitHub URL": over_chat(typed("see https://github.com/acme/crm/pull/3"), repo=REPO),
         "a hyphenated name 23 hours old, from the iPhone": over_chat(typed("set up gesture-meme-live", platform="ios"), age=23 * 3600),
     }
     wrong = [f"{name}: {json.dumps(answer.get('data'))}" for name, answer in accepted.items() if not confirmed(answer)]
     run.step("registration 9: the repository may be named in any message the owner typed in this chief chat in the last 24 hours, by OWNER/REPO or a name of two or more words",
-             not wrong, "; ".join(wrong) or "four confirmed")
+             not wrong, "; ".join(wrong) or "five confirmed")
 
     name = "set up gesture meme live"
     relayed = typed("Message from \U0001f916 x (@sep-crm): " + name, turn_author=bot_author)
@@ -328,10 +329,11 @@ def registration_scenario(run: Run, work: Path, make: Callable[[Path], Run], hos
         "only in another chat": over_chat((), prepare=lambda w: w.turn(name, chat="other") and None),
         "older than 24 hours": over_chat(typed(name), age=25 * 3600),
         "a one-word name": over_chat(typed("set up crm"), repo=REPO),
+        "another service's link that ends in OWNER/REPO": over_chat(typed(f"see https://linear.example/{REPO}"), repo=REPO),
         "a name only inside another owner's link": over_chat(typed("see https://example.com/gesture-meme-live")),
     }
     wrong = [f"{case}: {json.dumps(answer.get('data'))}" for case, answer in refusals.items() if not refused(answer, "no_request")]
-    run.step("registration 10: a name the owner did not type in this chat within 24 hours, and a one-word name, are not confirmed", not wrong, "; ".join(wrong) or "eleven refused")
+    run.step("registration 10: a name the owner did not type in this chat within 24 hours, and a one-word name, are not confirmed", not wrong, "; ".join(wrong) or "twelve refused")
 
     twins = (SPACED_REPO, "bob/gesture-meme-live")
     ambiguous = {

@@ -26,6 +26,7 @@ REQUESTED, REGISTERED, USED, AMBIGUOUS = "requested", "registered", "used", "amb
 NAME = r"[a-z0-9][a-z0-9_-]*"
 REPO = r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+"
 CHECK = re.compile(rf"{FAKER_KIT_LAUNCHER} +add-project +(?P<repo>{REPO})(?P<flags>(?: +--(?:bot|project) +{NAME}| +--json| +--check)+)")
+GITHUB_PREFIX = re.compile(r"(?<![\w./@-])(?:https?://(?:www\.)?|ssh://git@|git@)?github\.com[/:]")
 CREATE = re.compile(rf"hermes +profile +create +(?P<bot>{NAME})")
 
 
@@ -81,8 +82,8 @@ def consumed(home: Path, nonce: str) -> bool:
 
 
 def names_repository(words: str, repo: str) -> bool:
-    text, slug = words.casefold(), repo.casefold()
-    forms = [rf"(?<![\w.-]){re.escape(slug)}"]
+    text, slug = GITHUB_PREFIX.sub(" ", words.casefold()), repo.casefold()
+    forms = [rf"(?<![\w/.-]){re.escape(slug)}"]
     name = [part for part in re.split(r"[-_]+", slug.partition("/")[2]) if part]
     if len(name) > 1:
         forms.append(r"(?<![\w/.-])" + r"[\s_-]+".join(map(re.escape, name)))
